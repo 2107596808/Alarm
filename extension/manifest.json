@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "学习提醒",
+  "version": "0.1.0",
+  "description": "查看广工课表变动和 Classviva 数学作业截止提醒。",
+  "minimum_chrome_version": "116",
+  "permissions": ["alarms", "notifications", "offscreen", "storage"],
+  "host_permissions": [
+    "https://jxfw.gdut.edu.cn/*",
+    "https://classviva.hkust-gz.edu.cn/*"
+  ],
+  "optional_host_permissions": ["https://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "打开学习提醒" },
+  "content_scripts": [
+    {
+      "matches": ["https://classviva.hkust-gz.edu.cn/mod/quiz/attempt.php*"],
+      "js": ["assistant.js"],
+      "css": ["assistant.css"]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https:"
+  }
+}

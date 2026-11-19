@@ -1,0 +1,11 @@
+node_modules/
+*.har
+.env*
+.dart_tool/
+.flutter-plugins-dependencies
+.idea/
+*.iml
+android/.kotlin/
+build/
+dist/
+.build-tools/

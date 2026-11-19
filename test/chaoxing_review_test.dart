@@ -1,0 +1,208 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:html/parser.dart';
+import 'package:study_alarm/answer.dart';
+import 'package:study_alarm/chaoxing_review.dart';
+import 'package:study_alarm/chapter_progress.dart';
+import 'package:study_alarm/study.dart';
+
+PublishedReview recordedReview({
+  int attempt = 2,
+  String signature = '1234abcd',
+}) => PublishedReview(
+  quizKey: '11:22:33:44',
+  title: '课前预习',
+  captured: DateTime.utc(2026, 11, 19),
+  progress: ChapterProgress(lastAttempt: attempt, remaining: 3),
+  questions: [
+    PublishedQuestion('99', signature, {
+      1: ['historic', 'historical'],
+      2: ['oriental'],
+    }),
+  ],
+);
+
+Blank field({
+  String quiz = '11:22:33:44',
+  String question = '99',
+  String signature = '1234abcd',
+  String existing = '',
+  int number = 1,
+}) => Blank(
+  'current-blank-$number',
+  '第 $number 空',
+  '原题题干',
+  number,
+  2,
+  quizKey: quiz,
+  questionId: question,
+  questionSignature: signature,
+  existing: existing,
+);
+
+void main() {
+  test('五次包含首次；历史作答序号不被当作完整的剩余次数', () {
+    final progress = ChapterProgress.fromDocument(
+      parse('''
+        <div id="RightCon">
+          <span class="ans_number">第2次作答</span>
+          <script>const text = "剩余5次";</script>
+          <div hidden>剩余5次 <button>重做</button></div>
+          <div style="display:none"><button>重做</button></div>
+          <button disabled>重做</button>
+        </div>
+      '''),
+    );
+    expect(chaoxingAttemptLimit, 5);
+    expect(progress.lastAttempt, 2);
+    expect(progress.remaining, isNull);
+    expect(progress.retryAvailable, isFalse);
+    expect(progress.label, contains('含首次'));
+    expect(progress.label, contains('剩余次数待确认'));
+    expect(progress.exhausted, isFalse);
+  });
+
+  test('只读取明确显示的剩余次数和可用重做入口', () {
+    final progress = ChapterProgress.fromDocument(
+      parse('''
+        <div id="RightCon">
+          <span class="ans_number">第4次作答</span>
+          <span>剩余重做次数：1 次</span><a href="#">重做</a>
+        </div>
+      '''),
+    );
+    expect(progress.remaining, 1);
+    expect(progress.retryAvailable, isTrue);
+    expect(progress.exhausted, isFalse);
+    final exhausted = ChapterProgress.fromDocument(
+      parse('''
+        <div id="RightCon">
+          <span class="ans_number">第5次作答</span><span>还可作答 0 次</span>
+        </div>
+      '''),
+    );
+    expect(exhausted.exhausted, isTrue);
+    expect(exhausted.remaining, 0);
+  });
+
+  test('旧快照可读取，作答次数随新快照和过期标志保存', () {
+    final original = Work(
+      id: 'quiz',
+      site: Site.chaoxing,
+      title: '章节练习',
+      course: '英语',
+      state: WorkState.submitted,
+      progress: const ChapterProgress(lastAttempt: 5, remaining: 0),
+    );
+    final restored = Work.fromJson(
+      jsonDecode(jsonEncode(original.markStale().toJson()))
+          as Map<String, dynamic>,
+    );
+    expect(restored.stale, isTrue);
+    expect(restored.progress!.exhausted, isTrue);
+    final oldJson = original.toJson()..remove('progress');
+    expect(Work.fromJson(oldJson).progress, isNull);
+  });
+
+  test('批阅答案按课程、班级、章节、测验、原题编号和题干匹配', () {
+    final review = recordedReview();
+    final preview = publishedAnswers(
+      [
+        field(),
+        field(quiz: '11:23:33:44'),
+        field(quiz: '11:22:34:44'),
+        field(quiz: '11:22:33:45'),
+        field(question: '100'),
+        field(signature: '8765dcba'),
+      ],
+      {review.quizKey: review},
+    );
+    expect(preview.answers, hasLength(1));
+    expect(preview.answers.single.value, 'historic');
+    expect(preview.skipped, hasLength(5));
+  });
+
+  test('保留已经正确的可接受词形，修改旧答案前携带原值供写入时核对', () {
+    final review = recordedReview();
+    final preview = publishedAnswers(
+      [field(existing: 'historical'), field(number: 2, existing: 'incorrect')],
+      {review.quizKey: review},
+    );
+    expect(preview.skipped, isEmpty);
+    final correction = preview.answers.single;
+    expect(correction.value, 'oriental');
+    expect(correction.previousValue, 'incorrect');
+    expect(correction.toJson()['previousValue'], 'incorrect');
+    expect(correction.publishedOptions, ['oriental']);
+    expect(
+      DraftAnswer(field(), 'AI建议').toJson(),
+      isNot(contains('previousValue')),
+    );
+  });
+
+  test('保存后重开仍可匹配；查看较早记录不会减少已知作答次数', () async {
+    final directory = await Directory.systemTemp.createTemp('review-library-');
+    addTearDown(() => directory.delete(recursive: true));
+    final library = PublishedReviewLibrary(directory);
+    await library.remember([recordedReview(attempt: 4)]);
+    await library.remember([recordedReview(attempt: 1)]);
+    final restored = await PublishedReviewLibrary(directory).load();
+    final review = restored.values.single;
+    expect(review.progress.lastAttempt, 4);
+    expect(review.progress.remaining, isNull);
+    expect(review.progress.retryAvailable, isFalse);
+    expect(review.blankCount, 2);
+    expect(publishedAnswers([field()], restored).answers, hasLength(1));
+    final serialized = await File('${directory.path}/chaoxing_answers.json')
+        .readAsString();
+    expect(serialized, isNot(contains('https:')));
+  });
+
+  test('同一道题换题干后只使用新版本；未公开的空不猜测', () async {
+    final directory = await Directory.systemTemp.createTemp('review-versions-');
+    addTearDown(() => directory.delete(recursive: true));
+    final library = PublishedReviewLibrary(directory);
+    await library.remember([recordedReview()]);
+    await library.remember([recordedReview(attempt: 3, signature: '8765dcba')]);
+    final saved = await library.load();
+    expect(publishedAnswers([field()], saved).answers, isEmpty);
+    expect(
+      publishedAnswers([field(signature: '8765dcba')], saved).answers,
+      hasLength(1),
+    );
+    expect(
+      publishedAnswers([
+        field(signature: '8765dcba', number: 3),
+      ], saved).skipped,
+      hasLength(1),
+    );
+  });
+
+  test('不接受无测验身份、重复空号或异常结构的批阅数据', () {
+    final json = recordedReview().toJson();
+    expect(
+      PublishedReview.fromJson({...json, 'quizKey': 'https://wrong.example'}),
+      isNull,
+    );
+    expect(PublishedReview.fromJson({...json, 'questions': 'invalid'}), isNull);
+    expect(
+      PublishedQuestion.fromJson({
+        'questionId': '99',
+        'questionSignature': '1234abcd',
+        'answers': [
+          {
+            'number': 1,
+            'values': ['a'],
+          },
+          {
+            'number': 1,
+            'values': ['b'],
+          },
+        ],
+      }),
+      isNull,
+    );
+  });
+}
