@@ -117,4 +117,4 @@ AI 配置新增独立的 `Reasoning mode` 开关和 `Reasoning effort` 强度选
 - `dist/StudyAlarm-0.1.6-windows-x64.zip`，17,475,831 字节，SHA-256 `7DEC2A471A8E1E54E33CE9A6F06F3B7330AD72DDFCC43D4F7F27BAC3D19B0DBE`。
 - `dist/StudyAlarm-0.1.6-android.apk`，76,295,962 字节，版本码 7，SHA-256 `9BEB48314633BAE3FCE543C786A19E2FB3387B68312EFDF38E8A64E0F5504863`。
 
-源码 Git 基线提交为 `fa520e6`。由于工作区内 `.git` 目录受当前沙箱权限限制，仓库元数据保存在 `C:/Users/Administrator/.codex/visualizations/2026/11/19/01a1f1c3-778a-79c2-90ba-e055c2775f01/alarm.git`，仅保存源码，不包含 HAR、构建产物或凭据。
+源码仓库位于项目根目录 `.git`。基线提交为 `fa520e6`，验收记录提交为 `1914b4d`。仓库只保存源码和文档，不包含 HAR、构建产物或凭据。
