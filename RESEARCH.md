@@ -96,10 +96,25 @@ Windows x64 ZIP 从解压目录成功启动。Android APK 已校验签名，并�
 - `dist/StudyAlarm-0.1.5-windows-x64.zip`，17,485,677 字节，SHA-256 `09B126C1789C4642C5D08AC95AF34132F913289511EF28A4490C7CC25D22DDD4`。
 - `dist/StudyAlarm-0.1.5-android.apk`，76,230,430 字节，版本码 6，SHA-256 `FACA2A66731279579E80458983B5A01C4086C8A969A6BCC0E83B5C2553024F52`。
 
-## 0.1.6 思考模式
+## 0.1.6 思考模式与图片输入
 
-AI 配置新增独立的「思考模式」开关和英文 `reasoning_effort` 强度选择，可选 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`。关闭时不发送 `reasoning_effort`；开启后按原选值发送。图片输入开关保持不变，两者可同时开启。由于不同 OpenAI 兼容服务接受的强度集合不同，应用不在本地静默替换；服务拒绝该值时显示实际 HTTP 错误。
+AI 配置新增独立的 `Reasoning mode` 开关和 `Reasoning effort` 强度选择，选项为 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`。关闭时不发送 `reasoning_effort`；开启后按原选值发送。图片输入开关保持不变，两者可同时开启。不同 OpenAI 兼容服务接受的强度集合不同，应用不在本地静默替换；服务拒绝该值时显示实际 HTTP 错误。
 
 旧的四项 AI 配置记录仍可读取，缺少思考字段时默认为关闭。密码与 API Key 继续保存在系统凭据存储。
 
-验证使用本机 Chat Completions 模拟服务捕获请求。关闭思考时载荷不含 `reasoning_effort`；开启 `high` 且同时打开图片输入时，载荷既含 `reasoning_effort: "high"`，也含题图的 `image_url`。图片读取、连接测试和答案解析测试继续通过。界面与持久化在 Windows、Android 原生集成测试中验收。
+验证结果：
+
+- 本机 Chat Completions 模拟服务确认：关闭思考时请求不含 `reasoning_effort`；开启 `high` 且同时打开图片输入时，请求含 `reasoning_effort: "high"` 和题图的 `image_url`。六档强度均可从本机配置恢复。
+- 界面显示英文 `Reasoning mode`、`Reasoning effort` 和当前 `medium` 值；重启后思考开关和图片开关均恢复。
+- `flutter test` 20 项通过，包含三站 HAR 回放。
+- Windows 和 Android 模拟器原生集成测试各 7 项通过，包含思考模式与图片输入同时保存、重启恢复和三个平台独立凭据。
+- Windows Release 编译成功；Windows 0.1.6 ZIP 从新解压目录冷启动，窗口标题为「学习台」且进程响应正常。Android Release 编译成功，APK 版本 `0.1.6 (7)`，`apksigner` 验证 v2 签名有效，发布注册表不含测试插件。
+- 本次收尾时执行宿主的 ADB 服务因 `socketpair: Invalid argument` 无法启动，故没有重新执行 0.1.6 APK 的覆盖安装和独立冷启动；此前同一模拟器上的 0.1.6 原生测试已成功安装、启动并完成 7 项测试。
+- `flutter analyze` 在宿主分析服务器阶段挂起，未取得本轮静态分析结果；`dart format`、离线测试和双端实际编译均完成。
+
+交付文件：
+
+- `dist/StudyAlarm-0.1.6-windows-x64.zip`，17,475,831 字节，SHA-256 `7DEC2A471A8E1E54E33CE9A6F06F3B7330AD72DDFCC43D4F7F27BAC3D19B0DBE`。
+- `dist/StudyAlarm-0.1.6-android.apk`，76,295,962 字节，版本码 7，SHA-256 `9BEB48314633BAE3FCE543C786A19E2FB3387B68312EFDF38E8A64E0F5504863`。
+
+源码 Git 基线提交为 `fa520e6`。由于工作区内 `.git` 目录受当前沙箱权限限制，仓库元数据保存在 `C:/Users/Administrator/.codex/visualizations/2026/11/19/01a1f1c3-778a-79c2-90ba-e055c2775f01/alarm.git`，仅保存源码，不包含 HAR、构建产物或凭据。
