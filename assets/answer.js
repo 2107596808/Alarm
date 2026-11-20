@@ -1,4 +1,4 @@
-({ operation, site, answers, imageKey, marker, includeFilled = false }) => {
+({ operation, site, answers, imageKey, marker, includeFilled = false, targetQuizKey, preferResource = false }) => {
   const schoolHost = document.location.hostname;
   if (document.location.protocol !== "https:") return [];
   if (site === "classviva" && schoolHost !== "classviva.hkust-gz.edu.cn") return [];
@@ -101,10 +101,25 @@
     return parts.every(Boolean) ? parts.join(":") : "";
   }
 
+  function matchesQuiz(doc) {
+    if (!targetQuizKey) return true;
+    const key = quizKey(doc);
+    if (key === targetQuizKey) return true;
+    const [course, clazz, chapter, work] = targetQuizKey.split(":");
+    if (!/^[0-9a-f]{32}$/.test(work || "") ||
+        !key.startsWith(`${course}:${clazz}:${chapter}:`)) return false;
+    const params = new URLSearchParams(doc.location.search);
+    return ["oldWorkId", "workId"].some(name =>
+      (params.get(name) || doc.querySelector(`input[name="${name}"]`)?.value) === work
+    );
+  }
+
   function questionIdentity(question) {
     const size = question.querySelector('input[name^="tiankongsize"]')?.name;
     const questionId = size?.match(/^tiankongsize(\d+)$/)?.[1] ||
-      question.id.match(/^question(\d+)$/)?.[1] || question.getAttribute("data") || "";
+      question.closest('[id^="question"]')?.id.match(/^question(\d+)$/)?.[1] ||
+      question.querySelector('input[name^="answertype"]')?.name.match(/^answertype(\d+)$/)?.[1] ||
+      question.getAttribute("data") || "";
     const stem = question.querySelector(".Zy_TItle");
     if (!/^\d+$/.test(questionId) || !stem) return {};
     const clone = stem.cloneNode(true);
@@ -149,7 +164,7 @@
       }
       const panel = doc.querySelector("#RightCon");
       const key = quizKey(doc);
-      if (!panel || !key || !visible(panel)) return [];
+      if (!panel || !key || !matchesQuiz(doc) || !visible(panel)) return [];
       const attempt = [...panel.querySelectorAll(".ans_number")].filter(visible)
         .map(node => Number(node.textContent.match(/第\s*(\d+)\s*次作答/)?.[1] || 0))
         .filter(number => number > 0 && number <= 100);
@@ -207,6 +222,7 @@
     } catch (error) {
       if (error.name !== "SecurityError") return null;
     }
+    if (preferResource) return { source: image.currentSrc || image.src };
 
     const view = window.visualViewport;
     const width = view?.width ?? window.innerWidth;
@@ -287,9 +303,53 @@
     };
   }
 
+  function answerEditorValue(field) {
+    if (!field.isConnected || field.disabled || field.readOnly) return null;
+    const win = field.ownerDocument.defaultView;
+    const instance = Object.values(win.UE?.instants || {}).find(editor => editor?.key === field.id ||
+      editor?.options?.textarea === field.name || editor?.container?.previousElementSibling === field);
+    if (instance?.body && typeof instance.getContentTxt === "function") {
+      if (instance.options?.readonly === true ||
+          instance.body.getAttribute?.("contenteditable") === "false") return null;
+      return {
+        empty: () => !(instance.getContentTxt() || "").trim(),
+        read: () => instance.getContentTxt() || "",
+        write: value => {
+          const safe = field.ownerDocument.createElement("span");
+          safe.textContent = value;
+          instance.setContent(safe.innerHTML);
+          instance.sync();
+          instance.fireEvent?.("contentchange");
+          const display = field.parentElement?.previousElementSibling;
+          if (display?.classList?.contains("InpDIV")) display.innerHTML = instance.getContent();
+        }
+      };
+    }
+    if (!visible(field)) return null;
+    return {
+      empty: () => !field.value.trim(),
+      read: () => field.value,
+      write: value => {
+        const prototype = win.HTMLTextAreaElement.prototype;
+        Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, value);
+        field.dispatchEvent(new win.Event("input", { bubbles: true }));
+        field.dispatchEvent(new win.Event("change", { bubbles: true }));
+      }
+    };
+  }
+
+  function chaoxingQuestionType(question) {
+    const input = question.querySelector('input[id^="answertype"]');
+    const type = Number(input?.value || question.getAttribute("data") || 0);
+    return { type, label: question.querySelector(".newZy_TItle")?.textContent?.trim() || "" };
+  }
+
+  const essayTypes = new Set([4, 5, 6, 7, 8, 18, 26]);
+
   const projected = [];
   const previewButtons = new Set();
   for (const { doc, trail } of documents) {
+    if (site === "chaoxing" && !matchesQuiz(doc)) continue;
     if (site === "classviva" && doc.location.pathname === "/mod/quiz/attempt.php") {
       const attempt = new URLSearchParams(doc.location.search).get("attempt") || "";
       [...doc.querySelectorAll("#responseform .que")].forEach((question, index) => {
@@ -333,27 +393,56 @@
       const workId = params.get("workId");
       const attemptId = params.get("workAnswerId") || "";
       const workTitle = doc.querySelector(".ceyan_name h3")?.textContent.trim().slice(0, 180) || "";
-      [...doc.querySelectorAll("#RightCon form#form1 .TiMu")].forEach((question, index) => {
-        const fields = [...question.querySelectorAll('.blankItemDiv textarea[id^="answerEditor"]')];
+      [...doc.querySelectorAll("#RightCon form#form1 .TiMu")].filter(visible).forEach((question, index) => {
+        const { type, label: typeLabel } = chaoxingQuestionType(question);
+        const essay = essayTypes.has(type);
+        const fields = essay
+          ? [...question.querySelectorAll('textarea[id^="answer"]')]
+          : [...question.querySelectorAll('.blankItemDiv textarea[id^="answerEditor"]')];
         if (!fields.length) return;
         const stem = question.querySelector(".Zy_TItle") ?? question;
         const group = `${trail}:${courseId || ""}:${chapterId || ""}:${workId || ""}:${attemptId}:${index}`;
         const details = questionDetails(fields, [stem], group);
         const identity = questionIdentity(question);
-        if (stem !== question && details.prompt) {
+        if (!essay && stem !== question && details.prompt) {
           details.prompt += `\n${fields.map((_, fieldIndex) => `【第 ${fieldIndex + 1} 空】`).join(" ")}`;
         }
         fields.forEach((field, fieldIndex) => {
-          const editor = editorValue(field);
+          const editor = essay ? answerEditorValue(field) : editorValue(field);
           if (editor && details.prompt) projected.push({
             ...details, id: `${group}:${field.id}`,
-            label: `第 ${index + 1} 题 · 第 ${fieldIndex + 1} 空`,
+            label: essay
+              ? `第 ${index + 1} 题${typeLabel ? ` · ${typeLabel}` : ""}`
+              : `第 ${index + 1} 题 · 第 ${fieldIndex + 1} 空`,
             courseId, chapterId, workTitle, quizKey: quizKey(doc), ...identity,
-            number: fieldIndex + 1, total: fields.length, editor
+            number: essay ? 1 : fieldIndex + 1,
+            total: essay ? 1 : fields.length,
+            kind: essay ? "essay" : "blank",
+            editor
           });
         });
       });
     }
+  }
+  if (operation === "status") {
+    if (site !== "chaoxing") return [];
+    return documents.flatMap(({ doc, trail }) => {
+      const panel = doc.querySelector("#RightCon");
+      if (!panel || !visible(panel) || !matchesQuiz(doc) ||
+          !/^\/mooc-ans\/work\/(?:doHomeWorkNew|selectWorkQuestionYiPiYue)$/.test(doc.location.pathname)) {
+        return [];
+      }
+      const fields = projected.filter(field => field.group.startsWith(`${trail}:`));
+      return [{
+        quizKey: quizKey(doc),
+        title: panel.querySelector(".ceyan_name h3")?.textContent.trim().slice(0, 180) || "",
+        review: doc.location.pathname === "/mooc-ans/work/selectWorkQuestionYiPiYue",
+        editable: fields.length,
+        filled: fields.length > 0 && fields.every(field => !field.editor.empty()),
+        essay: [...panel.querySelectorAll(".TiMu")].filter(visible).some(question =>
+          essayTypes.has(chaoxingQuestionType(question).type))
+      }];
+    });
   }
   if (operation === "collect") {
     return projected.filter(field => includeFilled || field.editor.empty())

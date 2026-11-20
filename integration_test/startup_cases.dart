@@ -170,6 +170,9 @@ void registerStartupTests() {
       await tester.enterText(field('账号'), 'student-${site.name}');
       await tester.enterText(field('密码'), 'test-password-${site.name}');
       await _tap(tester, find.text('在此设备记住账号和密码'));
+      if (site == Site.classviva) {
+        await _tap(tester, find.text('自动登录'));
+      }
       await _tap(tester, find.text('保存'));
       await _waitFor(
         tester,
@@ -179,6 +182,7 @@ void registerStartupTests() {
       final saved = await reader.credentials(site);
       expect(saved?.username, 'student-${site.name}');
       expect(saved?.password, 'test-password-${site.name}');
+      expect(saved?.autoLogin, site != Site.classviva);
     }
 
     await openAiSettings();
@@ -221,6 +225,17 @@ void registerStartupTests() {
         'student-${site.name}',
       );
       expect(tester.widget<TextField>(field('密码')).controller!.text, isEmpty);
+      expect(
+        tester
+            .widget<SwitchListTile>(
+              find.ancestor(
+                of: find.text('自动登录'),
+                matching: find.byType(SwitchListTile),
+              ),
+            )
+            .value,
+        site != Site.classviva,
+      );
       await _tap(tester, find.text('取消'));
     }
     await openAiSettings();
@@ -331,7 +346,10 @@ class _FixtureSite extends SiteHttp {
       ]),
       '/my/' =>
         '<body id="page-my-index">'
-            '<a class="coursename" href="/course/view.php?id=10">高等数学</a></body>',
+            '<div data-region="myoverview"></div>'
+            '<script>var config = {"sesskey":"fixture"};</script></body>',
+      '/lib/ajax/service.php' =>
+        '[{"error":false,"data":{"courses":[{"id":10,"fullname":"高等数学"}]}}]',
       '/course/view.php' =>
         '<body id="page-course-view-test"><main role="main">'
             '<div class="activity"><a href="/mod/quiz/view.php?id=11">$_pendingTitle</a></div>'

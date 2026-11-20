@@ -11,8 +11,13 @@ import 'chapter_progress.dart';
 import 'materials.dart';
 import 'materials_page.dart';
 import 'question_images.dart';
+import 'school_login.dart';
+import 'school_session.dart';
 import 'sites.dart';
 import 'study.dart';
+import 'web_value.dart';
+
+export 'web_value.dart' show parseWebValue;
 
 class SchoolBrowser extends StatefulWidget {
   const SchoolBrowser({
@@ -21,9 +26,13 @@ class SchoolBrowser extends StatefulWidget {
     required this.entry,
     required this.store,
     this.environment,
+    this.session,
+    this.login,
     this.interceptRequest,
     this.courseTitle,
     this.chapterTitle,
+    this.targetQuizKey,
+    this.readPublishedAnswers = false,
     this.onBrowserCreated,
   });
 
@@ -31,10 +40,14 @@ class SchoolBrowser extends StatefulWidget {
   final Uri entry;
   final StudyStore store;
   final WebViewEnvironment? environment;
+  final SchoolSession? session;
+  final SchoolLogin? login;
   final Future<WebResourceResponse?> Function(WebResourceRequest)?
   interceptRequest;
   final String? courseTitle;
   final String? chapterTitle;
+  final String? targetQuizKey;
+  final bool readPublishedAnswers;
   final ValueChanged<InAppWebViewController>? onBrowserCreated;
 
   @override
@@ -49,8 +62,18 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   bool loading = true;
   bool busy = false;
   bool selectedCard = false;
+  bool requestedAnswers = false;
   String? chapterStatus;
   int pageGeneration = 0;
+  bool signingIn = false;
+  bool automaticLoginStopped = false;
+  late final _login =
+      widget.login ??
+      SchoolLogin(
+        widget.store,
+        session: widget.session,
+        environment: widget.environment,
+      );
   late final _answerScript = rootBundle.loadString('assets/answer.js');
 
   void feedback(String message) {
@@ -64,70 +87,39 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     final browser = controller;
     if (browser == null) return;
     try {
-      final account = await widget.store.credentials(widget.site);
-      if (!mounted) return;
-      if (account == null) {
-        feedback('此平台还没有保存账号。');
-        return;
-      }
-      final selectors = switch (widget.site) {
-        Site.gdut => const {
-          'https://authserver.gdut.edu.cn/authserver/login': [
-            'input[name=username]:not([type=hidden])',
-            'input#password[type=password]',
-          ],
-        },
-        Site.classviva => const {
-          'https://$classvivaHost/login/index.php': [
-            'input#username',
-            'input#password[type=password]',
-          ],
-          'https://sso.hkust-gz.edu.cn/Account/Login': [
-            'input#Username',
-            'input#Password[type=password]',
-          ],
-        },
-        Site.chaoxing => const {
-          'https://passport2.chaoxing.com/login': [
-            'input#phone, input#uname, input[name=uname], input#username',
-            'input#pwd[type=password], input[name=password][type=password]',
-          ],
-        },
-      };
-      final result = await browser.evaluateJavascript(
-        source:
-            '''
-        (() => {
-          const forms = ${jsonEncode(selectors)};
-          const selected = forms[location.origin + location.pathname];
-          if (!selected) return 0;
-          const [userSelector, passSelector] = selected;
-          const editable = input => !!input.getClientRects().length &&
-            getComputedStyle(input).visibility !== 'hidden' && !input.disabled && !input.readOnly;
-          const pass = [...document.querySelectorAll(passSelector)].find(editable);
-          if (!pass) return 0;
-          const user = [...document.querySelectorAll(userSelector)].find(
-            input => input.form === pass.form && editable(input)
-          );
-          if (!user) return 0;
-          const set = (input, value) => {
-            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-            setter.call(input, value);
-            input.dispatchEvent(new Event('input', {bubbles: true}));
-            input.dispatchEvent(new Event('change', {bubbles: true}));
-          };
-          set(user, ${jsonEncode(account.username)});
-          set(pass, ${jsonEncode(account.password)});
-          return 1;
-        })()
-      ''',
-      );
-      feedback(
-        parseWebValue(result) == 1 ? '账号已填入，请在原站完成登录。' : '请先打开该平台的密码登录表单。',
-      );
+      final result = await _login.fill(widget.site, browser);
+      feedback(result ? '账号已填入，请在原站完成登录。' : '请先保存账号密码，并打开该平台的密码登录表单。');
     } catch (_) {
       feedback('无法读取保存的账号或填入当前页面。');
     }
+  }
+
+  Future<void> _automaticLogin(InAppWebViewController browser, Uri? url) async {
+    if (!mounted ||
+        url == null ||
+        signingIn ||
+        automaticLoginStopped ||
+        !isLoginUrl(widget.site, url)) {
+      return;
+    }
+    setState(() => signingIn = true);
+    final result = await _login.ensure(widget.site, browser: browser);
+    if (!mounted) return;
+    if (result.success && !isLoginUrl(widget.site, widget.entry)) {
+      final current = (await browser.getUrl())?.uriValue;
+      if (current?.removeFragment() != widget.entry.removeFragment()) {
+        selectedCard = false;
+        requestedAnswers = false;
+        await browser.loadUrl(
+          urlRequest: URLRequest(url: WebUri('${widget.entry}')),
+        );
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      signingIn = false;
+      if (!result.success && !result.disabled) error = result.message;
+    });
   }
 
   Future<void> _openChapterCard(
@@ -174,6 +166,33 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     }
   }
 
+  Future<void> _initialAnswers(InAppWebViewController browser) async {
+    if (widget.site != Site.chaoxing ||
+        !widget.readPublishedAnswers ||
+        requestedAnswers) {
+      return;
+    }
+    final generation = pageGeneration;
+    for (var retry = 0; retry < 40 && mounted && !requestedAnswers; retry++) {
+      if (generation != pageGeneration) return;
+      try {
+        final result = await _operate(browser, {'operation': 'review'});
+        if (result is List && result.isNotEmpty) {
+          if (!mounted || generation != pageGeneration) return;
+          requestedAnswers = true;
+          await _publishedAnswers();
+          return;
+        }
+      } catch (_) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    if (mounted && generation == pageGeneration && !requestedAnswers) {
+      feedback('对应测验尚未加载完成。请确认已登录，并打开该测验所在的章节标签，再点顶部「获取答案」。');
+    }
+  }
+
   Future<void> _openMaterials(String courseId) => Navigator.push<void>(
     context,
     MaterialPageRoute(
@@ -200,12 +219,53 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     return browser.takeScreenshot();
   }
 
+  Future<Uint8List?> _readQuestionResource(
+    InAppWebViewController browser,
+    String source,
+  ) async {
+    final result = await browser.callDevToolsProtocolMethod(
+      methodName: 'Page.getResourceTree',
+    );
+    if (result is! Map || result['frameTree'] is! Map) return null;
+    var visited = 0;
+    Future<Uint8List?> read(Map tree) async {
+      if (++visited > 32) return null;
+      final resources = tree['resources'] as List? ?? const [];
+      if (resources.whereType<Map>().any((row) => row['url'] == source)) {
+        final content = await browser.callDevToolsProtocolMethod(
+          methodName: 'Page.getResourceContent',
+          parameters: {'frameId': (tree['frame'] as Map)['id'], 'url': source},
+        );
+        if (content is Map &&
+            content['base64Encoded'] == true &&
+            content['content'] is String) {
+          final encoded = content['content'] as String;
+          if (encoded.length <= 16000000) return base64Decode(encoded);
+        }
+      }
+      for (final child
+          in (tree['childFrames'] as List? ?? []).whereType<Map>()) {
+        final bytes = await read(child);
+        if (bytes != null) return bytes;
+      }
+      return null;
+    }
+
+    return read(result['frameTree'] as Map);
+  }
+
   Future<Object?> _operate(
     InAppWebViewController browser,
-    Map<String, Object?> arguments,
-  ) async {
+    Map<String, Object?> arguments, {
+    bool currentPage = false,
+  }) async {
     final script = await _answerScript;
-    final payload = jsonEncode({...arguments, 'site': widget.site.name});
+    final payload = jsonEncode({
+      ...arguments,
+      'site': widget.site.name,
+      if (!currentPage && widget.targetQuizKey != null)
+        'targetQuizKey': widget.targetQuizKey,
+    });
     return parseWebValue(
       await browser.evaluateJavascript(source: '($script)($payload)'),
     );
@@ -229,8 +289,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   Future<void> _applyPreview(
     InAppWebViewController browser,
     AnswerPreview preview,
-    int generation,
-  ) async {
+    int generation, {
+    bool currentPage = false,
+  }) async {
     if (!mounted) return;
     if (generation != pageGeneration) {
       feedback('页面已切换，请在当前题页重新生成答案。');
@@ -248,7 +309,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     final result = await _operate(browser, {
       'operation': 'fill',
       'answers': preview.answers.map((draft) => draft.toJson()).toList(),
-    });
+    }, currentPage: currentPage);
     final filled = result is int ? result : 0;
     feedback(
       filled > 0 ? '已填入 $filled 个空。请在原站检查并提交。' : '没有可写入的空，题目、作答次数或已有答案可能已变化。',
@@ -269,7 +330,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               review,
       ];
       if (reviews.isEmpty) {
-        feedback('请先打开章节测验的作答页或批阅页。');
+        feedback('尚未读到对应的章节测验。请打开该测验所在的章节标签，等待题目或批阅结果加载后重试。');
         return;
       }
       final library = PublishedReviewLibrary(widget.store.directory);
@@ -307,17 +368,15 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       });
       if (blanks.isNotEmpty) {
         final preview = publishedAnswers(blanks, saved);
-        if (preview.answers.isEmpty && preview.skipped.isEmpty) {
-          feedback('当前填写内容已符合保存的批阅答案。');
+        if (preview.answers.isNotEmpty) {
+          await _applyPreview(browser, preview, generation);
           return;
         }
-        await _applyPreview(browser, preview, generation);
-        return;
       }
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('批阅与作答次数'),
+          title: const Text('公布答案与作答次数'),
           content: SizedBox(
             width: 510,
             child: SingleChildScrollView(
@@ -336,11 +395,29 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                       '已在本机保存 ${saved[review.quizKey]?.blankCount ?? 0} 个空的公布答案。',
                     ),
                     const SizedBox(height: 8),
+                    if ((saved[review.quizKey]?.blankCount ?? 0) == 0)
+                      const Text(
+                        '此测验尚未显示可读取的正确答案。若已经提交，请在原站打开「查看作答记录」中的批阅结果后重试。'
+                        '提交后是否公开答案由课程设置决定；每次提交或重做都请留意最多 5 次（含首次）的限制。',
+                      ),
+                    if (saved[review.quizKey] case final PublishedReview cached)
+                      for (final (index, question)
+                          in cached.questions.indexed) ...[
+                        if (cached.questions.length > 1)
+                          Text('第 ${index + 1} 题'),
+                        for (final entry in question.answers.entries)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text('第 ${entry.key} 空'),
+                            subtitle: SelectableText(entry.value.join('；')),
+                          ),
+                      ],
+                    const SizedBox(height: 8),
                     Text(
                       review.progress.exhausted
                           ? '已达到已知作答上限。'
                           : review.progress.retryAvailable
-                          ? '原站当前提供重做入口。点击原站「重做」后，再点「批阅答案」核对并填入。'
+                          ? '原站当前提供重做入口。点击原站「重做」后，再点「获取答案」核对并填入。'
                           : '当前未读到可用的重做入口。能否重做以原站显示为准。',
                     ),
                     const SizedBox(height: 16),
@@ -376,7 +453,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         return;
       }
       Future<Object?> operate(Map<String, Object?> arguments) =>
-          _operate(browser, arguments);
+          _operate(browser, arguments, currentPage: true);
       final values = await operate({'operation': 'collect'});
       final blanks = values is List
           ? values
@@ -390,7 +467,23 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 .toList()
           : <Blank>[];
       if (blanks.isEmpty) {
-        feedback('请进入可作答页面。AI 填答只处理当前页面中尚未填写的支持题型。');
+        final pageStatus = await operate({'operation': 'status'});
+        final status = switch (pageStatus) {
+          final List rows when rows.isNotEmpty => rows.first,
+          final Map row => row,
+          _ => null,
+        };
+        if (status is Map && status['review'] == true) {
+          feedback('当前是已提交的批阅/回看页，原站没有可编辑输入框。若教师允许重做，请先在原站点「重做」再生成答案。');
+        } else if (status is Map && status['filled'] == true) {
+          feedback('当前支持的答题框已全部填写，已保留你的答案。');
+        } else if (status is Map && status['essay'] == true) {
+          feedback('已识别简答题，但原站编辑器尚未就绪；请等题目加载完成后重试。');
+        } else if (status is Map && status['editable'] == 0) {
+          feedback('当前页面没有识别到可编辑答题框。请确认题目已完整加载。');
+        } else {
+          feedback('当前页面尚未填写、可处理的题为空，或答案已全部填好。请检查后重试。');
+        }
         return;
       }
       final courseId = materialCourseOnPage(currentPage);
@@ -404,6 +497,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               blanks,
               operate: operate,
               screenshot: () => _captureQuestion(browser),
+              readResource: Platform.isWindows
+                  ? (source) => _readQuestionResource(browser, source)
+                  : null,
             )
           : const <String, String>{};
       if (!mounted) return;
@@ -423,7 +519,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         feedback('页面已切换，请在当前题页重新生成答案。');
         return;
       }
-      await _applyPreview(browser, preview, generation);
+      await _applyPreview(browser, preview, generation, currentPage: true);
     } on AiProblem catch (problem) {
       feedback(problem.message);
     } catch (_) {
@@ -488,11 +584,27 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               onPressed: loading || busy ? null : _checkMath,
             ),
           if (widget.site == Site.chaoxing)
-            IconButton(
-              tooltip: '批阅答案',
-              icon: const Icon(Icons.assignment_turned_in_outlined),
-              onPressed: loading || busy ? null : _publishedAnswers,
-            ),
+            if (!compact)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Tooltip(
+                  message: '获取答案',
+                  child: OutlinedButton.icon(
+                    onPressed: loading || busy ? null : _publishedAnswers,
+                    icon: const Icon(
+                      Icons.assignment_turned_in_outlined,
+                      size: 17,
+                    ),
+                    label: const Text('获取答案'),
+                  ),
+                ),
+              )
+            else
+              IconButton(
+                tooltip: '获取答案',
+                icon: const Icon(Icons.assignment_turned_in_outlined),
+                onPressed: loading || busy ? null : _publishedAnswers,
+              ),
           if (!compact) ...[
             IconButton(
               tooltip: '上一网页',
@@ -541,7 +653,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         top: false,
         child: Column(
           children: [
-            if (loading) const LinearProgressIndicator(minHeight: 2),
+            if (loading || signingIn)
+              const LinearProgressIndicator(minHeight: 2),
             if (error != null)
               MaterialBanner(
                 content: Text(error!),
@@ -554,7 +667,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               ),
             Expanded(
               child: InAppWebView(
-                webViewEnvironment: widget.environment,
+                webViewEnvironment:
+                    widget.session?.environment ?? widget.environment,
                 initialUrlRequest: URLRequest(
                   url: WebUri(widget.entry.toString()),
                 ),
@@ -578,8 +692,18 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                   controller = created;
                   widget.onBrowserCreated?.call(created);
                 },
+                onPermissionRequest: (_, request) async => PermissionResponse(
+                  resources: request.resources,
+                  action: PermissionResponseAction.DENY,
+                ),
                 onLoadStart: (_, url) {
                   if (mounted) {
+                    if (RegExp(
+                      r'logout|signout',
+                      caseSensitive: false,
+                    ).hasMatch(url?.path ?? '')) {
+                      automaticLoginStopped = true;
+                    }
                     setState(() {
                       pageGeneration++;
                       currentPage = url?.uriValue;
@@ -596,10 +720,20 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                       loading = false;
                     });
                   }
+                  if (url != null && widget.site.permits(url)) {
+                    await widget.session?.checkpoint(
+                      current: url.uriValue,
+                      site: widget.site,
+                    );
+                  }
+                  await _automaticLogin(browser, url?.uriValue);
                   await _openChapterCard(browser, url);
+                  await _initialAnswers(browser);
                 },
                 onReceivedError: (_, request, failure) {
-                  if (mounted && request.isForMainFrame == true) {
+                  if (mounted &&
+                      request.isForMainFrame == true &&
+                      failure.type != WebResourceErrorType.CONNECTION_ABORTED) {
                     setState(() {
                       loading = false;
                       error = '原站加载失败，请检查连接后重试。';
@@ -719,17 +853,4 @@ class _AnswerReview extends StatelessWidget {
       ],
     );
   }
-}
-
-Object? parseWebValue(Object? value) {
-  if (value is String) {
-    try {
-      final decoded = jsonDecode(value);
-      if (decoded is String && decoded != value) return parseWebValue(decoded);
-      return decoded;
-    } on FormatException {
-      return value;
-    }
-  }
-  return value;
 }

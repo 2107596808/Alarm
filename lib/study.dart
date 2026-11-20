@@ -462,9 +462,10 @@ String formatChina(DateTime value) {
 }
 
 class SiteCredentials {
-  const SiteCredentials(this.username, this.password);
+  const SiteCredentials(this.username, this.password, {this.autoLogin = true});
   final String username;
   final String password;
+  final bool autoLogin;
 }
 
 enum ReasoningLevel {
@@ -507,6 +508,7 @@ class StudyStore {
   final String storageKeyPrefix;
   late final Directory directory;
   Future<void> _pendingWrite = Future.value();
+  Future<void> _pendingSessionWrite = Future.value();
 
   MaterialLibrary get materials => MaterialLibrary(directory);
 
@@ -540,7 +542,11 @@ class StudyStore {
     );
     if (stored == null) return null;
     final data = jsonDecode(stored) as List;
-    return SiteCredentials(data[0] as String, data[1] as String);
+    return SiteCredentials(
+      data[0] as String,
+      data[1] as String,
+      autoLogin: data.length < 3 || data[2] != false,
+    );
   }
 
   Future<void> saveCredentials(Site site, SiteCredentials? credentials) async {
@@ -550,9 +556,41 @@ class StudyStore {
     } else {
       await _secure.write(
         key: key,
-        value: jsonEncode([credentials.username, credentials.password]),
+        value: jsonEncode([
+          credentials.username,
+          credentials.password,
+          credentials.autoLogin,
+        ]),
       );
     }
+  }
+
+  Future<List> sessionCookies() async {
+    final stored = await _secure.read(key: _sessionKey);
+    if (stored == null) return [];
+    try {
+      final data = jsonDecode(stored);
+      return data is List ? data : [];
+    } on FormatException {
+      return [];
+    }
+  }
+
+  Future<void> saveSessionCookies(List<Map<String, Object?>> cookies) {
+    final encoded = jsonEncode(cookies);
+    final previous = _pendingSessionWrite;
+    return _pendingSessionWrite = () async {
+      try {
+        await previous;
+      } catch (_) {}
+      await _secure.write(key: _sessionKey, value: encoded);
+    }();
+  }
+
+  String get _sessionKey {
+    final path = directory.absolute.path;
+    final profile = Platform.isWindows ? path.toLowerCase() : path;
+    return '${storageKeyPrefix}session.cookies.${base64Url.encode(utf8.encode(profile))}';
   }
 
   Future<AiSettings?> aiSettings() async {

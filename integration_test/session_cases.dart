@@ -1,10 +1,132 @@
-import 'dart:io';
+import 'dart:io' show Directory;
+import 'dart:io' as io show Cookie;
 
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/school_session.dart';
+import 'package:study_alarm/study.dart';
 
 void registerSessionTests() {
+  testWidgets('重开恢复会话及安全属性，保留更新令牌且退出后不会恢复旧会话', (tester) async {
+    final profile = await Directory.systemTemp.createTemp(
+      'study-session-restore-',
+    );
+    final store = StudyStore(
+      supportDirectory: profile,
+      storageKeyPrefix: 'session.${profile.path.hashCode}.',
+    );
+    await store.open();
+    final session = await SchoolSession.open(profile, store: store);
+    final sessions = [session];
+    final manager = CookieManager.instance(
+      webViewEnvironment: session.environment,
+    );
+    final address = Uri.https('study-session.chaoxing.com', '/school/work');
+    final url = WebUri('$address');
+    const sessionName = 'StudyAlarmSessionFixture';
+    const persistentName = 'StudyAlarmPersistentFixture';
+    final expires = DateTime.now()
+        .add(const Duration(hours: 1))
+        .millisecondsSinceEpoch;
+    Future<void> clear() async {
+      for (final name in [sessionName, persistentName]) {
+        await manager.deleteCookie(url: url, name: name, path: '/school');
+        await manager.deleteCookie(
+          url: url,
+          name: name,
+          domain: '.study-session.chaoxing.com',
+          path: '/school',
+        );
+      }
+    }
+
+    await clear();
+    addTearDown(() async {
+      for (final current in sessions) {
+        await current.persist();
+      }
+      await clear();
+      await store.saveSessionCookies([]);
+    });
+    for (final name in [sessionName, persistentName]) {
+      await manager.setCookie(
+        url: url,
+        name: name,
+        value: 'before-restart',
+        path: '/school',
+        isSecure: true,
+        isHttpOnly: true,
+        sameSite: HTTPCookieSameSitePolicy.STRICT,
+        expiresDate: name == persistentName ? expires : null,
+      );
+    }
+    await session.checkpoint(current: address);
+    final saved = (await store.sessionCookies()).whereType<Map>().toList();
+    expect(
+      saved.singleWhere((row) => row['name'] == sessionName)['expires'],
+      isNull,
+    );
+    final persistent = saved.singleWhere(
+      (row) => row['name'] == persistentName,
+    );
+    expect(persistent['expires'], closeTo(expires, 2000));
+    expect(persistent['httpOnly'], isTrue);
+    expect(persistent['secure'], isTrue);
+    expect(persistent['sameSite'], 'Strict');
+    await manager.deleteCookie(url: url, name: sessionName, path: '/school');
+    final reopened = await SchoolSession.open(profile, store: store);
+    sessions.add(reopened);
+    final restored = await reopened.cookies(address);
+    expect(
+      restored.singleWhere((cookie) => cookie.name == sessionName).value,
+      'before-restart',
+    );
+    expect(
+      (await reopened.cookies(address.replace(path: '/outside')))
+          .any((cookie) => cookie.name == sessionName),
+      isFalse,
+    );
+    expect(
+      (await reopened.cookies(
+        address.replace(host: 'child.study-session.chaoxing.com'),
+      )).any((cookie) => cookie.name == sessionName),
+      isFalse,
+    );
+
+    await reopened.receive(address, [
+      io.Cookie(sessionName, 'renewed-by-server')
+        ..path = '/school'
+        ..secure = true
+        ..httpOnly = true,
+    ]);
+    await reopened.checkpoint(current: address);
+    expect(
+      (await reopened.cookies(address))
+          .singleWhere((cookie) => cookie.name == sessionName)
+          .value,
+      'renewed-by-server',
+    );
+    await reopened.receive(address, [
+      io.Cookie(sessionName, '')
+        ..path = '/school'
+        ..maxAge = 0,
+    ]);
+    await reopened.checkpoint(current: address);
+    final afterLogout = await SchoolSession.open(profile, store: store);
+    sessions.add(afterLogout);
+    expect(
+      (await afterLogout.cookies(address))
+          .any((cookie) => cookie.name == sessionName),
+      isFalse,
+    );
+    expect(
+      (await store.sessionCookies()).whereType<Map>().any(
+        (row) => row['name'] == sessionName,
+      ),
+      isFalse,
+    );
+  });
+
   testWidgets('同步层从原生 WebView 读取受 URL 范围限制的 HttpOnly 会话', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-alarm-test-');
     final session = await SchoolSession.open(profile);

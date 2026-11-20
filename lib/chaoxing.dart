@@ -86,7 +86,8 @@ Future<SiteSync> syncChaoxing(SiteHttp http) async {
       )) {
         allWork[item.key] = item;
       }
-    } catch (_) {
+    } catch (error) {
+      if (error is SiteProblem && error.login) rethrow;
       failures++;
     }
   }
@@ -243,7 +244,8 @@ Future<List<Work>> _readChapter(
         failed,
       );
       work.addAll(found);
-    } catch (_) {
+    } catch (error) {
+      if (error is SiteProblem && error.login) rethrow;
       failed();
     }
   }
@@ -350,7 +352,8 @@ Future<List<Work>> _readWork(
     try {
       final page = await http.fetch(url, from: module);
       tasks.add(parseChaoxingWork(page.document, item));
-    } catch (_) {
+    } catch (error) {
+      if (error is SiteProblem && error.login) rethrow;
       failed();
       tasks.add(item.markStale());
     }

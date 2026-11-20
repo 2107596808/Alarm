@@ -34,11 +34,13 @@ class SitePage {
 }
 
 typedef ReadCookies = Future<List<Cookie>> Function(Uri url);
+typedef WriteCookies = Future<void> Function(Uri url, List<Cookie> cookies);
 
 class SiteHttp {
   SiteHttp(this.site, this.readCookies);
   final Site site;
   final ReadCookies readCookies;
+  WriteCookies? writeCookies;
   final _http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 10)
     ..userAgent = schoolUserAgent;
@@ -97,6 +99,9 @@ class SiteHttp {
         request.write(jsonEncode(readQuery));
       }
       final response = await request.close().timeout(_timeout);
+      if (response.cookies.isNotEmpty) {
+        await writeCookies?.call(url, response.cookies);
+      }
       final jar = _renewed.putIfAbsent(url.host, () => {});
       for (final cookie in response.cookies) {
         if (cookie.path == null || cookie.path == '/' || cookie.path == '') {
@@ -175,6 +180,7 @@ Future<List<T?>> readBatches<S, T>(
           try {
             return await action(item);
           } catch (error) {
+            if (error is SiteProblem && error.login) rethrow;
             failed?.call(error);
             return null;
           }
@@ -265,9 +271,10 @@ WeekSchedule parseGdutWeek(String text) {
     final title = clean(row['kcmc'] as String?);
     final date = days['${row['xq']}'];
     final code = clean((row['jcdm2'] ?? row['jcdm']) as String?);
-    final periods = RegExp(
-      r'\d+',
-    ).allMatches(code).map((match) => int.parse(match[0]!)).toList();
+    final periods = RegExp(r'\d+')
+        .allMatches(code)
+        .map((match) => int.parse(match[0]!))
+        .toList();
     if (date == null || title.isEmpty || periods.isEmpty) {
       throw const SiteProblem('课表课程缺少日期、名称或节次。');
     }
@@ -491,43 +498,40 @@ Future<SiteSync> syncClassviva(SiteHttp http) async {
     throw const SiteProblem('无法识别 Classviva 个人主页。');
   }
   final courses = <Uri, String>{};
-  for (final anchor in document.querySelectorAll(
-    'a.coursename, [data-region=course-content] a[href*="/course/view.php"], '
-    '[data-region=courses-view] a[href*="/course/view.php"]',
-  )) {
-    final url = _classLink(anchor, '/course/view.php');
-    final title = elementText(anchor);
-    if (url != null && title.isNotEmpty) courses[url] = title;
-  }
-  final overview = document.querySelector(
-    '[data-region=courses-view], [data-region=myoverview]',
-  );
+  final keyMatch = RegExp(r'''"sesskey"\s*:\s*"([a-zA-Z0-9]+)"''')
+      .firstMatch(dashboard.text);
   var failures = 0;
-  if (overview != null) {
-    final keyMatch = RegExp(
-      r'''"sesskey"\s*:\s*"([a-zA-Z0-9]+)"''',
-    ).firstMatch(dashboard.text);
-    if (keyMatch != null) {
-      try {
-        await _enrolledClassvivaCourses(
-          http,
-          dashboard.url,
-          keyMatch[1]!,
-          courses,
-        );
-      } catch (_) {
-        failures++;
-      }
-    } else {
+  if (keyMatch == null) {
+    failures++;
+  } else {
+    try {
+      await _enrolledClassvivaCourses(http, dashboard.url, keyMatch[1]!, courses);
+    } catch (error) {
+      if (error is SiteProblem && error.login) rethrow;
       failures++;
     }
   }
-  if (courses.isEmpty && (overview == null || failures > 0)) {
-    throw const SiteProblem('无法读取 Classviva 课程列表。');
+  if (failures > 0) {
+    for (final anchor in document.querySelectorAll(
+      '[data-region=myoverview] a[href*="/course/view.php"], '
+      '[data-block=myoverview] a[href*="/course/view.php"]',
+    )) {
+      final url = _classLink(anchor, '/course/view.php');
+      final title = elementText(anchor);
+      if (url != null && title.isNotEmpty) {
+        courses.putIfAbsent(url, () => title);
+      }
+    }
+    if (courses.isEmpty) {
+      throw const SiteProblem('无法读取 Classviva 课程列表。');
+    }
   }
   final courseResults = await readBatches(courses.entries, (course) async {
     final page = await http.fetch(course.key, from: dashboard.url);
     final body = page.document.body;
+    if (body?.id == 'page-login-index') {
+      throw const SiteProblem('请登录 Classviva 后同步。', login: true);
+    }
     final main = body?.querySelector('[role=main]');
     if (main == null || body?.id.startsWith('page-course-view') != true) {
       throw const SiteProblem('无法读取 Classviva 课程。');
@@ -545,9 +549,8 @@ Future<SiteSync> syncClassviva(SiteHttp http) async {
       }
       if (url == null || card == null) continue;
       final id = url.queryParameters['id']!;
-      final title = elementText(
-        anchor.querySelector('.instancename') ?? anchor,
-      ).replaceFirst(RegExp(r'\s*(测验|Quiz)\s*$', caseSensitive: false), '');
+      final title = elementText(anchor.querySelector('.instancename') ?? anchor)
+          .replaceFirst(RegExp(r'\s*(测验|Quiz)\s*$', caseSensitive: false), '');
       if (title.isEmpty) continue;
       tasks[id] = Work(
         id: id,
@@ -608,12 +611,29 @@ Future<void> _enrolledClassvivaCourses(
             'sort': 'fullname',
             'customfieldname': '',
             'customfieldvalue': '',
-            'requiredfields': ['id', 'fullname', 'viewurl'],
+            'requiredfields': [
+              'id',
+              'fullname',
+              'shortname',
+              'showcoursecategory',
+              'showshortname',
+              'visible',
+              'enddate',
+            ],
           },
         },
       ],
     );
     final message = (jsonDecode(page.text) as List).first as Map;
+    final exception = message['exception'];
+    if (exception is Map &&
+        const {
+          'invalidsesskey',
+          'requireloginerror',
+          'notloggedin',
+        }.contains(exception['errorcode'])) {
+      throw const SiteProblem('Classviva 登录状态已失效。', login: true);
+    }
     final data = message['data'];
     if (message['error'] == true || data is! Map || data['courses'] is! List) {
       throw const SiteProblem('Classviva 返回了不可用的课程列表。');

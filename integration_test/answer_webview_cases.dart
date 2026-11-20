@@ -115,6 +115,133 @@ const chaoxingPage = '''
 </script>
 ''';
 
+const chaoxingEssayPage = '''
+<div class="ceyan_name"><h3>U3 translation</h3></div>
+<div id="RightCon">
+  <form id="form1">
+    <div class="singleQuesId" id="question991">
+      <div class="TiMu newTiMu" data="4">
+        <div class="Zy_TItle">
+          <span class="newZy_TItle">【简答题】</span>
+          <p>Translate the passage into English.</p>
+          <p>清明节是中国二十四节气之一，一般在每年的4月5日前后。</p>
+        </div>
+        <div class="answerInput" id="essayEditorShell">
+          <div id="inpDiv991" class="InpDIV"></div>
+          <div class="textDIV" style="display:none">
+            <textarea id="answer991" name="answer991"></textarea>
+          </div>
+        </div>
+        <input id="answertype991" name="answertype991" type="hidden" value="4">
+      </div>
+    </div>
+    <button type="submit">提交</button>
+  </form>
+</div>
+<script>
+  window.UE = {instants: {
+    essay: {
+      key: "answer991",
+      body: {},
+      value: "",
+      getContentTxt() { return this.value; },
+      getContent() { return this.value; },
+      setContent(html) {
+        const element = document.createElement("span");
+        element.innerHTML = html;
+        this.value = element.textContent;
+      },
+      sync() {
+        document.getElementById(this.key).value = this.value;
+        document.getElementById("inpDiv991").textContent = this.value;
+      }
+    }
+  }};
+  window.submitted = 0;
+  document.getElementById("form1").addEventListener("submit", event => {
+    event.preventDefault();
+    submitted++;
+  });
+</script>
+''';
+
+const chaoxingEssayReviewPage = '''
+<div class="ceyan_name"><h3>U3 translation</h3></div>
+<div id="RightCon">
+  <div class="singleQuesId" id="question991">
+    <div class="TiMu newTiMu" data="4">
+      <div class="Zy_TItle">
+        <span class="newZy_TItle">【简答题】</span>
+        <p>Translate the passage into English.</p>
+      </div>
+      <div class="newAnswerBx">
+        <div class="myAnswerBx"><div class="myAnswer">我的答案：Qingming is a solar term.</div></div>
+        <div class="correctAnswerBx"><div class="correctAnswer">正确答案：<p>Qingming is one of the 24 solar terms.</p></div></div>
+      </div>
+    </div>
+  </div>
+  <button type="submit">提交</button>
+</div>
+<script>
+  window.submitted = 0;
+  document.querySelector("button").addEventListener("click", event => {
+    event.preventDefault();
+    submitted++;
+  });
+</script>
+''';
+
+const chaoxingCurrentEssayPage =
+    '''
+<div id="RightCon">
+  <div class="ceyan_name"><h3>U6 translation</h3></div>
+  <form id="form1">
+    <div class="singleQuesId" id="question405918908">
+      <div class="TiMu newTiMu" data="4">
+        <div class="Zy_TItle clearfix">
+          <i class="fl">1</i>
+          <div class="fontLabel">
+            <span class="newZy_TItle">【简答题】</span>
+            <p><img src="$_cdnImage" width="240" height="120"></p>（15.0分）
+          </div>
+        </div>
+        <div class="clearfix">
+          <ul class="Zy_ulTk"><li>
+            <span>填写答案</span>
+            <div id="edui1"><div id="essayBody" contenteditable="true"></div></div>
+            <textarea id="answer405918908" name="answer405918908" hidden></textarea>
+          </li></ul>
+          <input id="answertype405918908" name="answertype405918908"
+            type="hidden" value="4">
+        </div>
+      </div>
+    </div>
+    <button type="submit">提交</button>
+  </form>
+</div>
+<script>
+  window.UE = {instants: {
+    ueditorInstance: {
+      key: "ueditor_1",
+      options: {textarea: "answer405918908"},
+      container: document.getElementById("edui1"),
+      body: document.getElementById("essayBody"),
+      getContentTxt() { return this.body.textContent; },
+      getContent() { return this.body.innerHTML; },
+      setContent(html) { this.body.innerHTML = html; },
+      sync() {
+        document.getElementById("answer405918908").value = this.getContentTxt();
+      }
+    }
+  }};
+  window.submitted = 0;
+  document.getElementById("form1").addEventListener("submit", event => {
+    event.preventDefault();
+    submitted++;
+  });
+</script>
+''';
+
 WebResourceResponse localPage(String? fixture) => WebResourceResponse(
   statusCode: fixture == null ? 404 : 200,
   reasonPhrase: fixture == null ? 'Not Found' : 'OK',
@@ -218,7 +345,7 @@ void registerAnswerWebViewTests() {
       'classId': '22',
       'knowledgeid': '33',
       'workId': '44',
-      'oldWorkId': '44',
+      'oldWorkId': 'aabbccddaabbccddaabbccddaabbccdd',
       'workAnswerId': '2',
       'enc': 'fixture-not-for-cache',
     };
@@ -234,6 +361,13 @@ void registerAnswerWebViewTests() {
     final nextWork = work.replace(
       queryParameters: {...parameters, 'workAnswerId': '4'},
     );
+    final otherReview = review.replace(
+      queryParameters: {
+        ...parameters,
+        'workId': '45',
+        'oldWorkId': '00112233001122330011223300112233',
+      },
+    );
     final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy');
     const stem = '<div class="Zy_TItle"><p>Complete the two words.</p></div>';
     const header =
@@ -246,6 +380,7 @@ void registerAnswerWebViewTests() {
           <div class="correctAnswerBx">
             <div class="correctAnswer">第一空：<p>historic; historical</p></div>
             <div class="correctAnswer">第二空：<p>oriental</p></div>
+
           </div>
         </section>
       </div>
@@ -272,8 +407,11 @@ void registerAnswerWebViewTests() {
         };
       </script>''';
     final fixture = {
-      chapter: '<iframe src="$review" style="width:96%;height:380px"></iframe>',
+      chapter:
+          '<iframe src="$review" style="width:96%;height:380px"></iframe>'
+          '<iframe src="$otherReview" style="width:96%;height:380px"></iframe>',
       review: reviewed,
+      otherReview: reviewed.replaceAll('词形练习', '同章节另一份测验'),
       work: editing,
       nextWork: editing,
     };
@@ -284,6 +422,8 @@ void registerAnswerWebViewTests() {
           site: Site.chaoxing,
           entry: chapter,
           store: store,
+          targetQuizKey: '11:22:33:aabbccddaabbccddaabbccddaabbccdd',
+          readPublishedAnswers: true,
           environment: session.environment,
           onBrowserCreated: found.complete,
           interceptRequest: (request) async =>
@@ -307,8 +447,11 @@ void registerAnswerWebViewTests() {
           ((rows.first as Map)['questions'] as List).isNotEmpty &&
           find.byType(LinearProgressIndicator).evaluate().isEmpty;
     }, '含公布答案的内嵌批阅页');
-    await tester.tap(find.byTooltip('批阅答案'));
-    await _waitFor(tester, find.text('批阅与作答次数'));
+    await _waitFor(tester, find.text('公布答案与作答次数'));
+    expect(find.text('词形练习'), findsOneWidget);
+    expect(find.text('同章节另一份测验'), findsNothing);
+    expect(find.text('historic；historical'), findsOneWidget);
+    expect(find.text('oriental'), findsOneWidget);
     expect(find.textContaining('最多 5 次（含首次）'), findsWidgets);
     expect(find.textContaining('剩余次数待确认'), findsWidgets);
     expect(find.textContaining('已在本机保存 2 个空'), findsOneWidget);
@@ -338,7 +481,7 @@ void registerAnswerWebViewTests() {
         .map((row) => Blank.fromJson(Map<String, dynamic>.from(row)))
         .toList();
     final oldDraft = publishedAnswers(blanks, saved).answers.single.toJson();
-    await tester.tap(find.byTooltip('批阅答案'));
+    await tester.tap(find.byTooltip('获取答案'));
     await _waitFor(tester, find.text('核对 1 个空的答案'));
     expect(find.text('依据：原站公布答案'), findsOneWidget);
     expect(find.text('接受的词形：historic；historical'), findsOneWidget);
@@ -348,7 +491,7 @@ void registerAnswerWebViewTests() {
     const values =
         '[...document.querySelectorAll("textarea")].map(input => input.value)';
     expect(await evaluate(values), ['wrong', 'oriental']);
-    await tester.tap(find.byTooltip('批阅答案'));
+    await tester.tap(find.byTooltip('获取答案'));
     await _waitFor(tester, find.text('核对 1 个空的答案'));
     await evaluate(
       'document.getElementById("answerEditor991").value = "manual-edit"',
@@ -356,7 +499,7 @@ void registerAnswerWebViewTests() {
     await tester.tap(find.text('填入原站'));
     await _waitFor(tester, find.textContaining('没有可写入的空'));
     expect(await evaluate(values), ['manual-edit', 'oriental']);
-    await tester.tap(find.byTooltip('批阅答案'));
+    await tester.tap(find.byTooltip('获取答案'));
     await _waitFor(tester, find.text('核对 1 个空的答案'));
     await tester.tap(find.text('填入原站'));
     await _waitFor(tester, find.textContaining('已填入 1 个空'));
@@ -380,6 +523,94 @@ void registerAnswerWebViewTests() {
     );
     expect(await evaluate(values), ['wrong', 'oriental']);
     expect(await evaluate('window.submitted'), 0);
+    expect(
+      await operate('collect', extra: {'targetQuizKey': '11:22:33:45'}),
+      isEmpty,
+    );
+    expect(
+      await operate(
+        'collect',
+        extra: {
+          'includeFilled': true,
+          'targetQuizKey': '11:22:33:00112233001122330011223300112233',
+        },
+      ),
+      isEmpty,
+    );
+    expect(
+      await operate(
+        'collect',
+        extra: {
+          'includeFilled': true,
+          'targetQuizKey': '11:23:33:aabbccddaabbccddaabbccddaabbccdd',
+        },
+      ),
+      isEmpty,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('未公布答案时说明原站限制，不自动提交或消耗作答机会', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-ungraded-');
+    final session = await SchoolSession.open(profile);
+    final store = StudyStore(supportDirectory: profile);
+    await store.open();
+    final page = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/doHomeWorkNew',
+      {'courseId': '11', 'classId': '22', 'knowledgeid': '33', 'workId': '44'},
+    );
+    final found = Completer<InAppWebViewController>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.chaoxing,
+          entry: page,
+          store: store,
+          environment: session.environment,
+          targetQuizKey: '11:22:33:44',
+          readPublishedAnswers: true,
+          onBrowserCreated: found.complete,
+          interceptRequest: (_) async => localPage('''
+            <div id="RightCon">
+              <div class="ceyan_name"><h3>待完成测验</h3></div>
+              <form id="form1">
+                <div class="TiMu" data="99">
+                  <div class="Zy_TItle">Complete the word.</div>
+                  <div class="blankItemDiv"><textarea id="answerEditor991"></textarea></div>
+                  <input name="tiankongsize99" type="hidden" value="1">
+                </div>
+                <button type="submit">提交</button>
+              </form>
+            </div>
+            <script>
+              window.submitted = 0;
+              document.getElementById("form1").onsubmit = event => {
+                event.preventDefault(); submitted++;
+              };
+            </script>
+          '''),
+        ),
+      ),
+    );
+    final browser = await found.future;
+    await _waitFor(tester, find.text('公布答案与作答次数'));
+    expect(find.textContaining('由课程设置决定'), findsOneWidget);
+    expect(find.textContaining('已在本机保存 0 个空'), findsOneWidget);
+    expect(
+      parseWebValue(
+        await browser.evaluateJavascript(source: 'window.submitted'),
+      ),
+      0,
+    );
+    expect(
+      parseWebValue(
+        await browser.evaluateJavascript(
+          source: 'document.getElementById("answerEditor991").value',
+        ),
+      ),
+      '',
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -812,7 +1043,10 @@ void registerAnswerWebViewTests() {
       );
       expect(
         [pixel.r, pixel.g, pixel.b],
-        [for (final channel in color) closeTo(channel, 28)],
+        [
+          for (final channel in color)
+            closeTo(channel, Platform.isWindows ? 0 : 28),
+        ],
         reason:
             'Pixel at $fraction in ${sentImage.width}×${sentImage.height} screenshot',
       );
@@ -834,6 +1068,397 @@ void registerAnswerWebViewTests() {
     expect(find.textContaining('题图未能完整读取'), findsOneWidget);
     expect(received, hasLength(1));
     expect(await values(), before);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('超星简答翻译识别整段编辑器，回看态不冒充可作答', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-essay-');
+    final session = await SchoolSession.open(profile);
+    final answerScript = await rootBundle.loadString('assets/answer.js');
+    final work = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/doHomeWorkNew',
+      {'courseId': '11', 'classId': '22', 'knowledgeid': '33', 'workId': '44'},
+    );
+    final review = work.replace(
+      path: '/mooc-ans/work/selectWorkQuestionYiPiYue',
+    );
+    var fixture = chaoxingEssayPage;
+    final created = Completer<InAppWebViewController>();
+    final webview = HeadlessInAppWebView(
+      webViewEnvironment: session.environment,
+      initialUrlRequest: URLRequest(url: WebUri(work.toString())),
+      initialSettings: InAppWebViewSettings(useShouldInterceptRequest: true),
+      shouldInterceptRequest: (_, request) async {
+        final uri = Uri.tryParse('${request.url}');
+        return uri == work || uri == review
+            ? localPage(fixture)
+            : localPage(null);
+      },
+      onWebViewCreated: created.complete,
+    );
+    addTearDown(webview.dispose);
+    await webview.run();
+    final browser = await created.future.timeout(const Duration(seconds: 20));
+    Future<Object?> operate(
+      String operation, {
+      List? answers,
+    }) async => parseWebValue(
+      await browser.evaluateJavascript(
+        source:
+            '($answerScript)(${jsonEncode({'site': 'chaoxing', 'operation': operation, 'answers': ?answers})})',
+      ),
+    );
+
+    List? rows;
+    await _waitUntil(tester, () async {
+      final values = await operate('collect');
+      if (values is List && values.isNotEmpty) rows = values;
+      return rows != null;
+    }, '简答题编辑器');
+    expect(rows, hasLength(1));
+    final row = rows!.single as Map;
+    expect(row['kind'], 'essay');
+    expect(row['questionId'], '991');
+    expect(row['total'], 1);
+    expect(row['label'], contains('【简答题】'));
+    expect(row['prompt'], contains('清明'));
+    expect(row['prompt'], isNot(contains('【第 1 空】')));
+    final blank = Blank.fromJson(Map<String, dynamic>.from(row));
+    expect(blank.isEssay, isTrue);
+    expect(blank.maxLength, 12000);
+    const translation =
+        'Qingming is one of the twenty-four solar terms in China, generally '
+        'around April 5th each year.';
+    final draft = DraftAnswer(blank, translation).toJson();
+    expect(await operate('fill', answers: [draft]), 1);
+    expect(
+      await browser.evaluateJavascript(
+        source: 'UE.instants.essay.getContentTxt()',
+      ),
+      translation,
+    );
+    expect(
+      await browser.evaluateJavascript(
+        source: 'document.getElementById("answer991").value',
+      ),
+      translation,
+    );
+    expect(
+      await browser.evaluateJavascript(
+        source: 'document.getElementById("inpDiv991").textContent',
+      ),
+      translation,
+    );
+    expect(await browser.evaluateJavascript(source: 'window.submitted'), 0);
+    final filled = (await operate('status') as List).single as Map;
+    expect(filled['editable'], 1);
+    expect(filled['filled'], isTrue);
+
+    await browser.evaluateJavascript(
+      source: 'UE.instants.essay.options = {readonly: true}',
+    );
+    expect(await operate('collect'), isEmpty);
+    final readOnly = (await operate('status') as List).single as Map;
+    expect(readOnly['editable'], 0);
+    expect(readOnly['filled'], isFalse);
+    expect(await operate('fill', answers: [draft]), 0);
+
+    await browser.evaluateJavascript(source: 'delete UE.instants.essay');
+    expect(await operate('collect'), isEmpty);
+    final unready = (await operate('status') as List).single as Map;
+    expect(unready['editable'], 0);
+    expect(unready['essay'], isTrue);
+
+    fixture = chaoxingEssayReviewPage;
+    await browser.loadUrl(
+      urlRequest: URLRequest(url: WebUri(review.toString())),
+    );
+    Object? status;
+    await _waitUntil(tester, () async {
+      final value = await operate('status');
+      if (value is List && value.isNotEmpty) status = value;
+      return status != null;
+    }, '简答题回看状态');
+    final current = (status as List).single as Map;
+    expect(current['review'], isTrue);
+    expect(current['editable'], 0);
+    expect(current['essay'], isTrue);
+    expect(await operate('collect'), isEmpty);
+    expect(await browser.evaluateJavascript(source: 'window.submitted'), 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('切换章节后 AI 读取当前简答与题图，旧草稿不能跨题填入', (tester) async {
+    final profile = await Directory.systemTemp.createTemp(
+      'study-current-essay-',
+    );
+    final session = await SchoolSession.open(profile);
+    final ai = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => ai.close(force: true));
+    final received = <List>[];
+    const translation =
+        'Fish is indispensable on the table on the eve of the Spring Festival. '
+        'Its Chinese pronunciation is identical to that of surplus.';
+    ai.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      received.add((payload['messages'] as List).last['content'] as List);
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': jsonEncode([
+                  {'id': 1, 'answer': translation},
+                ]),
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final store = PreviewStore(ai.port)
+      ..directory = profile
+      ..vision = true;
+    final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy', {
+      'courseId': '11',
+      'chapterId': '33',
+    });
+    final initialWork = chapter.replace(
+      path: '/mooc-ans/work/doHomeWorkNew',
+      queryParameters: {
+        'courseId': '11',
+        'classId': '22',
+        'knowledgeid': '33',
+        'workId': '44',
+      },
+    );
+    final currentWork = initialWork.replace(
+      queryParameters: {
+        'courseId': '11',
+        'classId': '22',
+        'knowledgeid': '66',
+        'workId': '57232414',
+        'oldWorkId': 'acfbcb707238439185596c1425eab5df',
+        'workAnswerId': '55959932',
+      },
+    );
+    final nextWork = currentWork.replace(
+      queryParameters: {
+        ...currentWork.queryParameters,
+        'knowledgeid': '77',
+        'workId': '57232415',
+        'workAnswerId': '55959933',
+      },
+    );
+    final png = _questionPng();
+    final found = Completer<InAppWebViewController>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.chaoxing,
+          entry: chapter,
+          store: store,
+          environment: session.environment,
+          targetQuizKey: '11:22:33:44',
+          onBrowserCreated: found.complete,
+          interceptRequest: (request) async {
+            final url = '${request.url}';
+            if (url == _cdnImage) {
+              return WebResourceResponse(
+                statusCode: 200,
+                reasonPhrase: 'OK',
+                contentType: 'image/png',
+                data: png,
+              );
+            }
+            return localPage(
+              url == chapter.toString()
+                  ? '<iframe src="$initialWork" style="width:96%;height:340px"></iframe>'
+                  : url == initialWork.toString()
+                  ? chaoxingEssayPage
+                  : url == currentWork.toString() || url == nextWork.toString()
+                  ? chaoxingCurrentEssayPage
+                  : null,
+            );
+          },
+        ),
+      ),
+    );
+    final browser = await found.future.timeout(const Duration(seconds: 20));
+    final script = await rootBundle.loadString('assets/answer.js');
+    Future<List> collect({bool pinned = false}) async {
+      final result = parseWebValue(
+        await browser.evaluateJavascript(
+          source:
+              '($script)(${jsonEncode({'site': 'chaoxing', 'operation': 'collect', if (pinned) 'targetQuizKey': '11:22:33:44'})})',
+        ),
+      );
+      return result is List ? result : [];
+    }
+
+    Future<Object?> read(String expression) async => parseWebValue(
+      await browser.evaluateJavascript(
+        source:
+            '(() => { const current = document.querySelector("iframe")?.contentWindow; '
+            'return current ? ($expression) : null; })()',
+      ),
+    );
+    Future<void> navigate(Uri uri, String quiz) async {
+      await browser.evaluateJavascript(
+        source: 'document.querySelector("iframe").src = ${jsonEncode('$uri')}',
+      );
+      await _waitUntil(tester, () async {
+        final rows = await collect();
+        return rows.length == 1 &&
+            (rows.single as Map)['quizKey'] == quiz &&
+            ((rows.single as Map)['media'] as List).single['ready'] == true;
+      }, '当前简答题与图片加载');
+    }
+
+    Future<void> generate() async {
+      final compact = find.byTooltip('AI 填答').hitTestable();
+      final wide = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
+      await _waitUntil(
+        tester,
+        () async =>
+            find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+            (compact.evaluate().isNotEmpty || wide.evaluate().isNotEmpty),
+        'AI 按钮可用',
+      );
+      await tester.tap(compact.evaluate().isNotEmpty ? compact : wide);
+      await _waitFor(tester, find.text('核对 1 个空的答案'));
+      expect(find.text('第 1 题 · 【简答题】'), findsOneWidget);
+      expect(find.text(translation), findsOneWidget);
+    }
+
+    await _waitUntil(tester, () async => (await collect()).length == 1, '初始作业');
+    expect(await collect(pinned: true), hasLength(1));
+    expect(await read('current.submitted'), 0);
+    await navigate(currentWork, '11:22:66:57232414');
+    expect(await collect(pinned: true), isEmpty);
+    final current = (await collect()).single as Map;
+    expect(current['questionId'], '405918908');
+    expect(current['kind'], 'essay');
+    expect(current['total'], 1);
+    expect(current['prompt'], contains('[题图 1]'));
+    expect(current['prompt'], isNot(contains('清明')));
+    await generate();
+    final message = received.single;
+    final question =
+        (jsonDecode(message.first['text'] as String) as List).single;
+    expect(question['question'], contains('[题图 1]'));
+    expect(
+      message[1]['image_url']['url'],
+      startsWith('data:image/png;base64,'),
+    );
+    expect(
+      await read('current.UE.instants.ueditorInstance.getContentTxt()'),
+      '',
+    );
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(
+      await read('current.document.getElementById("answer405918908").value'),
+      '',
+    );
+    expect(await read('current.submitted'), 0);
+
+    await generate();
+    await navigate(nextWork, '11:22:77:57232415');
+    await tester.tap(find.text('填入原站'));
+    await _waitUntil(
+      tester,
+      () async =>
+          find.textContaining('没有可写入的空').evaluate().isNotEmpty ||
+          find.textContaining('页面已切换').evaluate().isNotEmpty,
+      '切题后拒绝旧草稿',
+    );
+    expect(
+      await read('current.UE.instants.ueditorInstance.getContentTxt()'),
+      '',
+    );
+    expect(await read('current.submitted'), 0);
+
+    await generate();
+    await tester.tap(find.text('填入原站'));
+    await _waitFor(tester, find.textContaining('已填入 1 个空'));
+    expect(
+      await read('current.UE.instants.ueditorInstance.getContentTxt()'),
+      translation,
+    );
+    expect(
+      await read('current.document.getElementById("answer405918908").value'),
+      translation,
+    );
+    expect(await read('current.submitted'), 0);
+    expect(received, hasLength(3));
+    await tester.tap(
+      find.byTooltip('AI 填答').hitTestable().evaluate().isNotEmpty
+          ? find.byTooltip('AI 填答').hitTestable()
+          : find.widgetWithText(FilledButton, 'AI 填答').hitTestable(),
+    );
+    await _waitFor(tester, find.textContaining('当前支持的答题框已全部填写'));
+    expect(received, hasLength(3));
+    expect(await read('current.submitted'), 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('回看页点击 AI 填答时说明需先重做且零提交', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-essay-ui-');
+    final session = await SchoolSession.open(profile);
+    final store = StudyStore(
+      supportDirectory: profile,
+      storageKeyPrefix: 'essay-ui-test-',
+    );
+    await store.open();
+    await store.saveAi(
+      const AiSettings('https://api.example.com/v1', 'test-model', ''),
+    );
+    addTearDown(() => store.saveAi(null));
+    final review = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/selectWorkQuestionYiPiYue',
+      {'courseId': '11', 'classId': '22', 'knowledgeid': '33', 'workId': '44'},
+    );
+    final found = Completer<InAppWebViewController>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.chaoxing,
+          entry: review,
+          store: store,
+          environment: session.environment,
+          onBrowserCreated: found.complete,
+          targetQuizKey: '11:22:33:44',
+          interceptRequest: (_) async => localPage(chaoxingEssayReviewPage),
+        ),
+      ),
+    );
+    final browser = await found.future.timeout(const Duration(seconds: 20));
+    await _waitUntil(
+      tester,
+      () async =>
+          find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+          (find.byTooltip('AI 填答').evaluate().isNotEmpty ||
+              find.widgetWithText(FilledButton, 'AI 填答').evaluate().isNotEmpty),
+      '简答回看页加载完成',
+    );
+    final button = find.byTooltip('AI 填答').evaluate().isNotEmpty
+        ? find.byTooltip('AI 填答')
+        : find.widgetWithText(FilledButton, 'AI 填答');
+    await tester.tap(button);
+    await _waitFor(tester, find.textContaining('当前是已提交的批阅/回看页'));
+    expect(find.textContaining('先在原站点「重做」'), findsOneWidget);
+    expect(
+      parseWebValue(
+        await browser.evaluateJavascript(source: 'window.submitted'),
+      ),
+      0,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

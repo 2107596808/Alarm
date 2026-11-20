@@ -11,6 +11,7 @@ Future<Map<String, String>> readQuestionImages(
   List<Blank> blanks, {
   required Future<Object?> Function(Map<String, Object?>) operate,
   required Future<Uint8List?> Function() screenshot,
+  Future<Uint8List?> Function(String source)? readResource,
 }) async {
   final images = <String, String>{};
   final candidates = {
@@ -21,13 +22,37 @@ Future<Map<String, String>> readQuestionImages(
   for (final key in candidates) {
     final marker = Random.secure().nextInt(1 << 24);
     try {
-      final image = await operate({
+      final arguments = <String, Object?>{
         'operation': 'image',
         'imageKey': key,
         'marker': marker,
+      };
+      var image = await operate({
+        ...arguments,
+        if (readResource != null) 'preferResource': true,
       });
-      if (image is! Map) continue;
       String? data;
+      if (image is Map && image['source'] is String && readResource != null) {
+        try {
+          final bytes = await readResource(image['source'] as String)
+              .timeout(const Duration(seconds: 4));
+          if (bytes != null) {
+            data = await Isolate.run(() {
+              final original = raster.decodeImage(bytes);
+              return original == null ? null : _encode(original);
+            });
+          }
+          if (data != null && data.length > 1600000) data = null;
+        } catch (_) {
+          data = null;
+        }
+        if (data == null) image = await operate(arguments);
+      }
+      if (data != null) {
+        images[key] = data;
+        continue;
+      }
+      if (image is! Map) continue;
       if (image['data'] case final String inline) {
         data = inline;
       } else if (image['outer'] is List && image['inner'] is List) {
@@ -76,7 +101,7 @@ String? _crop(Uint8List bytes, int marker, List<num> outer, List<num> inner) {
       _positionedBounds(screenshot, marker, outer, inner) ??
       _figureBounds(screenshot, marker);
   if (bounds == null) return null;
-  var crop = raster.copyCrop(
+  final crop = raster.copyCrop(
     screenshot,
     x: bounds.left,
     y: bounds.top,
@@ -93,19 +118,24 @@ String? _crop(Uint8List bytes, int marker, List<num> outer, List<num> inner) {
       )) {
     return null;
   }
-  final scale = 1800 / max(crop.width, crop.height);
+  return _encode(crop);
+}
+
+String _encode(raster.Image original) {
+  var image = original;
+  final scale = 1800 / max(image.width, image.height);
   if (scale < 1) {
-    crop = raster.copyResize(
-      crop,
-      width: (crop.width * scale).floor(),
-      height: (crop.height * scale).floor(),
+    image = raster.copyResize(
+      image,
+      width: max(1, (image.width * scale).floor()),
+      height: max(1, (image.height * scale).floor()),
       interpolation: raster.Interpolation.average,
     );
   }
-  final png = raster.encodePng(crop, level: 4);
+  final png = raster.encodePng(image, level: 4);
   return png.length < 1199950
       ? 'data:image/png;base64,${base64Encode(png)}'
-      : 'data:image/jpeg;base64,${base64Encode(raster.encodeJpg(crop, quality: 90))}';
+      : 'data:image/jpeg;base64,${base64Encode(raster.encodeJpg(image, quality: 90))}';
 }
 
 bool _matches(raster.Pixel pixel, int color) =>

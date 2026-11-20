@@ -1,14 +1,18 @@
 import 'dart:async';
 import 'dart:io' show SocketException;
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
 
+import 'app_update.dart';
 import 'chaoxing.dart';
 import 'school_browser.dart';
 import 'school_session.dart';
+import 'school_login.dart';
 import 'settings.dart';
 import 'sites.dart';
 import 'study.dart';
+import 'update_dialog.dart';
 
 const ink = Color(0xff152925);
 const pine = Color(0xff1d4539);
@@ -95,6 +99,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   final messages = <Site, String>{};
   StudyData data = StudyData();
   SchoolSession? session;
+  SchoolLogin? login;
   Shelf shelf = Shelf.home;
   WorkFilter filter = WorkFilter.all;
   Site? selectedSite;
@@ -120,6 +125,11 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      unawaited(session?.checkpoint().catchError((Object _) {}));
+    }
     if (state != AppLifecycleState.resumed || !ready || running.isNotEmpty) {
       return;
     }
@@ -130,12 +140,21 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     }
   }
 
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    try {
+      await session?.checkpoint();
+    } catch (_) {}
+    return AppExitResponse.exit;
+  }
+
   Future<void> start() async {
     try {
       final snapshot = await store.open();
       if (!mounted) return;
       setState(() => data = snapshot);
-      session = await SchoolSession.open(store.directory);
+      session = await SchoolSession.open(store.directory, store: store);
+      login = SchoolLogin(store, session: session);
       if (!mounted) return;
       setState(() => ready = true);
       await sync();
@@ -180,14 +199,31 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   }
 
   Future<void> syncSite(Site site, DateTime now) async {
-    final client = widget.siteClient(site, session!.cookies);
+    SiteHttp connect() =>
+        widget.siteClient(site, session!.cookies)
+          ..writeCookies = session!.receive;
+    var client = connect();
     var added = 0;
     try {
-      final result = await switch (site) {
+      Future<SiteSync> read() => switch (site) {
         Site.gdut => syncGdut(client),
         Site.classviva => syncClassviva(client),
         Site.chaoxing => syncChaoxing(client),
       };
+      SiteSync result;
+      try {
+        result = await read();
+      } on SiteProblem catch (problem) {
+        if (!problem.login) rethrow;
+        client.close();
+        final restored = await login!.ensure(site);
+        if (!restored.success) {
+          throw SiteProblem(restored.message, login: true);
+        }
+        client = connect();
+        result = await read();
+      }
+      login!.authenticated(site);
       if (!mounted) return;
       setState(() {
         final before = data.notices.length;
@@ -219,6 +255,13 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       }
     } finally {
       client.close();
+      try {
+        await session!.checkpoint(site: site);
+      } catch (_) {
+        if (mounted) {
+          setState(() => messages[site] = '本次登录状态未能保存，请检查系统凭据存储。');
+        }
+      }
     }
     if (!mounted) return;
     setState(() {
@@ -253,6 +296,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     Uri? page,
     String? courseTitle,
     String? chapterTitle,
+    String? targetQuizKey,
+    bool readPublishedAnswers = false,
   }) async {
     if (!ready) return;
     final entry = page ?? Uri.parse(site.entry);
@@ -264,8 +309,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           entry: entry,
           store: store,
           environment: session?.environment,
+          session: session,
+          login: login,
           courseTitle: courseTitle,
           chapterTitle: chapterTitle,
+          targetQuizKey: targetQuizKey,
+          readPublishedAnswers: readPublishedAnswers,
         ),
       ),
     );
@@ -274,7 +323,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     await sync(site);
   }
 
-  Future<void> openWork(Work work) async {
+  Future<void> openWork(Work work, {bool readPublishedAnswers = false}) async {
     var resolved = work.url;
     if (resolved == null || work.site == Site.chaoxing && work.stale) {
       await sync(work.site);
@@ -282,11 +331,18 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       resolved = data.work[work.key]?.url;
     }
     final titles = work.course.split(' · ');
+    final identity = work.id.split(':');
+    final courseId = resolved?.queryParameters['courseId'];
     await openSite(
       work.site,
       page: resolved,
       courseTitle: titles.first,
       chapterTitle: titles.skip(1).join(' · '),
+      targetQuizKey:
+          work.site == Site.chaoxing && identity.length >= 3 && courseId != null
+          ? '$courseId:${identity[0]}:${identity[1]}:${identity[2]}'
+          : null,
+      readPublishedAnswers: readPublishedAnswers,
     );
   }
 
@@ -551,6 +607,21 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                 ),
               ),
             ),
+            if (AppUpdater.supported)
+              IconButton(
+                tooltip: '检查更新',
+                icon: const Icon(Icons.system_update_alt_rounded),
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  barrierDismissible: false,
+                  builder: (_) => UpdateDialog(
+                    beforeRestart: () async {
+                      await session?.checkpoint();
+                      if (ready) await store.save(data);
+                    },
+                  ),
+                ),
+              ),
             IconButton(
               onPressed: showNotices,
               tooltip: '提醒',
@@ -966,18 +1037,34 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontWeight: FontWeight.w600),
       ),
-      subtitle: Text(
-        '${work.site.title} · ${work.course}\n$due$score${work.stale ? ' · 待刷新' : ''}'
-        '${work.progress == null ? '' : '\n${work.progress!.label}'}',
-        maxLines: 3,
-        overflow: TextOverflow.ellipsis,
-      ),
       trailing: statusTag(
         expired ? '已截止' : work.status,
         pendingColor,
         expired ? const Color(0xff994e25) : pine,
       ),
       onTap: ready ? () => openWork(work) : null,
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${work.site.title} · ${work.course}\n$due$score${work.stale ? ' · 待刷新' : ''}'
+            '${work.progress == null ? '' : '\n${work.progress!.label}'}',
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+          ),
+          if (work.site == Site.chaoxing)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: ready
+                    ? () => openWork(work, readPublishedAnswers: true)
+                    : null,
+                icon: const Icon(Icons.assignment_turned_in_outlined, size: 17),
+                label: const Text('获取答案'),
+              ),
+            ),
+        ],
+      ),
     );
   }
 

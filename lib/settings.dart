@@ -158,6 +158,7 @@ class _AccountEditorState extends State<_AccountEditor> {
   );
   final password = TextEditingController();
   late bool remember = widget.account != null;
+  late bool autoLogin = widget.account?.autoLogin ?? true;
   bool busy = false;
   String? error;
 
@@ -184,7 +185,7 @@ class _AccountEditorState extends State<_AccountEditor> {
     try {
       await widget.store.saveCredentials(
         widget.site,
-        remember ? SiteCredentials(name, secret) : null,
+        remember ? SiteCredentials(name, secret, autoLogin: autoLogin) : null,
       );
       if (mounted) Navigator.pop(context);
     } catch (_) {
@@ -231,7 +232,16 @@ class _AccountEditorState extends State<_AccountEditor> {
               contentPadding: EdgeInsets.zero,
               title: const Text('在此设备记住账号和密码'),
             ),
-            const Text('打开原站登录表单后，可用钥匙按钮填入已保存的账号。'),
+            SwitchListTile(
+              value: autoLogin,
+              onChanged: busy || !remember
+                  ? null
+                  : (value) => setState(() => autoLogin = value),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('自动登录'),
+              subtitle: const Text('登录失效时使用已保存的密码；验证码或二次验证需在原站完成。'),
+            ),
+            const Text('登录状态会在此设备恢复，也可用原站顶部的钥匙按钮手动填入账号。'),
             if (error != null)
               Text(
                 error!,

@@ -116,6 +116,60 @@ void main() {
     expect(interpret('再次尝试测验').state, WorkState.submitted);
   });
 
+  test('Classviva 按原站参数查询已选课程，跳过推荐题库', () async {
+    const method =
+        'core_course_get_enrolled_courses_by_timeline_classification';
+    final client = RecordedSite(Site.classviva, [
+      SitePage(Uri.parse(Site.classviva.entry), '''
+        <body id="page-my-index">
+          <aside data-region="courses-view">
+            <a class="coursename" href="/course/view.php?id=2">推荐题库</a>
+          </aside>
+          <div data-region="myoverview"></div>
+          <script>var config = {"sesskey":"fixture"};</script>
+        </body>
+      '''),
+      SitePage(
+        Uri.https(classvivaHost, '/lib/ajax/service.php', {
+          'sesskey': 'fixture',
+          'info': method,
+        }),
+        '[{"error":false,"data":{"courses":[{"id":1,"fullname":"高等数学"}]}}]',
+      ),
+      SitePage(Uri.https(classvivaHost, '/course/view.php', {'id': '1'}), '''
+        <body id="page-course-view-weeks"><div role="main">
+          <div class="activity"><a href="/mod/quiz/view.php?id=5">函数</a></div>
+        </div></body>
+      '''),
+      SitePage(Uri.https(classvivaHost, '/mod/quiz/view.php', {'id': '5'}), '''
+        <body id="page-mod-quiz-view"><div role="main">
+          <div data-region="activity-dates">
+            <p><strong>Closes:</strong> 2026年11月30日 23:59</p>
+          </div>
+          <form action="/mod/quiz/startattempt.php"><button>开始试答</button></form>
+        </div></body>
+      '''),
+    ]);
+    addTearDown(client.close);
+
+    final synced = await syncClassviva(client);
+    final query = (client.readQueries.single as List).single as Map;
+    expect(query['methodname'], method);
+    expect(query['args']['requiredfields'], [
+      'id',
+      'fullname',
+      'shortname',
+      'showcoursecategory',
+      'showshortname',
+      'visible',
+      'enddate',
+    ]);
+    expect(synced.failures, 0);
+    expect(synced.workCount, 1);
+    expect(synced.work.single.state, WorkState.pending);
+    expect(synced.work.single.due, DateTime.utc(2026, 11, 30, 15, 59));
+  });
+
   test('超星章节区分明确截止和标题日期提示', () {
     final result = parseChaoxingWork(
       parse('''
@@ -350,6 +404,86 @@ void main() {
     }
   });
 
+  test('附有完整短文和词库的选词填空不因 Text B 标题强制要求教材', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <Map>[];
+    server.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      requests.add(payload);
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': '[{"id":1,"answer":"g"},{"id":2,"answer":"k"}]',
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    const prompt =
+        'Read the following passage and choose from the word bank the one '
+        'which best fits each gap. Two words or expressions are extra. (填写字母) '
+        '[题图 1] The Dragon Boat Festival or Duanwu Jie has a rich history '
+        'in China and there are some 1) ____ stories about its origin. '
+        'The most popular and accepted tale is that it was celebrated to '
+        'memorize the 2) ____ poet Qu Yuan, who was punished for disloyalty '
+        'to the state of Chu during the Warring States period.';
+    const first = Blank(
+      'cloze-one',
+      '第 1 空',
+      prompt,
+      1,
+      2,
+      workTitle: 'U3 Text B-cloze',
+      images: [QuestionImage('words', true)],
+    );
+    const second = Blank(
+      'cloze-two',
+      '第 2 空',
+      prompt,
+      2,
+      2,
+      workTitle: 'U3 Text B-cloze',
+      images: [QuestionImage('words', true)],
+    );
+    final settings = AiSettings(
+      'http://127.0.0.1:${server.port}',
+      'test-model',
+      '',
+      vision: true,
+    );
+    final result = await draftAnswers(
+      settings,
+      Site.chaoxing,
+      [first, second],
+      images: {'words': 'data:image/png;base64,dGVzdA=='},
+    );
+    expect(result.answers.map((draft) => draft.value), ['g', 'k']);
+    expect(result.skipped, isEmpty);
+    final content = requests.single['messages'][1]['content'] as List;
+    final question =
+        (jsonDecode(content.first['text'] as String) as List).single;
+    expect(question, isNot(contains('needsSource')));
+    expect(question['question'], contains('Qu Yuan'));
+    const incomplete = Blank(
+      'incomplete',
+      '缺少课文的填空',
+      'Read the following passage and choose from the word bank.',
+      1,
+      2,
+      workTitle: 'U3 Text B-cloze',
+    );
+    final missing = await draftAnswers(settings, Site.chaoxing, [incomplete]);
+    expect(missing.answers, isEmpty);
+    expect(missing.skipped[incomplete], contains('课文依据'));
+    expect(requests, hasLength(1));
+  });
+
   test('教材检索识别单元别名并保留相关片段的原段落位置', () {
     final sources = findMaterialReferences(
       [
@@ -490,6 +624,7 @@ class RecordedSite extends SiteHttp {
 
   final List<SitePage> pages;
   final Set<String> trace = {};
+  final readQueries = <Object>[];
 
   @override
   Future<SitePage> fetch(
@@ -498,6 +633,7 @@ class RecordedSite extends SiteHttp {
     Map<String, String>? form,
     Object? readQuery,
   }) async {
+    if (readQuery != null) readQueries.add(readQuery);
     final Map<String, String> identity = switch (url.path) {
       '/mooc-ans/visit/stucoursemiddle' => {'courseid': 'courseid'},
       '/mycourse/transfer' => {'chapterId': 'chapterId'},

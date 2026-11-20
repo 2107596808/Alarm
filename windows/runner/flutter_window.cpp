@@ -2,6 +2,9 @@
 
 #include <optional>
 
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
 #include "flutter/generated_plugin_registrant.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -25,6 +28,19 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  flutter::MethodChannel<flutter::EncodableValue> update_channel(
+      flutter_controller_->engine()->messenger(), "study_alarm/update",
+      &flutter::StandardMethodCodec::GetInstance());
+  update_channel.SetMethodCallHandler([](const auto& call, auto result) {
+    if (call.method_name() != "version") {
+      result->NotImplemented();
+      return;
+    }
+    result->Success(flutter::EncodableValue(flutter::EncodableMap{
+        {flutter::EncodableValue("name"), flutter::EncodableValue(FLUTTER_VERSION)},
+        {flutter::EncodableValue("arch"), flutter::EncodableValue("x86_64")},
+    }));
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
