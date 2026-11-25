@@ -19,7 +19,64 @@ typedef _Chapter = ({
 String _value(Document document, String id) =>
     document.querySelector('#$id')?.attributes['value'] ?? '';
 
-Future<SiteSync> syncChaoxing(SiteHttp http) async {
+String? chaoxingChapterKey(Work item) {
+  if (item.site != Site.chaoxing) return null;
+  final parts = item.id.split(':');
+  return parts.length >= 3 ? '${parts[0]}:${parts[1]}' : null;
+}
+
+Future<SiteSync> syncChaoxingChapter(SiteHttp http, Work item) async {
+  final link = item.url?.removeFragment();
+  if (link == null ||
+      link.host != chaoxingStudyHost ||
+      link.path != '/mycourse/studentstudy' ||
+      !Site.chaoxing.permits(link)) {
+    throw const SiteProblem('请先同步超星课程目录，再刷新章节。');
+  }
+  final params = link.queryParameters;
+  final ids = [
+    params['chapterId'],
+    params['courseId'],
+    params['clazzid'],
+    params['cpi'],
+  ];
+  if (ids.any((value) => value == null || !RegExp(r'^\d+$').hasMatch(value)) ||
+      '${ids[2]}:${ids[0]}' != chaoxingChapterKey(item)) {
+    throw const SiteProblem('超星章节链接已变化，请重新同步课程目录。');
+  }
+  final course = item.course.split(' · ').first;
+  final title = item.course.startsWith('$course · ')
+      ? item.course.substring(course.length + 3)
+      : '';
+  var failures = 0;
+  final excluded = <String>{};
+  final work = await _readChapter(
+    http,
+    (
+      link: link,
+      title: title,
+      id: ids[0]!,
+      courseId: ids[1]!,
+      clazz: ids[2]!,
+      cpi: ids[3]!,
+    ),
+    course,
+    () => failures++,
+    excluded,
+  );
+  return SiteSync(
+    work: work,
+    failures: failures,
+    workCount: work.where((item) => !item.stale).length,
+    excludedWork: excluded,
+  );
+}
+
+Future<SiteSync> syncChaoxing(
+  SiteHttp http, {
+  Map<String, int> chapterPriority = const {},
+  void Function(List<Work>)? onWork,
+}) async {
   final interaction = await http.fetch(
     Uri.https(chaoxingCourseHost, '/visit/interaction'),
   );
@@ -71,30 +128,45 @@ Future<SiteSync> syncChaoxing(SiteHttp http) async {
   }
 
   final allWork = <String, Work>{};
+  final excludedWork = <String>{};
   var failures = 0;
-  for (final course in courses.values) {
-    try {
-      final chapters = await _chapters(http, course);
-      final batches = await readBatches(
-        chapters,
-        (chapter) =>
-            _readChapter(http, chapter, course.title, () => failures++),
-        failed: (_) => failures++,
-      );
-      for (final item in batches.whereType<List<Work>>().expand(
-        (items) => items,
-      )) {
+  final directories = await readBatches(courses.values, (course) async {
+    final chapters = await _chapters(http, course);
+    return [
+      for (final chapter in chapters) (chapter: chapter, course: course.title),
+    ];
+  }, failed: (_) => failures++);
+  final queue = directories.nonNulls.expand((list) => list).indexed.toList();
+  int priority(_Chapter chapter) =>
+      chapterPriority['${chapter.clazz}:${chapter.id}'] ?? 3;
+  queue.sort((left, right) {
+    final order = priority(left.$2.chapter)
+        .compareTo(priority(right.$2.chapter));
+    return order == 0 ? left.$1.compareTo(right.$1) : order;
+  });
+  await readBatches(
+    queue.map((entry) => entry.$2),
+    (entry) => _readChapter(
+      http,
+      entry.chapter,
+      entry.course,
+      () => failures++,
+      excludedWork,
+    ),
+    failed: (_) => failures++,
+    onBatch: (batch) {
+      final found = batch.nonNulls.expand((items) => items).toList();
+      for (final item in found) {
         allWork[item.key] = item;
       }
-    } catch (error) {
-      if (error is SiteProblem && error.login) rethrow;
-      failures++;
-    }
-  }
+      if (found.isNotEmpty) onWork?.call(found);
+    },
+  );
   return SiteSync(
     work: allWork.values.toList(),
     failures: failures,
     workCount: allWork.values.where((item) => !item.stale).length,
+    excludedWork: excludedWork,
   );
 }
 
@@ -171,6 +243,7 @@ Future<List<Work>> _readChapter(
   _Chapter chapter,
   String course,
   void Function() failed,
+  Set<String> excludedWork,
 ) async {
   final transfer = Uri.https(chaoxingStudyHost, '/mycourse/transfer', {
     'moocId': chapter.courseId,
@@ -242,6 +315,7 @@ Future<List<Work>> _readChapter(
         course,
         card,
         failed,
+        excludedWork,
       );
       work.addAll(found);
     } catch (error) {
@@ -262,11 +336,11 @@ Future<List<Work>> _readWork(
   String course,
   int card,
   void Function() failed,
+  Set<String> excludedWork,
 ) async {
   final match = RegExp(r'\bmArg\s*=\s*(\{[^\n]*\})\s*;')
       .firstMatch(content.text);
-  if (match == null) throw const SiteProblem('超星章节测验的任务信息不可用。');
-  final config = jsonDecode(match[1]!) as Map;
+  final config = match == null ? const {} : jsonDecode(match[1]!) as Map;
   final defaults = config['defaults'] as Map? ?? {};
   final attachments = (config['attachments'] as List? ?? []).whereType<Map>();
   final tasks = <Work>[];
@@ -281,24 +355,35 @@ Future<List<Work>> _readWork(
     final data = jsonDecode(raw) as Map;
     final workId = '${data['workid'] ?? ''}';
     final jobId = '${data['jobid'] ?? ''}';
+    final moduleId = '${data['mid'] ?? ''}';
     if (workId.isEmpty) {
       failed();
       continue;
     }
-    final attached = attachments
-        .where(
-          (entry) =>
-              '${entry['jobid'] ?? ''}' == jobId &&
-              '${(entry['property'] as Map?)?['mid'] ?? entry['mid']}' ==
-                  '${data['mid']}',
-        )
+    final id =
+        '${chapter.clazz}:${chapter.id}:$workId:${jobId.isEmpty ? card : jobId}';
+    String mid(Map entry) =>
+        '${(entry['property'] as Map?)?['mid'] ?? entry['mid']}';
+    final sameModule = attachments.where(
+      (entry) => moduleId.isNotEmpty && mid(entry) == moduleId,
+    );
+    final attached = sameModule
+        .where((entry) => '${entry['jobid'] ?? ''}' == jobId)
         .firstOrNull;
+    if (jobId.isEmpty ||
+        attached == null &&
+            sameModule.any((entry) => '${entry['jobid'] ?? ''}'.isEmpty)) {
+      excludedWork.add('${Site.chaoxing.name}:$id');
+      continue;
+    }
+    if (attached == null) {
+      failed();
+      continue;
+    }
     final title = clean('${data['title'] ?? chapter.title}');
-    final date = RegExp(
-      r'[（(]\s*(?:截止\s*[:：]?\s*)?(\d{1,2}[-/月]\d{1,2}(?:日)?)\s*(?:截止)?\s*[）)]',
-    ).firstMatch(chapter.title)?.group(1);
+    final date = _titleDeadline(title) ?? _titleDeadline(chapter.title);
     final item = Work(
-      id: '${chapter.clazz}:${chapter.id}:$workId:${jobId.isEmpty ? card : jobId}',
+      id: id,
       site: Site.chaoxing,
       title: title.isEmpty ? chapter.title : title,
       course: '$course · ${chapter.title}',
@@ -308,7 +393,7 @@ Future<List<Work>> _readWork(
           ? view
           : view.replace(fragment: 'chapter-card-${card + 1}'),
     );
-    if (attached == null || attached['enc'] == null || userAccess == null) {
+    if (attached['enc'] == null || userAccess == null) {
       failed();
       tasks.add(item.markStale());
       continue;
@@ -361,6 +446,24 @@ Future<List<Work>> _readWork(
   return tasks;
 }
 
+const _titleDate = r'(?:(?:\d{4})\s*[-/年]\s*)?\d{1,2}\s*[-/月]\s*\d{1,2}(?:日)?';
+
+final _parenthesizedDeadline = RegExp(
+  '[（(]\\s*(?:截止\\s*[:：]?\\s*)?($_titleDate)\\s*(?:截止)?\\s*[）)]',
+);
+final _markedDeadline = RegExp(
+  '(?:截止(?:日期|时间)?\\s*[:：]?\\s*($_titleDate)|($_titleDate)\\s*截止)',
+);
+final _trailingDeadline = RegExp('(?:^|\\s)($_titleDate)\\s*\$');
+
+String? _titleDeadline(String title) {
+  final marked = _markedDeadline.firstMatch(title);
+  return _parenthesizedDeadline.firstMatch(title)?.group(1) ??
+      marked?.group(1) ??
+      marked?.group(2) ??
+      _trailingDeadline.firstMatch(title)?.group(1);
+}
+
 Work parseChaoxingWork(Document document, Work item) {
   final panel = document.querySelector('#RightCon');
   if (panel == null) throw const SiteProblem('无法识别超星章节测验。');
@@ -392,7 +495,7 @@ Work parseChaoxingWork(Document document, Work item) {
     course: item.course,
     state: state,
     due: deadline == null ? null : parseDeadline(deadline),
-    dateHint: item.dateHint,
+    dateHint: _titleDeadline(title) ?? item.dateHint,
     score: score,
     maximum: maximum,
     url: item.url,

@@ -4,14 +4,13 @@
   "version": "0.1.0",
   "description": "查看广工课表变动和 Classviva 数学作业截止提醒。",
   "minimum_chrome_version": "116",
-  "permissions": ["alarms", "notifications", "offscreen", "storage"],
+  "permissions": ["alarms", "storage"],
   "host_permissions": [
     "https://jxfw.gdut.edu.cn/*",
     "https://classviva.hkust-gz.edu.cn/*"
   ],
-  "optional_host_permissions": ["https://*/*"],
   "background": { "service_worker": "background.js", "type": "module" },
-  "action": { "default_title": "打开学习提醒" },
+  "action": { "default_title": "打开学习提醒", "default_popup": "reminders.html" },
   "content_scripts": [
     {
       "matches": ["https://classviva.hkust-gz.edu.cn/mod/quiz/attempt.php*"],

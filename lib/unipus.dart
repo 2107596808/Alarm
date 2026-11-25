@@ -1,0 +1,532 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+
+import 'sites.dart';
+import 'study.dart';
+import 'web_value.dart';
+
+const _home = 'uai.unipus.cn';
+const _directory = '/app/cmgt/resource-detail/';
+const _destination = 'study-unit-';
+final _unitId = RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$');
+final _resourceId = RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$');
+final _courseId = RegExp(r'^course-v[23]:[\w+.-]{1,200}$');
+
+const unipusLessonScript = r'''
+(() => {
+  if (location.origin !== 'https://ucontent.unipus.cn' ||
+      !location.pathname.endsWith('/pc.html')) return;
+  const key = () => {
+    const current = document.querySelector('.pc-header-task-activity');
+    const section = document.querySelector('.pc-header-tabs-container');
+    return JSON.stringify([location.pathname, location.hash, section?.textContent,
+      current?.textContent, [...(current?.parentElement?.children ?? [])].indexOf(current)]);
+  };
+  let task = '', optional = false;
+  new MutationObserver(() => {
+    const marker = [...document.querySelectorAll('.pc-body-tip-disReuired, .pc-body-tip-reuired')]
+      .find(node => node.getClientRects().length);
+    if (marker) {
+      task = key();
+      optional = marker.classList.contains('pc-body-tip-disReuired');
+    }
+  }).observe(document, {childList: true, subtree: true});
+  window.studyAlarmUnipusIsOptional = () => optional && key() === task;
+})();
+''';
+
+typedef UnipusBook = ({String id, String courseId, String title});
+
+Uri _bookPage(UnipusBook book) =>
+    Uri.https(_home, '$_directory${book.id}', {'from': 'home'});
+
+String? _directoryId(Uri page) {
+  if (!Site.unipus.permits(page) ||
+      page.host != _home ||
+      !page.path.startsWith(_directory)) {
+    return null;
+  }
+  final id = page.path.substring(_directory.length);
+  return _resourceId.hasMatch(id) ? id : null;
+}
+
+String? unipusTargetUnit(Uri page) {
+  if (_directoryId(page) == null || !page.fragment.startsWith(_destination)) {
+    return null;
+  }
+  final unit = page.fragment.substring(_destination.length);
+  return _unitId.hasMatch(unit) ? unit : null;
+}
+
+List<UnipusBook> parseUnipusBooks(Map data) {
+  final value = data['value'];
+  final courses = value is Map ? value['courseList'] : null;
+  if (data['code'] != 1 || courses is! List) {
+    throw const SiteProblem('无法读取 U校园的课程列表。');
+  }
+  final books = <String, UnipusBook>{};
+  for (final course in courses) {
+    if (course is! Map || course['courseResourceList'] is! List) {
+      throw const SiteProblem('U校园的课程列表格式已变化。');
+    }
+    for (final resource in course['courseResourceList'] as List) {
+      if (resource is! Map) {
+        throw const SiteProblem('U校园的教材信息格式已变化。');
+      }
+      final courseId = '${resource['instanceId'] ?? ''}';
+      if (!courseId.startsWith('course-')) continue;
+      if (!_courseId.hasMatch(courseId)) {
+        throw const SiteProblem('U校园的教材类型暂不支持同步。');
+      }
+      final id =
+          [resource['id'], resource['courseResourceId']]
+              .where((value) => value is int || value is String)
+              .map((value) => '$value')
+              .where(_resourceId.hasMatch)
+              .firstOrNull ??
+          '';
+      final title = clean(resource['name'] is String ? resource['name'] : null);
+      final courseTitle = clean(
+        course['name'] is String ? course['name'] : null,
+      );
+      books.putIfAbsent(
+        '$id/$courseId',
+        () => (
+          id: id,
+          courseId: courseId,
+          title: title.isNotEmpty
+              ? title
+              : courseTitle.isNotEmpty
+              ? courseTitle
+              : 'U校园课程',
+        ),
+      );
+    }
+  }
+  return books.values.toList();
+}
+
+Map unipusProgress(Map data) {
+  final result = data['rt'];
+  if (data['code'] != 0 || result is! Map) {
+    throw const SiteProblem('无法读取 U校园的学习进度。');
+  }
+  return result;
+}
+
+DateTime? _deadline(Object? value) {
+  final number = num.tryParse('$value');
+  if (number == null || !number.isFinite) return null;
+  final milliseconds = number < 100000000000 ? number * 1000 : number;
+  if (milliseconds < 946684800000 || milliseconds > 4102444800000) return null;
+  return DateTime.fromMillisecondsSinceEpoch(milliseconds.toInt(), isUtc: true);
+}
+
+Map _map(Object? value) => value is Map ? value : const {};
+
+bool _passed(Map row) =>
+    const {1, '1', true}.contains(_map(row['state'])['pass']);
+
+Work? parseUnipusUnit({
+  required UnipusBook book,
+  required String unit,
+  required String label,
+  required Map overview,
+  required Map progress,
+  required DateTime now,
+}) {
+  if (!_unitId.hasMatch(unit) ||
+      progress['unit_id'] != unit ||
+      progress['leafs'] is! Map) {
+    throw const SiteProblem('U校园没有返回对应单元的进度。');
+  }
+  final leafs = progress['leafs'] as Map;
+  if (leafs.values.any((leaf) => leaf is! Map)) {
+    throw const SiteProblem('U校园的必修任务格式已变化。');
+  }
+  final strategy = _map(overview['strategies']);
+  final required = leafs.values
+      .cast<Map>()
+      .where((leaf) => _map(leaf['strategies'])['required'] == true)
+      .toList();
+  if (required.isEmpty) {
+    if (leafs.isEmpty &&
+        (strategy['required'] == true ||
+            _map(overview['state'])['required'] == true)) {
+      throw const SiteProblem('U校园没有返回必修任务明细。');
+    }
+    return null;
+  }
+  final remaining = required.where((leaf) => !_passed(leaf)).toList();
+  final completed = required.length - remaining.length;
+  final unitDeadline = _deadline(strategy['end_time']);
+  final dates =
+      remaining
+          .map(
+            (leaf) =>
+                _deadline(_map(leaf['strategies'])['end_time']) ?? unitDeadline,
+          )
+          .nonNulls
+          .toList()
+        ..sort();
+  final due =
+      dates.where((date) => date.isAfter(now)).firstOrNull ?? dates.lastOrNull;
+  final started =
+      completed > 0 ||
+      remaining.any((leaf) => (num.tryParse('${leaf['duration']}') ?? 0) > 0);
+  final known = remaining.any(
+    (leaf) => const {0, '0', false}.contains(_map(leaf['state'])['pass']),
+  );
+  final title = clean(label);
+  final number = RegExp(r'^u(\d+)$').firstMatch(unit)?.group(1);
+  final fallbackTitle = number == null ? '单元 $unit' : '第 $number 单元';
+  return Work(
+    id: '${book.id}:${book.courseId}:$unit',
+    site: Site.unipus,
+    title:
+        '${title.isEmpty ? fallbackTitle : title} · 必修 $completed/${required.length}',
+    course: book.title,
+    state: remaining.isEmpty
+        ? WorkState.submitted
+        : started
+        ? WorkState.inProgress
+        : known
+        ? WorkState.pending
+        : WorkState.unknown,
+    due: due,
+    url: _bookPage(book).replace(fragment: '$_destination$unit'),
+  );
+}
+
+const _findTab = '''
+({unit, select}) => {
+  if (location.origin !== "https://uai.unipus.cn" ||
+      !location.pathname.startsWith("/app/cmgt/resource-detail/")) return null;
+  const roots = [document];
+  for (let index = 0; index < roots.length && index < 120; index++) {
+    const root = roots[index];
+    const tab = root.getElementById("id-" + unit + "-tab");
+    if (tab?.isConnected && tab.getClientRects().length) {
+      const name = tab.querySelector('[class*="_unitName"]') || tab;
+      if (select && ![...tab.classList].some(value => value.includes("_tabActive"))) {
+        tab.click();
+      }
+      return name.textContent.trim().slice(0, 160);
+    }
+    for (const element of root.querySelectorAll("*")) {
+      if (element.shadowRoot) roots.push(element.shadowRoot);
+      if (element.tagName === "IFRAME" && element.contentDocument) {
+        roots.push(element.contentDocument);
+      }
+    }
+  }
+  return null;
+}
+''';
+
+Future<String?> unipusTab(
+  InAppWebViewController browser,
+  String unit, {
+  required bool select,
+}) async {
+  final arguments = jsonEncode({'unit': unit, 'select': select});
+  final result = parseWebValue(
+    await browser.evaluateJavascript(source: '($_findTab)($arguments)'),
+  );
+  return result is String ? result : null;
+}
+
+class UnipusReader {
+  const UnipusReader({this.interceptRequest});
+
+  final Future<WebResourceResponse?> Function(WebResourceRequest)?
+  interceptRequest;
+
+  Future<SiteSync> read(
+    WebViewEnvironment? environment,
+    DateTime now, {
+    bool Function()? cancelled,
+    Work? target,
+  }) async {
+    final created = Completer<InAppWebViewController>();
+    final home = Uri.parse(Site.unipus.entry);
+    final targetPage = target?.url;
+    final targetUnit = targetPage == null ? null : unipusTargetUnit(targetPage);
+    UnipusBook? targetBook;
+    if (target != null) {
+      final id = targetPage == null ? null : _directoryId(targetPage);
+      if (id == null ||
+          targetUnit == null ||
+          !target.id.startsWith('$id:') ||
+          !target.id.endsWith(':$targetUnit')) {
+        throw const SiteProblem('请先同步 U校园的教材目录，再刷新本单元。');
+      }
+      final courseId = target.id.substring(
+        id.length + 1,
+        target.id.length - targetUnit.length - 1,
+      );
+      if (!_courseId.hasMatch(courseId)) {
+        throw const SiteProblem('U校园的教材类型暂不支持同步。');
+      }
+      targetBook = (id: id, courseId: courseId, title: target.course);
+    }
+    final entry = targetBook == null ? home : _bookPage(targetBook);
+    final script = await rootBundle.loadString('assets/unipus_progress.js');
+    if (cancelled?.call() == true) return const SiteSync();
+    final view = HeadlessInAppWebView(
+      webViewEnvironment: environment,
+      initialUrlRequest: URLRequest(url: WebUri('$entry')),
+      initialUserScripts: UnmodifiableListView([
+        UserScript(
+          source: script,
+          injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+          forMainFrameOnly: false,
+        ),
+      ]),
+      initialSettings: InAppWebViewSettings(
+        userAgent: schoolUserAgent,
+        useWideViewPort: true,
+        loadWithOverviewMode: true,
+        allowFileAccess: false,
+        allowContentAccess: false,
+        saveFormData: false,
+        useShouldOverrideUrlLoading: true,
+        useShouldInterceptRequest: interceptRequest != null,
+        mixedContentMode: MixedContentMode.MIXED_CONTENT_NEVER_ALLOW,
+      ),
+      onWebViewCreated: created.complete,
+      shouldInterceptRequest: interceptRequest == null
+          ? null
+          : (_, request) => interceptRequest!(request),
+      shouldOverrideUrlLoading: (_, action) async =>
+          action.isForMainFrame != true ||
+              action.request.url != null &&
+                  Site.unipus.permits(action.request.url!)
+          ? NavigationActionPolicy.ALLOW
+          : NavigationActionPolicy.CANCEL,
+      onPermissionRequest: (_, request) async => PermissionResponse(
+        resources: request.resources,
+        action: PermissionResponseAction.DENY,
+      ),
+    );
+    try {
+      await view.run();
+      final browser = await created.future.timeout(const Duration(seconds: 15));
+      final books = targetBook == null
+          ? parseUnipusBooks(
+              await _waitFor(
+                browser,
+                entry,
+                null,
+                cancelled: cancelled,
+                timeout: const Duration(seconds: 20),
+              ),
+            )
+          : [targetBook];
+      final work = <Work>[];
+      final excluded = <String>{};
+      var failures = 0;
+      for (final listed in books) {
+        if (cancelled?.call() == true) break;
+        try {
+          final directory = listed.id.isEmpty
+              ? await _openCatalogBook(browser, home, listed.title, cancelled)
+              : _bookPage(listed);
+          final book = (
+            id: _directoryId(directory)!,
+            courseId: listed.courseId,
+            title: listed.title,
+          );
+          if (targetBook == null && listed.id.isNotEmpty) {
+            await browser.loadUrl(
+              urlRequest: URLRequest(url: WebUri('$directory')),
+            );
+          }
+          final root = unipusProgress(
+            await _waitFor(
+              browser,
+              directory,
+              book.courseId,
+              cancelled: cancelled,
+              timeout: const Duration(seconds: 18),
+            ),
+          );
+          final units = root['units'];
+          if (units is! Map ||
+              units.entries.any(
+                (row) =>
+                    row.key is! String ||
+                    !_unitId.hasMatch(row.key as String) ||
+                    row.value is! Map,
+              )) {
+            throw const SiteProblem('U校园的单元目录格式已变化。');
+          }
+          if (targetUnit != null && !units.containsKey(targetUnit)) {
+            throw const SiteProblem('U校园目录暂未返回该单元。');
+          }
+          for (final unit
+              in targetUnit == null
+                  ? units.keys.cast<String>()
+                  : [targetUnit]) {
+            if (cancelled?.call() == true) break;
+            try {
+              final detail = await _waitFor(
+                browser,
+                directory,
+                book.courseId,
+                unit: unit,
+                cancelled: cancelled,
+                timeout: const Duration(seconds: 8),
+              );
+              final item = parseUnipusUnit(
+                book: book,
+                unit: unit,
+                label: await unipusTab(browser, unit, select: false) ?? '',
+                overview: units[unit] as Map,
+                progress: unipusProgress(detail),
+                now: now,
+              );
+              if (item != null) {
+                work.add(item);
+              } else {
+                excluded.add(
+                  '${Site.unipus.name}:${book.id}:${book.courseId}:$unit',
+                );
+              }
+            } on SiteProblem catch (error) {
+              if (error.login) rethrow;
+              failures++;
+            }
+          }
+        } on SiteProblem catch (error) {
+          if (error.login) rethrow;
+          failures++;
+        }
+      }
+      return SiteSync(
+        work: work,
+        workCount: work.length,
+        failures: failures,
+        excludedWork: excluded,
+      );
+    } finally {
+      await view.dispose();
+    }
+  }
+
+  Future<Uri> _openCatalogBook(
+    InAppWebViewController browser,
+    Uri home,
+    String title,
+    bool Function()? cancelled,
+  ) async {
+    if ((await browser.getUrl())?.uriValue.path != home.path) {
+      await browser.loadUrl(urlRequest: URLRequest(url: WebUri('$home')));
+    }
+    final timer = Stopwatch()..start();
+    var clicked = false;
+    while (timer.elapsed < const Duration(seconds: 10) &&
+        cancelled?.call() != true) {
+      final page = (await browser.getUrl())?.uriValue;
+      if (page != null && clicked && _directoryId(page) != null) return page;
+      if (page != null && isLoginUrl(Site.unipus, page)) {
+        throw const SiteProblem('请登录 U校园后同步。', login: true);
+      }
+      if (!clicked && page?.origin == home.origin && page?.path == home.path) {
+        clicked =
+            parseWebValue(
+              await browser.evaluateJavascript(
+                source:
+                    '''
+          (title => {
+            const roots = [document];
+            const covers = new Set();
+            for (let index = 0; index < roots.length && index < 80; index++) {
+              const root = roots[index];
+              for (const name of root.querySelectorAll('.course-learning-stu-carousel .course-name')) {
+                if (name.textContent.replace(/\\s+/g, ' ').trim() !== title) continue;
+                const cover = name.closest('.slick-slide')?.querySelector('.link-to-course');
+                if (cover?.getClientRects().length && !cover.closest('[aria-hidden=true]')) covers.add(cover);
+              }
+              for (const element of root.querySelectorAll('*')) {
+                if (element.shadowRoot) roots.push(element.shadowRoot);
+              }
+            }
+            if (covers.size !== 1) return false;
+            [...covers][0].click();
+            return true;
+          })(${jsonEncode(title)})
+        ''',
+              ),
+            ) ==
+            true;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    throw const SiteProblem('U校园的教材缺少可识别的目录入口。');
+  }
+
+  Future<Map> _waitFor(
+    InAppWebViewController browser,
+    Uri page,
+    String? course, {
+    String? unit,
+    bool Function()? cancelled,
+    required Duration timeout,
+  }) async {
+    final timer = Stopwatch()..start();
+    var selected = false;
+    final arguments = jsonEncode([course, unit]);
+    while (timer.elapsed < timeout && cancelled?.call() != true) {
+      final current = (await browser.getUrl())?.uriValue;
+      if (current != null && isLoginUrl(Site.unipus, current)) {
+        throw const SiteProblem('请登录 U校园后同步。', login: true);
+      }
+      if (current != null &&
+          Site.unipus.permits(current) &&
+          current.host == page.host &&
+          current.path == page.path) {
+        final record = parseWebValue(
+          await browser.evaluateJavascript(
+            source:
+                '''
+              ((args) => {
+                const frames = [window];
+                for (let index = 0; index < frames.length && index < 40; index++) {
+                  const frame = frames[index];
+                  try {
+                    const data = frame.studyAlarmUnipusProgress?.(...args);
+                    if (data) return data;
+                    for (let child = 0; child < frame.frames.length; child++) {
+                      frames.push(frame.frames[child]);
+                    }
+                  } catch {}
+                }
+                return null;
+              })($arguments)
+            ''',
+          ),
+        );
+        if (record is Map) {
+          final status = record['status'];
+          if (status == 401 || status == 403) {
+            throw const SiteProblem('U校园需要重新登录或验证。', login: true);
+          }
+          if (record['value'] case final Map value when status == 200) {
+            return value;
+          }
+          throw const SiteProblem('U校园暂时无法读取课程进度。');
+        }
+        if (unit != null && !selected) {
+          selected = await unipusTab(browser, unit, select: true) != null;
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    throw const SiteProblem('U校园课程目录未加载完成，请打开原站确认后重试。');
+  }
+}

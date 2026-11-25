@@ -8,8 +8,10 @@ import android.os.Looper
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.WebView
 import android.webkit.CookieManager
+import android.webkit.WebView
+import androidx.webkit.CookieManagerCompat
+import androidx.webkit.WebViewFeature
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -26,12 +28,41 @@ class MainActivity : FlutterActivity() {
         registerAppUpdate(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "study_alarm/web_view")
             .setMethodCallHandler { call, result ->
-                if (call.method == "copyVisibleWebView") {
-                    copyVisibleWebView(result)
-                } else {
-                    result.notImplemented()
+                when (call.method) {
+                    "copyVisibleWebView" -> copyVisibleWebView(result)
+                    "readCookies" -> {
+                        val url = call.argument<String>("url")
+                        if (url == null) {
+                            result.error("ARGUMENT", "Missing cookie URL", null)
+                        } else {
+                            result.success(cookieHeaders(url))
+                        }
+                    }
+                    "writeCookie" -> {
+                        val url = call.argument<String>("url")
+                        val header = call.argument<String>("header")
+                        if (url == null || header == null) {
+                            result.error("ARGUMENT", "Missing cookie URL or header", null)
+                        } else {
+                            val manager = CookieManager.getInstance()
+                            manager.setCookie(url, header) { accepted ->
+                                if (accepted) manager.flush()
+                                result.success(accepted)
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun cookieHeaders(url: String): List<String> {
+        val manager = CookieManager.getInstance()
+        return if (WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) {
+            CookieManagerCompat.getCookieInfo(manager, url)
+        } else {
+            manager.getCookie(url)?.split(';')?.map { it.trim() }.orEmpty()
+        }
     }
 
     private fun visibleWebView(view: View): WebView? {
@@ -52,6 +83,14 @@ class MainActivity : FlutterActivity() {
             result.success(null)
             return
         }
+        webView.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+                webView.postOnAnimation { copyWebViewPixels(decor, webView, result) }
+            }
+        })
+    }
+
+    private fun copyWebViewPixels(decor: View, webView: WebView, result: MethodChannel.Result) {
         val point = IntArray(2)
         webView.getLocationInWindow(point)
         val bounds = Rect(

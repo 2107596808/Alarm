@@ -1,21 +1,240 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/main.dart';
 import 'package:study_alarm/settings.dart';
+import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/sites.dart';
 import 'package:study_alarm/study.dart';
+import 'package:study_alarm/unipus.dart';
 
 const _pendingTitle = '练习一';
 const _partialTitle = '练习二';
 const _fullTitle = '练习三';
+const _chapterTitle = '章节听力';
+const _chapterNotice = '$_chapterTitle即将截止';
 const _pendingNotice = '$_pendingTitle即将截止';
 const _partialNotice = '$_partialTitle即将截止';
 const _changeNotice = '测试课程 换教室';
+const _unipusTitle = '英语第一单元 · 必修 1/3';
+const _unipusNotice = '$_unipusTitle即将截止';
 
 void registerStartupTests() {
+  testWidgets('后台同步中立即打开原站，返回后恢复同步', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-open-direct-');
+    final gate = Completer<void>();
+    final fixture = _StartupFixture(
+      DateTime.now(),
+      '',
+      classvivaWait: gate.future,
+    );
+    await tester.pumpWidget(
+      StudyApp(
+        home: StudyHome(
+          store: StudyStore(
+            supportDirectory: profile,
+            storageKeyPrefix: 'cancel.${profile.path.hashCode}.',
+          ),
+          siteClient: fixture.connect,
+          unipusReader: fixture.unipus,
+          interceptBrowserRequest: (_) async => _browserPage(),
+        ),
+      ),
+    );
+    Finder navigation(Shelf target) => find.descendant(
+      of: find.byType(NavigationBar).evaluate().isEmpty
+          ? find.byType(ListTile)
+          : find.byType(NavigationBar),
+      matching: find.text(target.label),
+    );
+    await tester.tap(navigation(Shelf.platforms));
+    final open = find.descendant(
+      of: find.ancestor(
+        of: find.text(Site.classviva.title),
+        matching: find.byType(Panel),
+      ),
+      matching: find.text('登录 / 打开原站'),
+    );
+    for (var i = 0; i < 100 && !fixture.started.contains(Site.classviva); i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(fixture.started, contains(Site.classviva));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byType(SchoolBrowser), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(fixture.classvivaReads, 1);
+    gate.complete();
+    for (var attempt = 0; attempt < 20; attempt++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(fixture.classvivaReads, 1);
+    Navigator.of(tester.element(find.byType(SchoolBrowser))).pop();
+    await _waitFor(tester, () => fixture.classvivaReads == 2, '返回后的同步');
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    expect(find.byType(SchoolBrowser), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('连续打开两份作业，补齐被中断的局部刷新', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-work-queue-');
+    final store = StudyStore(supportDirectory: profile);
+    final snapshot = await store.open();
+    for (final site in Site.values) {
+      snapshot.synced[site] = DateTime.now();
+    }
+    final works = [
+      for (final unit in ['u1', 'u2'])
+        Work(
+          id: '2030:course-v2:test:$unit',
+          site: Site.unipus,
+          title: '必修练习 $unit',
+          course: '英语',
+          state: WorkState.pending,
+          url: Uri.https(
+            'uai.unipus.cn',
+            '/app/cmgt/resource-detail/2030',
+          ).replace(fragment: 'study-unit-$unit'),
+        ),
+    ];
+    snapshot.mergeWork(works);
+    await store.save(snapshot);
+    final loads = <String>[];
+    final gate = Completer<void>();
+    final fixture = _StartupFixture(
+      DateTime.now(),
+      '',
+      onUnipusRefresh: (target) async {
+        loads.add(target.id);
+        if (loads.length == 1) await gate.future;
+        return SiteSync(work: [target], workCount: 1);
+      },
+    );
+    await tester.pumpWidget(
+      StudyApp(
+        home: StudyHome(
+          store: StudyStore(supportDirectory: profile),
+          siteClient: fixture.connect,
+          unipusReader: fixture.unipus,
+          interceptBrowserRequest: (_) async => _browserPage(),
+        ),
+      ),
+    );
+    final browser = find.byType(SchoolBrowser);
+    for (final (index, item) in works.indexed) {
+      final row = find.widgetWithText(ListTile, item.title);
+      await _waitFor(
+        tester,
+        () =>
+            row.evaluate().isNotEmpty &&
+            tester.widget<ListTile>(row).onTap != null,
+        '可打开的${item.title}',
+        settle: false,
+      );
+      await tester.ensureVisible(row);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(row);
+      await _waitFor(
+        tester,
+        () => browser.evaluate().isNotEmpty,
+        '${item.title}的作答页',
+        settle: false,
+      );
+      expect(tester.widget<SchoolBrowser>(browser).entry, item.url);
+      Navigator.of(tester.element(browser)).pop();
+      await _waitFor(
+        tester,
+        () => browser.evaluate().isEmpty && loads.isNotEmpty,
+        '${item.title}关闭后开始刷新',
+        settle: false,
+      );
+      expect(loads, [works.first.id], reason: '正在等待第 ${index + 1} 次关闭后的刷新');
+    }
+    gate.complete();
+    await _waitFor(tester, () => loads.length == 3, '两份作业的局部刷新完成');
+    expect(loads, [works.first.id, works.first.id, works.last.id]);
+    expect(fixture.started, {Site.unipus});
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('重启后直接打开缓存的超星作业并定位对应卡片', (tester) async {
+    final profile = await Directory.systemTemp.createTemp(
+      'study-chapter-cache-',
+    );
+    final prefix = 'chapter.${profile.path.hashCode}.';
+    final seed = StudyStore(
+      supportDirectory: profile,
+      storageKeyPrefix: prefix,
+    );
+    final snapshot = await seed.open();
+    final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy', {
+      'courseId': '11',
+      'clazzid': '22',
+      'chapterId': '33',
+      'enc': 'fixture-access-token',
+    }).replace(fragment: 'chapter-card-2');
+    snapshot.updateWork(Site.chaoxing, [
+      Work(
+        id: '22:33:44:j1',
+        title: _chapterTitle,
+        site: Site.chaoxing,
+        course: '英语 · 第二单元',
+        state: WorkState.pending,
+        url: chapter,
+        stale: true,
+      ),
+    ], complete: true);
+    await seed.save(snapshot);
+    expect(
+      await File('${profile.path}/study.json').readAsString(),
+      isNot(contains('fixture-access-token')),
+    );
+    final gate = Completer<void>();
+    final fixture = _StartupFixture(
+      DateTime.now(),
+      '',
+      chaoxingWait: gate.future,
+    );
+    await tester.pumpWidget(
+      StudyApp(
+        home: StudyHome(
+          store: StudyStore(
+            supportDirectory: profile,
+            storageKeyPrefix: prefix,
+          ),
+          siteClient: fixture.connect,
+          unipusReader: fixture.unipus,
+          interceptBrowserRequest: (_) async => _browserPage(),
+        ),
+      ),
+    );
+    final row = find.widgetWithText(ListTile, _chapterTitle);
+    for (
+      var attempt = 0;
+      attempt < 100 && !fixture.started.contains(Site.chaoxing);
+      attempt++
+    ) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(fixture.started, contains(Site.chaoxing));
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pump(const Duration(milliseconds: 350));
+    final browser = tester.widget<SchoolBrowser>(find.byType(SchoolBrowser));
+    expect(browser.entry, chapter);
+    expect(browser.targetQuizKey, '11:22:33:44');
+    expect(gate.isCompleted, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    gate.complete();
+  });
+
   testWidgets('启动自动同步课表和作业，显示新提醒并在重启后保留已读', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-startup-');
     final today = chinaTime(DateTime.now());
@@ -25,7 +244,8 @@ void registerStartupTests() {
         .toIso8601String()
         .substring(0, 16)
         .replaceFirst('T', ' ');
-    final fixture = _StartupFixture(today, due);
+    final chapterDue = '${today.month}-${today.day}';
+    final fixture = _StartupFixture(today, due, chapterDue: chapterDue);
     final seed = StudyStore(supportDirectory: profile);
     final original = await seed.open();
     original.updateTimetable(
@@ -55,6 +275,7 @@ void registerStartupTests() {
           home: StudyHome(
             store: StudyStore(supportDirectory: profile),
             siteClient: fixture.connect,
+            unipusReader: fixture.unipus,
           ),
         ),
       );
@@ -71,11 +292,25 @@ void registerStartupTests() {
       expect(notice(_pendingNotice), findsOneWidget);
       expect(notice(_partialNotice), findsOneWidget);
       expect(notice(_changeNotice), findsOneWidget);
+      expect(notice(_chapterNotice), findsOneWidget);
+      expect(notice(_unipusNotice), findsOneWidget);
       expect(notice('$_fullTitle即将截止'), findsNothing);
     }
 
     await launch();
     expect(fixture.started, containsAll(Site.values));
+    final counter = find
+        .ancestor(of: find.text('项临期'), matching: find.byType(Row))
+        .first;
+    expect(
+      find.descendant(of: counter, matching: find.text('4')),
+      findsOneWidget,
+    );
+    final chapterRow = find.widgetWithText(ListTile, _chapterTitle);
+    expect(
+      find.descendant(of: chapterRow, matching: find.text('临期 · 待完成')),
+      findsOneWidget,
+    );
     await show();
     await _tap(tester, find.text('全部已读'));
     await tester.pumpWidget(const SizedBox.shrink());
@@ -83,13 +318,18 @@ void registerStartupTests() {
 
     fixture.started.clear();
     await launch();
-    expect(fixture.started, containsAll(Site.values));
+    expect(fixture.started, isEmpty);
     await show();
     expect(find.text('全部已读'), findsNothing);
     await _tap(tester, find.text('关闭'));
     await tester.pumpWidget(const SizedBox.shrink());
     final restored = await StudyStore(supportDirectory: profile).open();
-    expect(restored.notices, hasLength(3));
+    expect(restored.notices, hasLength(5));
+    final chapter = restored.work.values.singleWhere(
+      (work) => work.site == Site.chaoxing,
+    );
+    expect(chapter.due, isNull);
+    expect(chapter.dateHint, chapterDue);
     expect(restored.unread, isEmpty);
     expect(restored.timetable!.weeks[22]!.lessons.single.room, '新教室');
     expect(
@@ -98,7 +338,7 @@ void registerStartupTests() {
     );
   });
 
-  testWidgets('三个平台的账号和 AI 配置各自保存，重新打开后仍可读取', (tester) async {
+  testWidgets('各平台的账号和 AI 配置各自保存，重新打开后仍可读取', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-settings-');
     StudyStore store() => StudyStore(
       supportDirectory: profile,
@@ -128,7 +368,11 @@ void registerStartupTests() {
     Future<void> launch() async {
       await tester.pumpWidget(
         StudyApp(
-          home: StudyHome(store: store(), siteClient: fixture.connect),
+          home: StudyHome(
+            store: store(),
+            siteClient: fixture.connect,
+            unipusReader: fixture.unipus,
+          ),
         ),
       );
       await tester.pumpAndSettle(const Duration(milliseconds: 100));
@@ -199,6 +443,14 @@ void registerStartupTests() {
     expect(requests.single, isNot(contains('test-password')));
     await _tap(tester, find.text('模型支持图片输入'));
     await _tap(tester, find.text('Reasoning mode'));
+    await _tap(tester, find.text('音视频转写'));
+    final audioService = field('独立转写服务地址（选填）');
+    await tester.ensureVisible(audioService);
+    await tester.enterText(audioService, 'https://speech.example.test/v1');
+    await tester.pump();
+    final audioKey = field('转写服务 API Key');
+    await tester.ensureVisible(audioKey);
+    await tester.enterText(audioKey, 'test-speech-key');
     await _tap(tester, find.text('保存 AI 配置'));
     await _waitFor(
       tester,
@@ -211,6 +463,9 @@ void registerStartupTests() {
     expect(savedAi?.apiKey, 'test-ai-key');
     expect(savedAi?.vision, isTrue);
     expect(savedAi?.reasoning, ReasoningLevel.medium);
+    expect(savedAi?.transcription?.model, 'gpt-4o-transcribe-diarize');
+    expect(savedAi?.transcription?.baseUrl, 'https://speech.example.test/v1');
+    expect(savedAi?.transcription?.apiKey, 'test-speech-key');
     expect(find.text('Reasoning effort'), findsOneWidget);
     expect(find.text('medium'), findsOneWidget);
 
@@ -268,6 +523,14 @@ void registerStartupTests() {
     );
     expect(find.text('Reasoning effort'), findsOneWidget);
     expect(find.text('medium'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(audioService).controller!.text,
+      'https://speech.example.test/v1',
+    );
+    expect(
+      tester.widget<TextField>(audioKey).controller!.text,
+      'test-speech-key',
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
@@ -278,14 +541,23 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
   await tester.pumpAndSettle(const Duration(milliseconds: 100));
 }
 
+WebResourceResponse _browserPage() => WebResourceResponse(
+  contentType: 'text/html',
+  contentEncoding: 'utf-8',
+  statusCode: 200,
+  reasonPhrase: 'OK',
+  data: Uint8List.fromList(utf8.encode('<!doctype html><p>fixture</p>')),
+);
+
 Future<void> _waitFor(
   WidgetTester tester,
   bool Function() condition,
-  String description,
-) async {
+  String description, {
+  bool settle = true,
+}) async {
   for (var attempt = 0; attempt < 100; attempt++) {
     if (condition()) {
-      await tester.pumpAndSettle(const Duration(milliseconds: 100));
+      if (settle) await tester.pumpAndSettle(const Duration(milliseconds: 100));
       return;
     }
     await tester.pump(const Duration(milliseconds: 100));
@@ -294,20 +566,68 @@ Future<void> _waitFor(
 }
 
 class _StartupFixture {
-  _StartupFixture(this.day, this.due);
+  _StartupFixture(
+    this.day,
+    this.due, {
+    this.classvivaWait,
+    this.chaoxingWait,
+    this.chapterDue,
+    this.onUnipusRefresh,
+  });
+
+  final Future<void>? classvivaWait;
+  final Future<void>? chaoxingWait;
+  final Future<SiteSync> Function(Work)? onUnipusRefresh;
+  int classvivaReads = 0;
 
   final DateTime day;
   final String due;
+  final String? chapterDue;
+  final unipusDeadline = DateTime.now().add(const Duration(hours: 8));
   final started = <Site>{};
+  late final unipus = _StartupUnipusReader(this);
 
-  SiteHttp connect(Site site, ReadCookies cookies) {
-    started.add(site);
-    return _FixtureSite(site, cookies, this);
+  SiteHttp connect(Site site, ReadCookies cookies, WriteCookies write) {
+    if (site != Site.unipus) started.add(site);
+    return _FixtureSite(site, cookies, write, this);
+  }
+}
+
+class _StartupUnipusReader extends UnipusReader {
+  const _StartupUnipusReader(this.fixture);
+
+  final _StartupFixture fixture;
+
+  @override
+  Future<SiteSync> read(
+    WebViewEnvironment? environment,
+    DateTime now, {
+    bool Function()? cancelled,
+    Work? target,
+  }) async {
+    fixture.started.add(Site.unipus);
+    if (target != null && fixture.onUnipusRefresh != null) {
+      return fixture.onUnipusRefresh!(target);
+    }
+    if (fixture.chapterDue == null) return const SiteSync();
+    return SiteSync(
+      work: [
+        Work(
+          id: 'fixture-u1',
+          site: Site.unipus,
+          title: _unipusTitle,
+          course: '英语教材',
+          state: WorkState.inProgress,
+          due: fixture.unipusDeadline,
+        ),
+      ],
+      workCount: 1,
+    );
   }
 }
 
 class _FixtureSite extends SiteHttp {
-  _FixtureSite(super.site, super.readCookies, this.fixture);
+  _FixtureSite(super.site, super.readCookies, super.writeCookies, this.fixture);
 
   final _StartupFixture fixture;
 
@@ -318,6 +638,11 @@ class _FixtureSite extends SiteHttp {
     Map<String, String>? form,
     Object? readQuery,
   }) async {
+    if (url.path == '/my/') {
+      fixture.classvivaReads++;
+      await fixture.classvivaWait;
+    }
+    if (url.path == '/visit/interaction') await fixture.chaoxingWait;
     final page = switch (url.path) {
       '/xsgrkbcx!getXsgrbkList.action' =>
         '<select id="xnxqdm"><option selected value="1">测试学期</option></select>'
@@ -364,10 +689,30 @@ class _FixtureSite extends SiteHttp {
               '12' => '<h3>最高分: 7.00/8.00。</h3>',
               _ => '<h3>最高分: 8.00/8.00。</h3>',
             }}</main></body>',
-      '/visit/interaction' ||
-      '/mooc-ans/visit/courselistdata' => '<div id="courseList"></div>',
+      '/visit/interaction' => '<div id="courseList"></div>',
+      '/mooc-ans/visit/courselistdata' =>
+        fixture.chapterDue == null ? '<div id="courseList"></div>' : '<div id="courseList"><a href="/visit/stucoursemiddle">英语</a></div>',
+      '/visit/stucoursemiddle' =>
+        '<a data-url="/mycourse/studentcourse"></a><input id="courseid" value="11">'
+            '<input id="clazzid" value="22"><input id="cpi" value="3">',
+      '/mycourse/studentcourse' =>
+        '''<div class="chapter_item" title="听力练习（${fixture.chapterDue}）" onclick="toOld('11','33','22',0)"></div>''',
+      '/mycourse/transfer' => '<script>var utEnc = "fixture";</script>',
+      '/mooc-ans/mycourse/studentstudyAjax' =>
+        '<iframe id="mediaiframe" src="/knowledge/cards"></iframe>',
+      '/knowledge/cards' =>
+        '''<script>var mArg = {"attachments":[{"jobid":"j1","mid":"m1","enc":"fixture"}]};</script>
+        <iframe class="ans-work-module" module="work" data='{"workid":"44","jobid":"j1","mid":"m1"}'></iframe>''',
+      '/mooc-ans/api/work' =>
+        '<div id="RightCon"><div class="testTit_status">待完成</div>'
+            '<div class="ceyan_name"><h3>$_chapterTitle</h3></div></div>',
       _ => throw StateError('No fixture for ${url.path}'),
     };
-    return SitePage(url, page);
+    return SitePage(
+      url.path == '/mycourse/transfer'
+          ? url.replace(path: '/mycourse/studentstudy')
+          : url,
+      page,
+    );
   }
 }

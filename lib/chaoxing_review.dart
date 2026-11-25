@@ -9,11 +9,12 @@ bool _validQuizKey(String value) =>
     RegExp(r'^\d{1,20}(?::\d{1,20}){3}$').hasMatch(value);
 
 class PublishedQuestion {
-  const PublishedQuestion(this.id, this.signature, this.answers);
+  const PublishedQuestion(this.id, this.signature, this.answers, {this.choice});
 
   final String id;
   final String signature;
   final Map<int, List<String>> answers;
+  final PublishedChoice? choice;
 
   Map<String, Object?> toJson() => {
     'questionId': id,
@@ -22,6 +23,7 @@ class PublishedQuestion {
       for (final entry in answers.entries)
         {'number': entry.key, 'values': entry.value},
     ],
+    if (choice != null) 'choice': choice!.toJson(),
   };
 
   static PublishedQuestion? fromJson(Map data) {
@@ -56,7 +58,48 @@ class PublishedQuestion {
           .toList();
       if (options.isNotEmpty) answers[number] = options;
     }
-    return answers.isEmpty ? null : PublishedQuestion(id, signature, answers);
+    final choice = data['choice'] is Map
+        ? PublishedChoice.fromJson(data['choice'] as Map)
+        : null;
+    return answers.isEmpty && choice == null
+        ? null
+        : PublishedQuestion(id, signature, answers, choice: choice);
+  }
+}
+
+class PublishedChoice {
+  const PublishedChoice(this.text, this.options, this.selected);
+
+  final String text;
+  final List<String> options;
+  final List<String> selected;
+
+  Map<String, Object?> toJson() => {
+    'text': text,
+    if (selected.isNotEmpty) 'options': options,
+    if (selected.isNotEmpty) 'selected': selected,
+  };
+
+  static PublishedChoice? fromJson(Map data) {
+    final text = data['text'];
+    if (text is! String || text.trim().isEmpty || text.length > 1200) {
+      return null;
+    }
+    final options = _keys(data['options']);
+    final selected = _keys(data['selected']);
+    if (options.length < 2 ||
+        selected.isEmpty ||
+        !selected.every(options.contains)) {
+      return PublishedChoice(text, const [], const []);
+    }
+    return PublishedChoice(text, options, selected);
+  }
+
+  static List<String> _keys(Object? values) {
+    if (values is! List || values.length > 26) return const [];
+    final pattern = RegExp(r'^[0-9a-z]{1,7}$');
+    final keys = values.whereType<String>().where(pattern.hasMatch).toSet();
+    return keys.length == values.length ? keys.toList() : const [];
   }
 }
 
@@ -77,6 +120,8 @@ class PublishedReview {
 
   int get blankCount =>
       questions.fold(0, (count, question) => count + question.answers.length);
+  int get choiceCount =>
+      questions.where((question) => question.choice != null).length;
 
   Map<String, Object?> toJson() => {
     'quizKey': quizKey,
@@ -200,6 +245,32 @@ AnswerPreview publishedAnswers(
               question.signature == blank.questionSignature,
         )
         .firstOrNull;
+    if (blank.isChoice) {
+      final choice = question?.choice;
+      if (choice == null) continue;
+      final current = blank.options.map((option) => option.reviewKey).toSet();
+      if (blank.choiceFilled ||
+          choice.selected.isEmpty ||
+          (blank.kind != 'multiple' && choice.selected.length != 1) ||
+          blank.options.length != choice.options.length ||
+          current.length != choice.options.length ||
+          !current.containsAll(choice.options)) {
+        skipped[blank] = '原站公布答案：${choice.text}。请核对当前选项。';
+        continue;
+      }
+      final selected = blank.options
+          .where((option) => choice.selected.contains(option.reviewKey))
+          .toList();
+      drafts.add(
+        DraftAnswer(
+          blank,
+          selected.map((option) => option.display).join('\n'),
+          chosenOptions: selected,
+          publishedOptions: [choice.text],
+        ),
+      );
+      continue;
+    }
     final options = question?.answers[blank.number];
     if (options == null || options.isEmpty) {
       skipped[blank] = '这道题尚无匹配的已公布答案。';

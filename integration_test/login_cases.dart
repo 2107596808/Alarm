@@ -108,7 +108,7 @@ void registerLoginTests() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('三站后台自动登录保留原生加密、CSRF 和校园统一认证跳转', (tester) async {
+  testWidgets('各平台后台自动登录沿用原生表单和认证跳转', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-login-');
     final store = StudyStore(
       supportDirectory: profile,
@@ -117,6 +117,7 @@ void registerLoginTests() {
     await store.open();
     final session = await SchoolSession.open(profile, store: store);
     final landings = <Site, int>{};
+    var unipusNeedsConsent = true;
     final login = SchoolLogin(
       store,
       session: session,
@@ -220,6 +221,32 @@ void registerLoginTests() {
             </script>
           ''');
         }
+        if (url.toString() == Site.unipus.entry) {
+          return _page(
+            '<script>location.href="/sso/index.html?service=%2Fhome"</script>',
+          );
+        }
+        if (url.host == 'uai.unipus.cn' && url.path == '/sso/index.html') {
+          return _page('''
+            <form>
+              <input id="username" placeholder="请输入手机号、邮箱或用户名">
+              <input id="password" type="password" placeholder="请输入密码">
+              <label class="usso-agreements-checkbox">
+                <input id="agreement" type="checkbox" ${unipusNeedsConsent ? '' : 'checked'}>
+                我已阅读并同意
+              </label>
+              <button type="button">登 录</button>
+            </form>
+            <script>
+              document.querySelector("button").onclick = () => {
+                if (document.getElementById("username").value === "student" &&
+                    document.getElementById("password").value === "fixture-password") {
+                  location.href = "/home?passed=true";
+                }
+              };
+            </script>
+          ''');
+        }
         return _page('');
       },
     );
@@ -237,6 +264,14 @@ void registerLoginTests() {
           'fixture-password',
         ),
       );
+      if (site == Site.unipus) {
+        final consent = await login.ensure(site);
+        expect(consent.success, isFalse);
+        expect(consent.message, contains('确认协议'));
+        expect(landings[site], isNull);
+        unipusNeedsConsent = false;
+        login.authenticated(site);
+      }
       final result = await login.ensure(site);
       expect(result.success, isTrue, reason: '${site.name}: ${result.message}');
       expect(

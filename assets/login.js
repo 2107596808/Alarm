@@ -1,6 +1,7 @@
-({ site, username, password, submitted = [], prepared = [], fillOnly = false }) => {
+({ site, username, password, submitted = [], prepared = [], fillOnly = false, expectedPage }) => {
   const address = location.origin + location.pathname;
   const realm = address.toLowerCase();
+  if (expectedPage && address !== expectedPage) return { state: "waiting", realm };
   const visible = element => !!element?.isConnected && !!element.getClientRects().length &&
     getComputedStyle(element).visibility === "visible";
   const usable = element => visible(element) && !element.disabled && !element.readOnly;
@@ -41,6 +42,14 @@
     userSelector = 'input#phone, input#uname, input[name="uname"], input#username';
     passwordSelector = 'input#pwd[type="password"], input[name="password"][type="password"]';
     buttonSelector = '#loginBtn';
+  } else if (site === "unipus" && [
+    "https://sso.unipus.cn/sso/login",
+    "https://uai.unipus.cn/sso/index.html",
+    "https://ucloud.unipus.cn/sso/index.html",
+  ].includes(address)) {
+    userSelector = 'input[name="username"], input#username, input[autocomplete="username"], input[placeholder*="用户名"]';
+    passwordSelector = 'input[type="password"]';
+    buttonSelector = 'button[type="submit"], input[type="submit"], #loginBtn, #loginButton';
   } else {
     return { state: "unsupported", realm };
   }
@@ -63,6 +72,17 @@
     set(field, password);
   }
   if (fillOnly) return { state: "filled", realm };
+  if (site === "unipus" && (
+    [...root.querySelectorAll('input[type="checkbox"]')].some(input =>
+      visible(input) && !input.checked && (
+        /agreement|protocol/i.test(input.id + " " + input.name) ||
+        input.closest(".usso-agreements-checkbox")
+      )
+    ) ||
+    [...document.querySelectorAll(".usso-modal")].some(
+      modal => visible(modal) && modal.textContent.includes("服务协议与隐私政策")
+    )
+  )) return { state: "consent", realm };
   if (initial) {
     user.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
     return { state: "prepared", realm };
@@ -72,18 +92,22 @@
     '.geetest_panel, .geetest_holder, #captcha, #sliderCaptchaDiv, .yidun_popup, .verifybox'
   )].some(element => visible(element) && element.offsetWidth > 2 && element.offsetHeight > 2 && (
     element.tagName !== "INPUT" ||
-    /captcha|vcode|dynamiccode|otp|totp|verificationcode/i.test(element.id + " " + element.name)
+    /captcha|vcode|dynamiccode|otp|totp|verificationcode|验证码/i.test(
+      element.id + " " + element.name + " " + (element.placeholder || "")
+    )
   ));
   if (challenge) return { state: "challenge", realm };
   const errors = [...document.querySelectorAll(
     '.loginerrors, .validation-summary-errors, .field-validation-error, ' +
-    '#errorMsg, #showErrorTip, #show_error, #login_err, #pwdError, #phoneError, #msg, .auth_error'
+    '#errorMsg, #showErrorTip, #show_error, #login_err, #pwdError, #phoneError, #msg, .auth_error, ' +
+    '.usso-message-warning, .usso-message-error'
   )].filter(visible).map(element => element.textContent.trim()).filter(Boolean);
   if (errors.some(text => /错误|不正确|有误|不匹配|失败|锁定|无效|incorrect|invalid|failed|locked/i.test(text))) {
     return { state: "failed", realm };
   }
   if (submitted.includes(realm)) return { state: "submitted", realm };
-  const button = first(root, buttonSelector);
+  const button = first(root, buttonSelector) || (site === "unipus" && [...root.querySelectorAll('button')]
+    .find(element => usable(element) && /^登\s*录$/.test(element.textContent.trim())));
   if (!button) return { state: "waiting", realm };
   for (const checkbox of root.querySelectorAll(
     'input#rememberMe[type="checkbox"], input#RememberLogin[type="checkbox"]'

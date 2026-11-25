@@ -1,5 +1,5 @@
 import 'dart:io' show Directory;
-import 'dart:io' as io show Cookie;
+import 'dart:io' as io show Cookie, SameSite;
 
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,9 +25,21 @@ void registerSessionTests() {
     final url = WebUri('$address');
     const sessionName = 'StudyAlarmSessionFixture';
     const persistentName = 'StudyAlarmPersistentFixture';
-    final expires = DateTime.now()
-        .add(const Duration(hours: 1))
-        .millisecondsSinceEpoch;
+    final tomorrow = DateTime.now().toUtc().add(const Duration(days: 1));
+    final expires = DateTime.utc(
+      tomorrow.year,
+      tomorrow.month,
+      tomorrow.day,
+      17,
+      39,
+    );
+    final renewedExpiry = DateTime.utc(
+      tomorrow.year,
+      tomorrow.month,
+      tomorrow.day + 1,
+      12,
+      30,
+    );
     Future<void> clear() async {
       for (final name in [sessionName, persistentName]) {
         await manager.deleteCookie(url: url, name: name, path: '/school');
@@ -48,18 +60,20 @@ void registerSessionTests() {
       await clear();
       await store.saveSessionCookies([]);
     });
-    for (final name in [sessionName, persistentName]) {
-      await manager.setCookie(
-        url: url,
-        name: name,
-        value: 'before-restart',
-        path: '/school',
-        isSecure: true,
-        isHttpOnly: true,
-        sameSite: HTTPCookieSameSitePolicy.STRICT,
-        expiresDate: name == persistentName ? expires : null,
-      );
-    }
+    await session.receive(address, [
+      io.Cookie(sessionName, 'before-restart')
+        ..path = '/school'
+        ..secure = true
+        ..httpOnly = true
+        ..sameSite = io.SameSite.strict,
+      io.Cookie(persistentName, 'before-restart')
+        ..domain = address.host
+        ..path = '/school'
+        ..secure = true
+        ..httpOnly = true
+        ..sameSite = io.SameSite.strict
+        ..expires = expires,
+    ]);
     await session.checkpoint(current: address);
     final saved = (await store.sessionCookies()).whereType<Map>().toList();
     expect(
@@ -69,11 +83,14 @@ void registerSessionTests() {
     final persistent = saved.singleWhere(
       (row) => row['name'] == persistentName,
     );
-    expect(persistent['expires'], closeTo(expires, 2000));
+    expect(
+      persistent['expires'],
+      closeTo(expires.millisecondsSinceEpoch, 2000),
+    );
     expect(persistent['httpOnly'], isTrue);
     expect(persistent['secure'], isTrue);
     expect(persistent['sameSite'], 'Strict');
-    await manager.deleteCookie(url: url, name: sessionName, path: '/school');
+    await clear();
     final reopened = await SchoolSession.open(profile, store: store);
     sessions.add(reopened);
     final restored = await reopened.cookies(address);
@@ -82,22 +99,33 @@ void registerSessionTests() {
       'before-restart',
     );
     expect(
+      restored.singleWhere((cookie) => cookie.name == persistentName).value,
+      'before-restart',
+    );
+    expect(
       (await reopened.cookies(address.replace(path: '/outside')))
           .any((cookie) => cookie.name == sessionName),
       isFalse,
     );
-    expect(
-      (await reopened.cookies(
-        address.replace(host: 'child.study-session.chaoxing.com'),
-      )).any((cookie) => cookie.name == sessionName),
-      isFalse,
+    final child = await reopened.cookies(
+      address.replace(host: 'child.study-session.chaoxing.com'),
     );
+    expect(child.any((cookie) => cookie.name == sessionName), isFalse);
+    expect(child.any((cookie) => cookie.name == persistentName), isTrue);
 
     await reopened.receive(address, [
       io.Cookie(sessionName, 'renewed-by-server')
         ..path = '/school'
         ..secure = true
         ..httpOnly = true,
+      io.Cookie(persistentName, 'renewed-persistent')
+        ..domain = address.host
+        ..path = '/school'
+        ..secure = true
+        ..httpOnly = true
+        ..sameSite = io.SameSite.lax
+        ..expires = expires
+        ..maxAge = renewedExpiry.difference(DateTime.now()).inSeconds,
     ]);
     await reopened.checkpoint(current: address);
     expect(
@@ -106,9 +134,24 @@ void registerSessionTests() {
           .value,
       'renewed-by-server',
     );
+    final renewed = (await store.sessionCookies()).whereType<Map>().singleWhere(
+      (row) => row['name'] == persistentName,
+    );
+    expect(renewed['value'], 'renewed-persistent');
+    expect(
+      renewed['expires'],
+      closeTo(renewedExpiry.millisecondsSinceEpoch, 2000),
+    );
+    expect(renewed['sameSite'], 'Lax');
     await reopened.receive(address, [
       io.Cookie(sessionName, '')
         ..path = '/school'
+        ..maxAge = 0,
+      io.Cookie(persistentName, 'old-value')
+        ..domain = address.host
+        ..path = '/school'
+        ..secure = true
+        ..httpOnly = true
         ..maxAge = 0,
     ]);
     await reopened.checkpoint(current: address);
@@ -116,12 +159,12 @@ void registerSessionTests() {
     sessions.add(afterLogout);
     expect(
       (await afterLogout.cookies(address))
-          .any((cookie) => cookie.name == sessionName),
+          .any((cookie) => [sessionName, persistentName].contains(cookie.name)),
       isFalse,
     );
     expect(
       (await store.sessionCookies()).whereType<Map>().any(
-        (row) => row['name'] == sessionName,
+        (row) => [sessionName, persistentName].contains(row['name']),
       ),
       isFalse,
     );

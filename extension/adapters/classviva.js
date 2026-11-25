@@ -19,19 +19,56 @@ function signedIn(document) {
   }
 }
 
-export function parseCourses(text) {
+async function enrolledCourses(text) {
   const document = html(text);
   signedIn(document);
   if (document.body.id !== "page-my-index") throw new SiteError("无法识别 Classviva 课程面板。");
+  const sessionKey = text.match(/"sesskey"\s*:\s*"([a-z0-9]+)"/i)?.[1];
+  if (!sessionKey) throw new SiteError("暂时无法读取 Classviva 已选课程。");
+  const method = "core_course_get_enrolled_courses_by_timeline_classification";
+  const url = new URL("/lib/ajax/service.php", CLASSVIVA);
+  url.search = new URLSearchParams({ sesskey: sessionKey, info: method });
   const courses = new Map();
-  for (const anchor of document.querySelectorAll('a.coursename, [data-region="course-content"] a[href*="/course/view.php"]')) {
-    const course = link(anchor, "/course/view.php");
-    if (course && !courses.has(course.id)) courses.set(course.id, { ...course, title: clean(anchor.textContent) });
+  const limit = 30;
+  let offset = 0;
+  while (offset < 300) {
+    const payload = await read(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+      body: JSON.stringify([{
+        index: 0,
+        methodname: method,
+        args: {
+          classification: "all",
+          limit, offset, sort: "fullname",
+          customfieldname: "", customfieldvalue: "",
+          requiredfields: ["id", "fullname", "shortname", "showcoursecategory", "showshortname", "visible", "enddate"]
+        }
+      }])
+    });
+    let message;
+    try {
+      const result = JSON.parse(payload);
+      if (Array.isArray(result)) message = result[0];
+    } catch {}
+    if (["invalidsesskey", "requireloginerror", "notloggedin"].includes(message?.exception?.errorcode)) {
+      throw new SiteError("Classviva 登录状态已失效，请先登录原站。", "login");
+    }
+    const rows = message?.data?.courses;
+    if (message?.error !== false || !Array.isArray(rows)) {
+      throw new SiteError("Classviva 返回了不可用的课程列表。");
+    }
+    for (const row of rows) {
+      const id = String(row?.id ?? "");
+      const title = typeof row?.fullname === "string" ? clean(html(row.fullname).body.textContent) : "";
+      if (!/^\d+$/.test(id) || !title) throw new SiteError("Classviva 返回了不完整的课程数据。");
+      courses.set(id, { id, title, url: `${CLASSVIVA}/course/view.php?id=${id}` });
+    }
+    if (rows.length < limit) return [...courses.values()];
+    const next = message.data.nextoffset;
+    offset = Number.isInteger(next) && next > offset ? next : offset + rows.length;
   }
-  if (!courses.size && !document.querySelector('[data-region="courses-view"], [data-region="myoverview"]')) {
-    throw new SiteError("Classviva 课程区结构发生变化。");
-  }
-  return [...courses.values()];
+  throw new SiteError("Classviva 已选课程列表超过可读取范围。");
 }
 
 const monthNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -52,14 +89,17 @@ export function parseDeadline(value) {
   } else {
     return null;
   }
-  const time = text.match(/(\d{1,2}):(\d{2})\s*([ap]m|上午|下午)?/i);
-  if (!time || month < 1 || month > 12 || day < 1 || day > 31 || Number(time[2]) > 59) return null;
-  const meridiem = time[3]?.toLowerCase();
-  const hour = meridiem
-    ? Number(time[1]) % 12 + (["pm", "下午"].includes(meridiem) ? 12 : 0)
-    : Number(time[1]);
-  if (hour > 23) return null;
-  const timestamp = Date.UTC(year, month - 1, day, hour - 8, Number(time[2]));
+  const time = text.match(/(上午|下午)?\s*\b(\d{1,2}):(\d{2})(?!\d)\s*([ap]m\b|上午|下午)?/i);
+  if (!time || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const meridiem = (time[1] || time[4])?.toLowerCase();
+  let hour = Number(time[2]);
+  const minute = Number(time[3]);
+  if (hour > 23 || minute > 59) return null;
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return null;
+    hour = hour % 12 + (["pm", "下午"].includes(meridiem) ? 12 : 0);
+  }
+  const timestamp = Date.UTC(year, month - 1, day, hour - 8, minute);
   const date = new Date(timestamp + 8 * 3600000);
   return date.getUTCDate() === Number(day) ? timestamp : null;
 }
@@ -92,7 +132,7 @@ export function parseCourse(text, course) {
     if (!quiz || !card || tasks.has(quiz.id)) continue;
     const title = clean((anchor.querySelector(".instancename") ?? anchor).textContent)
       .replace(/\s*(测验|Quiz)\s*$/i, "").trim();
-    if (title) tasks.set(quiz.id, { ...quiz, title, course: course.title, due: deadline(card) });
+    if (title) tasks.set(quiz.id, { ...quiz, title, courseId: course.id, course: course.title, due: deadline(card) });
   }
   return [...tasks.values()];
 }
@@ -139,9 +179,9 @@ export function parseQuiz(text, task) {
 }
 
 export async function syncClassviva(now = Date.now()) {
-  const courses = parseCourses(await read(classvivaUrl));
+  const courses = await enrolledCourses(await read(classvivaUrl));
   const courseResults = await mapRequests(courses, async course => parseCourse(await read(course.url), course));
-  const failedCourses = courses.filter((course, index) => courseResults[index].status === "rejected").map(course => course.title);
+  const failedCourses = courses.filter((course, index) => courseResults[index].status === "rejected");
   if (courses.length && failedCourses.length === courses.length) throw courseResults[0].reason;
   const candidates = courseResults.flatMap(result => result.status === "fulfilled" ? result.value : []);
   const relevant = [...new Map(candidates.map(task => [task.id, task])).values()]
@@ -160,4 +200,25 @@ export async function syncClassviva(now = Date.now()) {
     status: partial ? "partial" : "ok",
     message: partial ? `有 ${failedCourses.length} 门课程和 ${failedTasks} 项作业读取失败，将在下次同步重试。` : ""
   };
+}
+
+export function mergeClassvivaTasks({ tasks, failedCourses }, previous) {
+  const cached = new Map(previous.map(task => [task.id, task]));
+  const found = new Set(tasks.map(task => task.id));
+  const retained = previous.filter(task => !found.has(task.id) &&
+    failedCourses.some(course => task.courseId ? task.courseId === course.id : task.course === course.title));
+  return [
+    ...tasks.map(task => {
+      const prior = cached.get(task.id);
+      if (!task.stale || !prior) return task;
+      return {
+        ...task,
+        due: task.due ?? prior.due,
+        state: prior.state,
+        score: prior.score,
+        maximum: prior.maximum
+      };
+    }),
+    ...retained.map(task => ({ ...task, stale: true }))
+  ];
 }

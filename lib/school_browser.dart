@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
@@ -11,10 +12,13 @@ import 'chapter_progress.dart';
 import 'materials.dart';
 import 'materials_page.dart';
 import 'question_images.dart';
+import 'question_media.dart';
+import 'question_media_frame.dart';
 import 'school_login.dart';
 import 'school_session.dart';
 import 'sites.dart';
 import 'study.dart';
+import 'unipus.dart';
 import 'web_value.dart';
 
 export 'web_value.dart' show parseWebValue;
@@ -54,17 +58,70 @@ class SchoolBrowser extends StatefulWidget {
   State<SchoolBrowser> createState() => _SchoolBrowserState();
 }
 
+enum _BrowserAction { back, reload, copyDrafts, undoDrafts }
+
+typedef _EvidencePlayback = ({
+  DraftAnswer draft,
+  TranscriptCitation citation,
+  bool replay,
+});
+
+typedef _ClassvivaEdit = ({
+  DraftAnswer draft,
+  String previous,
+  DraftAnswer? previousDraft,
+});
+
+class _MathCheck {
+  _MathCheck(Map row)
+    : id = row['id'] as String,
+      label = row['label'] as String,
+      prompt = row['prompt'] as String,
+      mediaKey = row['mediaKey'] as String,
+      value = row['value'] as String,
+      status = row['status'] as String,
+      detail = row['detail'] as String;
+
+  final String id, label, prompt, mediaKey, value, status, detail;
+
+  bool matches(Blank blank) =>
+      blank.id == id &&
+      blank.prompt == prompt &&
+      blank.mediaKey == mediaKey &&
+      blank.existing == value;
+}
+
 class _SchoolBrowserState extends State<SchoolBrowser> {
   static const _webViewChannel = MethodChannel('study_alarm/web_view');
+  static const _classvivaAttempt = '/mod/quiz/attempt.php';
+  static const _classvivaSummary = '/mod/quiz/summary.php';
+  static const _classvivaProcess = '/mod/quiz/processattempt.php';
+  late final _unipusUnit = widget.site == Site.unipus
+      ? unipusTargetUnit(widget.entry)
+      : null;
+  Uri get _entry =>
+      _unipusUnit == null ? widget.entry : widget.entry.removeFragment();
+  bool selectedUnipusUnit = false;
   InAppWebViewController? controller;
   Uri? currentPage;
   String? error;
+  Uri? pendingAndroidHttpError;
+  bool classvivaSaveForbidden = false;
+  String? classvivaFailureStage;
+  Uri? classvivaReturnPage;
+  Uri? classvivaDraftPage;
+  final classvivaDrafts = <String, DraftAnswer>{};
+  List<_ClassvivaEdit> classvivaEdits = [];
   bool loading = true;
   bool busy = false;
   bool selectedCard = false;
   bool requestedAnswers = false;
   String? chapterStatus;
   int pageGeneration = 0;
+  bool transcribing = false;
+  VoidCallback? resumeAnswerReview;
+  String? playbackStatus;
+  final questionTranscripts = <String, MediaTranscript>{};
   bool signingIn = false;
   bool automaticLoginStopped = false;
   late final _login =
@@ -80,6 +137,127 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     if (mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  bool _isClassvivaPage(Uri? page) =>
+      page != null &&
+      widget.site == Site.classviva &&
+      page.host == classvivaHost &&
+      widget.site.permits(page);
+
+  bool _keepsClassvivaDrafts(Uri? page) {
+    final draftPage = classvivaDraftPage;
+    if (page == null || draftPage == null || !_isClassvivaPage(page)) {
+      return false;
+    }
+    if (page.path == _classvivaProcess) return true;
+    if (page.path != _classvivaAttempt && page.path != _classvivaSummary) {
+      return false;
+    }
+    final attempt = draftPage.queryParameters['attempt'];
+    return page.removeFragment() == draftPage ||
+        (attempt != null &&
+            attempt.isNotEmpty &&
+            page.queryParameters['attempt'] == attempt);
+  }
+
+  void _forgetClassvivaDraftsOutside(Uri? page) {
+    if (classvivaDraftPage == null || _keepsClassvivaDrafts(page)) return;
+    classvivaDrafts.clear();
+    classvivaEdits = [];
+    classvivaDraftPage = null;
+  }
+
+  bool get canCopyDrafts =>
+      !loading &&
+      !classvivaSaveForbidden &&
+      classvivaDrafts.isNotEmpty &&
+      _keepsClassvivaDrafts(currentPage);
+
+  bool get canUndoDrafts =>
+      !loading &&
+      !classvivaSaveForbidden &&
+      classvivaEdits.isNotEmpty &&
+      currentPage?.removeFragment() == classvivaDraftPage;
+
+  bool get canGoBack => !classvivaSaveForbidden || classvivaReturnPage != null;
+
+  Future<void> _showBrowserActions(BuildContext anchor) async {
+    if (classvivaDraftPage != null && !classvivaSaveForbidden) {
+      final page = (await controller?.getUrl())?.uriValue;
+      if (!mounted || !anchor.mounted) return;
+      if (page != null && widget.site.permits(page) && page != currentPage) {
+        setState(() {
+          currentPage = page;
+          _forgetClassvivaDraftsOutside(page);
+        });
+      }
+    }
+    final button = anchor.findRenderObject()! as RenderBox;
+    final overlay =
+        Navigator.of(anchor).overlay!.context.findRenderObject()! as RenderBox;
+    final menu = await showMenu<_BrowserAction>(
+      context: anchor,
+      position: RelativeRect.fromSize(
+        button.localToGlobal(Offset.zero, ancestor: overlay) & button.size,
+        overlay.size,
+      ),
+      items: [
+        if (canUndoDrafts)
+          PopupMenuItem(
+            value: _BrowserAction.undoDrafts,
+            enabled: !busy,
+            child: const Text('撤销上次 AI 填入'),
+          ),
+        if (canCopyDrafts)
+          const PopupMenuItem(
+            value: _BrowserAction.copyDrafts,
+            child: Text('复制 AI 草稿'),
+          ),
+        PopupMenuItem(
+          value: _BrowserAction.back,
+          enabled: canGoBack,
+          child: const Text('上一网页'),
+        ),
+        PopupMenuItem(
+          value: _BrowserAction.reload,
+          enabled: !classvivaSaveForbidden,
+          child: const Text('重新载入网页'),
+        ),
+      ],
+    );
+    if (!mounted) return;
+    switch (menu) {
+      case _BrowserAction.back:
+        await _goBack();
+      case _BrowserAction.reload:
+        await controller?.reload();
+      case _BrowserAction.copyDrafts:
+        await _copyClassvivaDrafts();
+      case _BrowserAction.undoDrafts:
+        await _undoClassvivaEdits();
+      case null:
+        break;
+    }
+  }
+
+  Future<void> _goBack() async {
+    final browser = controller;
+    if (browser == null) return;
+    if (!classvivaSaveForbidden) {
+      await browser.goBack();
+      return;
+    }
+    final page = classvivaReturnPage;
+    if (page == null) return;
+    pendingAndroidHttpError = null;
+    try {
+      await browser.loadUrl(
+        urlRequest: URLRequest(url: WebUri('$page'), method: 'GET'),
+      );
+    } catch (_) {
+      feedback('无法打开测验页，请检查网络连接后重试。');
     }
   }
 
@@ -107,12 +285,10 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     if (!mounted) return;
     if (result.success && !isLoginUrl(widget.site, widget.entry)) {
       final current = (await browser.getUrl())?.uriValue;
-      if (current?.removeFragment() != widget.entry.removeFragment()) {
+      if (current?.removeFragment() != _entry.removeFragment()) {
         selectedCard = false;
         requestedAnswers = false;
-        await browser.loadUrl(
-          urlRequest: URLRequest(url: WebUri('${widget.entry}')),
-        );
+        await browser.loadUrl(urlRequest: URLRequest(url: WebUri('$_entry')));
       }
     }
     if (!mounted) return;
@@ -120,6 +296,38 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       signingIn = false;
       if (!result.success && !result.disabled) error = result.message;
     });
+  }
+
+  Future<void> _openUnipusUnit(
+    InAppWebViewController browser,
+    WebUri? url,
+  ) async {
+    final unit = _unipusUnit;
+    final page = url?.uriValue;
+    if (unit == null ||
+        selectedUnipusUnit ||
+        page == null ||
+        !Site.unipus.permits(page) ||
+        page.host != _entry.host ||
+        page.path != _entry.path) {
+      return;
+    }
+    final generation = pageGeneration;
+    for (var retry = 0; retry < 40 && mounted; retry++) {
+      if (generation != pageGeneration || selectedUnipusUnit) return;
+      try {
+        if (await unipusTab(browser, unit, select: true) != null) {
+          selectedUnipusUnit = true;
+          return;
+        }
+      } catch (_) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    if (mounted && generation == pageGeneration) {
+      feedback('已打开教材目录，请在原站选择对应单元。');
+    }
   }
 
   Future<void> _openChapterCard(
@@ -166,9 +374,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     }
   }
 
-  Future<void> _initialAnswers(InAppWebViewController browser) async {
+  Future<void> _openChapterQuiz(InAppWebViewController browser) async {
     if (widget.site != Site.chaoxing ||
-        !widget.readPublishedAnswers ||
+        widget.targetQuizKey == null ||
         requestedAnswers) {
       return;
     }
@@ -176,11 +384,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     for (var retry = 0; retry < 40 && mounted && !requestedAnswers; retry++) {
       if (generation != pageGeneration) return;
       try {
-        final result = await _operate(browser, {'operation': 'review'});
-        if (result is List && result.isNotEmpty) {
+        final located = await _operate(browser, {'operation': 'locateQuiz'});
+        if (located == true) {
           if (!mounted || generation != pageGeneration) return;
           requestedAnswers = true;
-          await _publishedAnswers();
+          if (widget.readPublishedAnswers) {
+            await _publishedAnswers(currentPage: false);
+          }
           return;
         }
       } catch (_) {
@@ -189,7 +399,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
     if (mounted && generation == pageGeneration && !requestedAnswers) {
-      feedback('对应测验尚未加载完成。请确认已登录，并打开该测验所在的章节标签，再点顶部「获取答案」。');
+      feedback('对应测验尚未加载完成，请在当前章节内找到该测验。');
     }
   }
 
@@ -266,6 +476,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       if (!currentPage && widget.targetQuizKey != null)
         'targetQuizKey': widget.targetQuizKey,
     });
+    if (widget.site == Site.unipus && arguments['operation'] == 'fill') {
+      final result = await browser.callAsyncJavaScript(
+        functionBody: 'return await ($script)($payload);',
+      );
+      return parseWebValue(result?.value);
+    }
     return parseWebValue(
       await browser.evaluateJavascript(source: '($script)($payload)'),
     );
@@ -274,15 +490,81 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   Future<void> _checkMath() async {
     final browser = controller;
     if (browser == null || busy) return;
+    final generation = pageGeneration;
+    var repairs = const <String, _MathCheck>{};
+    setState(() => busy = true);
     try {
-      final result = await _operate(browser, {'operation': 'nativePreview'});
-      feedback(
-        result is int && result > 0
-            ? '已请求检查 $result 组表达式，请查看原站预览结果。'
-            : '当前没有可检查的表达式。请先填写答案，或使用题目旁的原站预览。',
+      final script = await _answerScript;
+      final response = await browser
+          .callAsyncJavaScript(
+            functionBody:
+                'return await ($script)({operation:"nativePreview",site:"classviva"});',
+          )
+          .timeout(const Duration(seconds: 15));
+      if (!mounted || generation != pageGeneration) return;
+      final result = parseWebValue(response?.value);
+      if (response?.error != null) {
+        feedback('无法启动原站预览。');
+        return;
+      }
+      final rows = [
+        if (result is List)
+          for (final row in result.whereType<Map>()) _MathCheck(row),
+      ];
+      if (rows.isEmpty) {
+        feedback('当前没有可检查的表达式。请先填写答案。');
+        return;
+      }
+      final failed = {
+        for (final row in rows)
+          if (row.status == 'failed') row.id: row,
+      };
+      final retry = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('原站表达式预览'),
+          content: SizedBox(
+            width: 530,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                const Text('预览用于检查表达式格式，作业评分以原站批阅为准。'),
+                for (final row in rows)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      '${row.label} · ${switch (row.status) {
+                        'passed' => '预览通过',
+                        'failed' => '原站报错',
+                        _ => '待核对',
+                      }}',
+                    ),
+                    subtitle: SelectableText('${row.value}\n${row.detail}'),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('返回题页'),
+            ),
+            if (failed.isNotEmpty)
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text('重试失败项（${failed.length}）'),
+              ),
+          ],
+        ),
       );
+      if (retry == true) repairs = failed;
     } catch (_) {
       feedback('无法启动原站预览。');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+    if (mounted && generation == pageGeneration && repairs.isNotEmpty) {
+      await _answer(repairs: repairs);
     }
   }
 
@@ -297,32 +579,172 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       feedback('页面已切换，请在当前题页重新生成答案。');
       return;
     }
-    final accepted = await showDialog<bool>(
+    final accepted = await showDialog<Object>(
       context: context,
       builder: (_) => _AnswerReview(preview),
     );
-    if (accepted != true || !mounted) return;
+    if (!mounted) return;
+    if (accepted is _EvidencePlayback) {
+      if (generation == pageGeneration) {
+        final status = await _playEvidence(browser, accepted, generation);
+        if (!mounted || generation != pageGeneration) return;
+        setState(() {
+          playbackStatus = status;
+          resumeAnswerReview = () async {
+            if (busy || generation != pageGeneration) return;
+            setState(() {
+              resumeAnswerReview = null;
+              busy = true;
+            });
+            try {
+              await _applyPreview(
+                browser,
+                preview,
+                generation,
+                currentPage: currentPage,
+              );
+            } finally {
+              if (mounted) setState(() => busy = false);
+            }
+          };
+        });
+      }
+      return;
+    }
+    if (accepted != true) return;
     if (generation != pageGeneration) {
       feedback('页面已切换，请在当前题页重新生成答案。');
       return;
     }
+    if (preview.answers.any((draft) => draft.blank.clips.isNotEmpty)) {
+      await _prepareQuestionMedia(browser);
+      if (!mounted || generation != pageGeneration) return;
+    }
+    final classviva = widget.site == Site.classviva;
+    final page = this.currentPage?.removeFragment();
     final result = await _operate(browser, {
       'operation': 'fill',
       'answers': preview.answers.map((draft) => draft.toJson()).toList(),
+      if (classviva) 'reportFilled': true,
     }, currentPage: currentPage);
-    final filled = result is int ? result : 0;
+    final changes = <String, String>{
+      if (result is List)
+        for (final row in result.whereType<Map>())
+          if (row['id'] case final String id)
+            if (row['previous'] case final String previous) id: previous,
+    };
+    if (!mounted || generation != pageGeneration) return;
+    if (classviva &&
+        changes.isNotEmpty &&
+        _isClassvivaPage(page) &&
+        page?.path == _classvivaAttempt) {
+      if (!_keepsClassvivaDrafts(page)) classvivaDrafts.clear();
+      classvivaDraftPage = page;
+      setState(() {
+        classvivaEdits = [
+          for (final draft in preview.answers)
+            if (changes[draft.blank.id] case final previous?)
+              (
+                draft: draft,
+                previous: previous,
+                previousDraft: classvivaDrafts[draft.blank.id],
+              ),
+        ];
+        for (final edit in classvivaEdits) {
+          classvivaDrafts[edit.draft.blank.id] = edit.draft;
+        }
+      });
+    }
+    final filled = classviva
+        ? changes.length
+        : result is int
+        ? result
+        : 0;
+    final hasChoices = preview.answers.any((answer) => answer.blank.isChoice);
     feedback(
-      filled > 0 ? '已填入 $filled 个空。请在原站检查并提交。' : '没有可写入的空，题目、作答次数或已有答案可能已变化。',
+      filled == 0
+          ? (hasChoices
+                ? '没有可写入的答案，题目、选项、作答次数或已有答案可能已变化。'
+                : '没有可写入的空，题目、作答次数或已有答案可能已变化。')
+          : classviva
+          ? '已填入 $filled 个空。请核对后使用原站「保存答题」。'
+          : hasChoices
+          ? '已填入 $filled 项答案。${filled < preview.answers.length ? '其余题目或作答状态已变化。' : ''}请在原站检查并提交。'
+          : '已填入 $filled 个空。请在原站检查并提交。',
     );
   }
 
-  Future<void> _publishedAnswers() async {
+  Future<void> _undoClassvivaEdits() async {
+    final browser = controller;
+    if (browser == null ||
+        busy ||
+        classvivaEdits.isEmpty ||
+        currentPage?.removeFragment() != classvivaDraftPage) {
+      return;
+    }
+    final generation = pageGeneration;
+    final edits = classvivaEdits;
+    setState(() => busy = true);
+    try {
+      final result = await _operate(browser, {
+        'operation': 'undoFill',
+        'reportFilled': true,
+        'answers': [
+          for (final edit in edits)
+            {
+              ...edit.draft.toJson(),
+              'value': edit.previous,
+              'previousValue': edit.draft.value,
+            },
+        ],
+      });
+      if (!mounted || generation != pageGeneration) return;
+      final restored = result is List
+          ? result.whereType<Map>().map((row) => row['id']).toSet()
+          : const <Object>{};
+      for (final edit in edits.where(
+        (edit) => restored.contains(edit.draft.blank.id),
+      )) {
+        final id = edit.draft.blank.id;
+        final previousDraft = edit.previousDraft;
+        if (previousDraft != null && previousDraft.value == edit.previous) {
+          classvivaDrafts[id] = previousDraft;
+        } else {
+          classvivaDrafts.remove(id);
+        }
+      }
+      setState(() => classvivaEdits = []);
+      feedback(
+        restored.isEmpty
+            ? '答案已变化，没有执行撤销。'
+            : '已撤销 ${restored.length} 个空。${restored.length < edits.length ? '已保留后来修改的内容。' : ''}',
+      );
+    } catch (_) {
+      feedback('无法撤销本次填入。');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _copyClassvivaDrafts() async {
+    final page = (await controller?.getUrl())?.uriValue;
+    if (!mounted || !_keepsClassvivaDrafts(page ?? classvivaReturnPage)) return;
+    final text = classvivaDrafts.values
+        .map((draft) => '${draft.blank.label}  ${draft.value}')
+        .join('\n');
+    await Clipboard.setData(ClipboardData(text: text));
+    feedback('已复制本次 AI 填入的答案。');
+  }
+
+  Future<void> _publishedAnswers({bool currentPage = true}) async {
     final browser = controller;
     if (browser == null || busy) return;
     final generation = pageGeneration;
     setState(() => busy = true);
     try {
-      final result = await _operate(browser, {'operation': 'review'});
+      final result = await _operate(browser, {
+        'operation': 'review',
+      }, currentPage: currentPage);
       final reviews = [
         if (result is List)
           for (final row in result.whereType<Map>())
@@ -343,7 +765,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       final collected = await _operate(browser, {
         'operation': 'collect',
         'includeFilled': true,
-      });
+      }, currentPage: currentPage);
       final blanks = [
         if (collected is List)
           for (final row in collected.whereType<Map>())
@@ -369,7 +791,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       if (blanks.isNotEmpty) {
         final preview = publishedAnswers(blanks, saved);
         if (preview.answers.isNotEmpty) {
-          await _applyPreview(browser, preview, generation);
+          await _applyPreview(
+            browser,
+            preview,
+            generation,
+            currentPage: currentPage,
+          );
           return;
         }
       }
@@ -391,11 +818,16 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                     const SizedBox(height: 8),
                     Text(review.progress.label),
                     const SizedBox(height: 8),
-                    Text(
-                      '已在本机保存 ${saved[review.quizKey]?.blankCount ?? 0} 个空的公布答案。',
-                    ),
+                    if ((saved[review.quizKey]?.blankCount ?? 0) > 0)
+                      Text(
+                        '已在本机保存 ${saved[review.quizKey]!.blankCount} 个空的公布答案。',
+                      ),
+                    if ((saved[review.quizKey]?.choiceCount ?? 0) > 0)
+                      Text(
+                        '已在本机保存 ${saved[review.quizKey]!.choiceCount} 道选择或判断题的公布答案。',
+                      ),
                     const SizedBox(height: 8),
-                    if ((saved[review.quizKey]?.blankCount ?? 0) == 0)
+                    if (saved[review.quizKey]?.questions.isNotEmpty != true)
                       const Text(
                         '此测验尚未显示可读取的正确答案。若已经提交，请在原站打开「查看作答记录」中的批阅结果后重试。'
                         '提交后是否公开答案由课程设置决定；每次提交或重做都请留意最多 5 次（含首次）的限制。',
@@ -410,6 +842,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                             contentPadding: EdgeInsets.zero,
                             title: Text('第 ${entry.key} 空'),
                             subtitle: SelectableText(entry.value.join('；')),
+                          ),
+                        if (question.choice case final choice?)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('公布选项'),
+                            subtitle: SelectableText(choice.text),
                           ),
                       ],
                     const SizedBox(height: 8),
@@ -441,11 +879,213 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     }
   }
 
-  Future<void> _answer() async {
+  Future<String> _playEvidence(
+    InAppWebViewController browser,
+    _EvidencePlayback request,
+    int generation,
+  ) async {
+    try {
+      await _prepareQuestionMedia(browser);
+      final script = await _answerScript;
+      if (!mounted || generation != pageGeneration) return '';
+      final (draft: draft, citation: citation, replay: replay) = request;
+      final segment = citation.segment;
+      final args = jsonEncode({
+        'operation': 'seekMedia',
+        'site': widget.site.name,
+        'playback': {
+          'id': draft.blank.id,
+          'prompt': draft.blank.prompt,
+          'mediaKey': draft.blank.mediaKey,
+          'clip': citation.clipNumber,
+          'start': segment.start,
+          if (replay) 'end': segment.end,
+        },
+      });
+      final response = await browser
+          .callAsyncJavaScript(
+            functionBody:
+                'return await ($script)($args, $questionMediaPlaybackScript);',
+          )
+          .timeout(const Duration(seconds: 5));
+      return switch (parseWebValue(response?.value)) {
+        'playing' => '正在重播 ${segment.time} 的对白。',
+        'located' => '已定位到 ${segment.time}。',
+        'manual' => '已定位到 ${segment.time}，请点击原播放器播放。',
+        _ => '原播放器暂时无法定位到这条对白。',
+      };
+    } catch (_) {
+      return '原播放器暂时无法定位到这条对白。';
+    }
+  }
+
+  Future<void> _prepareQuestionMedia(InAppWebViewController browser) async {
+    if (widget.site != Site.chaoxing) return;
+    try {
+      final script = await _answerScript;
+      await browser
+          .callAsyncJavaScript(
+            functionBody:
+                'return await ($script)({operation: "prepareMedia", site: "chaoxing"});',
+          )
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // Inline media can still be collected if probing other frames fails.
+    }
+  }
+
+  Future<MediaResource?> _downloadQuestionMedia(
+    Uri uri,
+    Uri? referrer,
+    int limit,
+  ) async {
+    if (widget.interceptRequest case final intercept?) {
+      final response = await intercept(
+        WebResourceRequest(
+          url: WebUri('$uri'),
+          method: 'GET',
+          isForMainFrame: false,
+        ),
+      );
+      final bytes = response?.data;
+      if (response?.statusCode != 200 ||
+          bytes == null ||
+          bytes.length > limit) {
+        return null;
+      }
+      return (bytes: bytes, mimeType: response?.contentType);
+    }
+    return readSchoolMedia(
+      uri,
+      referrer,
+      limit,
+      userAgent: schoolUserAgent,
+      cookies: widget.session?.cookies,
+    );
+  }
+
+  Future<Map<String, String>> _collectTranscripts(
+    Iterable<QuestionMedia> clips,
+    AiSettings? settings,
+    int generation,
+  ) async {
+    final errors = <String, String>{};
+    final needed = <String, QuestionMedia>{
+      for (final clip in clips)
+        if (!questionTranscripts.containsKey(clip.key)) clip.key: clip,
+    };
+    if (needed.isEmpty || !mounted || generation != pageGeneration) {
+      return errors;
+    }
+    setState(() => transcribing = true);
+    try {
+      for (final entry in needed.entries) {
+        if (!mounted || generation != pageGeneration) break;
+        try {
+          final transcript = await transcribeQuestionMedia(
+            entry.value,
+            read: _downloadQuestionMedia,
+            baseUrl: settings?.baseUrl ?? '',
+            apiKey: settings?.apiKey ?? '',
+            settings: settings?.transcription,
+            isCurrent: () => mounted && generation == pageGeneration,
+          );
+          if (mounted && generation == pageGeneration) {
+            questionTranscripts[entry.key] = transcript;
+          }
+        } on TranscriptionProblem catch (problem) {
+          errors[entry.key] = problem.message;
+        } catch (_) {
+          errors[entry.key] = '无法读取此片段或连接转写服务。';
+        }
+      }
+    } finally {
+      if (mounted) setState(() => transcribing = false);
+    }
+    return errors;
+  }
+
+  Future<void> _showQuestionTranscripts() async {
+    final browser = controller;
+    if (browser == null || busy || loading) return;
+    final generation = pageGeneration;
+    setState(() => busy = true);
+    try {
+      final settings = await widget.store.aiSettings();
+      await _prepareQuestionMedia(browser);
+      if (!mounted || generation != pageGeneration) return;
+      final data = await _operate(browser, {
+        'operation': 'media',
+      }, currentPage: true);
+      final entries = [
+        if (data is List)
+          for (final row in data.whereType<Map>())
+            for (final (index, clip)
+                in (row['clips'] as List)
+                    .whereType<Map>()
+                    .map(QuestionMedia.fromJson)
+                    .indexed)
+              (
+                label: "${row['label']} · ${clip.kind} ${index + 1}",
+                clip: clip,
+              ),
+      ];
+      if (entries.isEmpty) {
+        feedback('当前题页未发现音视频，请等原站题目加载完成后重试。');
+        return;
+      }
+      final errors = await _collectTranscripts(
+        entries.map((entry) => entry.clip),
+        settings,
+        generation,
+      );
+      if (!mounted || generation != pageGeneration) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('题目转写'),
+          content: SizedBox(
+            width: 530,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final entry in entries) ...[
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(entry.label),
+                    subtitle: switch (questionTranscripts[entry.clip.key]) {
+                      final transcript? => _TranscriptText(transcript),
+                      null => Text(errors[entry.clip.key] ?? '转写未完成。'),
+                    },
+                  ),
+                  if (entry != entries.last) const Divider(),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
+    } catch (_) {
+      feedback('无法读取当前题目的音视频。');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _answer({Map<String, _MathCheck> repairs = const {}}) async {
     final browser = controller;
     if (browser == null || busy) return;
     final generation = pageGeneration;
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      resumeAnswerReview = null;
+    });
     try {
       final settings = await widget.store.aiSettings();
       if (settings == null) {
@@ -454,8 +1094,16 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       }
       Future<Object?> operate(Map<String, Object?> arguments) =>
           _operate(browser, arguments, currentPage: true);
-      final values = await operate({'operation': 'collect'});
-      final blanks = values is List
+      await _prepareQuestionMedia(browser);
+      if (!mounted || generation != pageGeneration) return;
+      final values = await operate({
+        'operation': 'collect',
+        if (repairs.isNotEmpty) ...{
+          'includeFilled': true,
+          'fieldIds': repairs.keys.toList(),
+        },
+      });
+      final collected = values is List
           ? values
                 .whereType<Map>()
                 .map(
@@ -466,7 +1114,16 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 )
                 .toList()
           : <Blank>[];
+      final blanks = repairs.isEmpty
+          ? collected
+          : collected
+                .where((blank) => repairs[blank.id]?.matches(blank) == true)
+                .toList();
       if (blanks.isEmpty) {
+        if (repairs.isNotEmpty) {
+          feedback('待修正的输入已变化，请重新检查表达式。');
+          return;
+        }
         final pageStatus = await operate({'operation': 'status'});
         final status = switch (pageStatus) {
           final List rows when rows.isNotEmpty => rows.first,
@@ -477,6 +1134,10 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           feedback('当前是已提交的批阅/回看页，原站没有可编辑输入框。若教师允许重做，请先在原站点「重做」再生成答案。');
         } else if (status is Map && status['filled'] == true) {
           feedback('当前支持的答题框已全部填写，已保留你的答案。');
+        } else if (status is Map && status['optional'] == true) {
+          feedback('当前练习标为非必修。请在目录中选择带「必修」标记的任务。');
+        } else if (status is Map && status['oral'] == true) {
+          feedback('当前是录音练习，请在原站完成跟读。');
         } else if (status is Map && status['essay'] == true) {
           feedback('已识别简答题，但原站编辑器尚未就绪；请等题目加载完成后重试。');
         } else if (status is Map && status['editable'] == 0) {
@@ -507,12 +1168,24 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         feedback('页面已切换，请在当前题页重新生成答案。');
         return;
       }
+      final mediaErrors = await _collectTranscripts(
+        blanks.expand((blank) => blank.clips),
+        settings,
+        generation,
+      );
+      if (!mounted || generation != pageGeneration) return;
       final preview = await draftAnswers(
         settings,
         widget.site,
         blanks,
         images: images,
         materials: materials,
+        transcripts: questionTranscripts,
+        mediaErrors: mediaErrors,
+        expressionErrors: {
+          for (final blank in blanks)
+            if (repairs[blank.id] case final repair?) blank.id: repair.detail,
+        },
       );
       if (!mounted) return;
       if (generation != pageGeneration) {
@@ -532,17 +1205,23 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   @override
   Widget build(BuildContext context) {
     final compact = MediaQuery.sizeOf(context).width < 540;
+    final unipusExercise =
+        widget.site == Site.unipus &&
+        currentPage?.host == 'ucontent.unipus.cn' &&
+        currentPage?.path.endsWith('/pc.html') == true;
+    final supportsAi =
+        widget.site == Site.classviva ||
+        widget.site == Site.chaoxing ||
+        unipusExercise;
     final courseId = widget.site == Site.chaoxing
         ? materialCourseOnPage(currentPage)
         : null;
     final canCheckMath =
-        widget.site == Site.classviva &&
-        currentPage?.host == classvivaHost &&
-        currentPage?.path == '/mod/quiz/attempt.php';
+        _isClassvivaPage(currentPage) && currentPage?.path == _classvivaAttempt;
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
-          tooltip: '返回学习台并同步',
+          tooltip: '返回学习台',
           icon: const Icon(Icons.arrow_back_rounded),
           onPressed: () => Navigator.pop(context),
         ),
@@ -577,6 +1256,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                   ? null
                   : () => _openMaterials(courseId),
             ),
+          if (widget.site == Site.chaoxing || unipusExercise)
+            IconButton(
+              tooltip: '题目转写',
+              icon: const Icon(Icons.subtitles_outlined),
+              onPressed: loading || busy ? null : _showQuestionTranscripts,
+            ),
           if (canCheckMath)
             IconButton(
               tooltip: '检查表达式',
@@ -606,46 +1291,63 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 onPressed: loading || busy ? null : _publishedAnswers,
               ),
           if (!compact) ...[
+            if (canUndoDrafts)
+              IconButton(
+                tooltip: '撤销上次 AI 填入',
+                icon: const Icon(Icons.undo_rounded),
+                onPressed: busy ? null : _undoClassvivaEdits,
+              ),
+            if (canCopyDrafts)
+              IconButton(
+                tooltip: '复制 AI 草稿',
+                icon: const Icon(Icons.copy_outlined),
+                onPressed: _copyClassvivaDrafts,
+              ),
             IconButton(
               tooltip: '上一网页',
               icon: const Icon(Icons.chevron_left_rounded),
-              onPressed: () => controller?.goBack(),
+              onPressed: canGoBack ? _goBack : null,
             ),
             IconButton(
               tooltip: '重新载入网页',
               icon: const Icon(Icons.refresh_rounded),
-              onPressed: () => controller?.reload(),
+              onPressed: classvivaSaveForbidden
+                  ? null
+                  : () => controller?.reload(),
             ),
           ],
-          if (widget.site != Site.gdut && !compact)
+          if (supportsAi && !compact)
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: FilledButton.tonalIcon(
                 onPressed: loading || busy ? null : _answer,
                 icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-                label: Text(busy ? '生成中' : 'AI 填答'),
+                label: Text(
+                  transcribing
+                      ? '转写中'
+                      : busy
+                      ? '处理中'
+                      : 'AI 填答',
+                ),
               ),
             ),
-          if (widget.site != Site.gdut && compact)
+          if (supportsAi && compact)
             IconButton(
-              tooltip: busy ? '正在生成答案' : 'AI 填答',
+              tooltip: transcribing
+                  ? '正在转写音视频'
+                  : busy
+                  ? '正在处理答案'
+                  : 'AI 填答',
               icon: const Icon(Icons.auto_awesome_rounded),
               onPressed: loading || busy ? null : _answer,
             ),
           if (compact)
-            PopupMenuButton<bool>(
-              tooltip: '网页操作',
-              onSelected: (reload) async {
-                if (reload) {
-                  await controller?.reload();
-                } else {
-                  await controller?.goBack();
-                }
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: false, child: Text('上一网页')),
-                PopupMenuItem(value: true, child: Text('重新载入网页')),
-              ],
+            Builder(
+              builder: (anchor) => IconButton(
+                tooltip: '网页操作',
+                icon: const Icon(Icons.more_vert),
+                onPressed: () => _showBrowserActions(anchor),
+              ),
             ),
         ],
       ),
@@ -653,9 +1355,33 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         top: false,
         child: Column(
           children: [
-            if (loading || signingIn)
-              const LinearProgressIndicator(minHeight: 2),
-            if (error != null)
+            if (loading || signingIn || transcribing)
+              LinearProgressIndicator(
+                minHeight: 2,
+                semanticsLabel: transcribing ? '正在转写题目音视频' : null,
+              ),
+            if (classvivaSaveForbidden)
+              MaterialBanner(
+                content: Text(
+                  'Classviva 在${classvivaFailureStage ?? '处理作答'}时返回 HTTP 403。请回到测验页核对原站的作答状态。',
+                ),
+                actions: [
+                  if (classvivaDrafts.isNotEmpty)
+                    TextButton(
+                      onPressed: _copyClassvivaDrafts,
+                      child: const Text('复制填入的答案'),
+                    ),
+                  TextButton(
+                    onPressed: classvivaReturnPage == null
+                        ? () => Navigator.pop(context)
+                        : _goBack,
+                    child: Text(
+                      classvivaReturnPage == null ? '返回学习台' : '回到测验页',
+                    ),
+                  ),
+                ],
+              )
+            else if (error != null)
               MaterialBanner(
                 content: Text(error!),
                 actions: [
@@ -665,16 +1391,38 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                   ),
                 ],
               ),
+            if (resumeAnswerReview != null)
+              MaterialBanner(
+                content: Text(playbackStatus ?? ''),
+                actions: [
+                  TextButton(
+                    onPressed: resumeAnswerReview,
+                    child: const Text('回到核对'),
+                  ),
+                ],
+              ),
             Expanded(
               child: InAppWebView(
                 webViewEnvironment:
                     widget.session?.environment ?? widget.environment,
-                initialUrlRequest: URLRequest(
-                  url: WebUri(widget.entry.toString()),
-                ),
+                initialUrlRequest: URLRequest(url: WebUri('$_entry')),
+                initialUserScripts:
+                    widget.site == Site.chaoxing || widget.site == Site.unipus
+                    ? UnmodifiableListView([
+                        UserScript(
+                          source: widget.site == Site.chaoxing
+                              ? questionMediaFrameScript
+                              : unipusLessonScript,
+                          injectionTime:
+                              UserScriptInjectionTime.AT_DOCUMENT_START,
+                          forMainFrameOnly: false,
+                        ),
+                      ])
+                    : null,
                 initialSettings: InAppWebViewSettings(
                   userAgent: schoolUserAgent,
                   useShouldOverrideUrlLoading: true,
+                  useShouldInterceptRequest: widget.interceptRequest != null,
                   useWideViewPort: true,
                   loadWithOverviewMode: true,
                   builtInZoomControls: true,
@@ -696,6 +1444,14 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                   resources: request.resources,
                   action: PermissionResponseAction.DENY,
                 ),
+                onUpdateVisitedHistory: (_, url, _) {
+                  final page = url?.uriValue;
+                  if (!mounted || !_isClassvivaPage(page)) return;
+                  setState(() {
+                    currentPage = page;
+                    _forgetClassvivaDraftsOutside(page);
+                  });
+                },
                 onLoadStart: (_, url) {
                   if (mounted) {
                     if (RegExp(
@@ -706,6 +1462,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                     }
                     setState(() {
                       pageGeneration++;
+                      questionTranscripts.clear();
+                      resumeAnswerReview = null;
                       currentPage = url?.uriValue;
                       loading = true;
                       error = null;
@@ -718,8 +1476,27 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                     setState(() {
                       currentPage = url?.uriValue;
                       loading = false;
+                      if (widget.site == Site.classviva) {
+                        final page = currentPage;
+                        // Android may report HTTP errors before onLoadStart, then
+                        // finish the error document. Consume that response once.
+                        classvivaSaveForbidden =
+                            page != null && page == pendingAndroidHttpError;
+                        pendingAndroidHttpError = null;
+                        if (classvivaSaveForbidden) return;
+                        switch (_isClassvivaPage(page) ? page!.path : null) {
+                          case _classvivaAttempt || _classvivaSummary:
+                            classvivaReturnPage = page;
+                          case _classvivaProcess:
+                            break;
+                          default:
+                            classvivaReturnPage = null;
+                        }
+                        _forgetClassvivaDraftsOutside(page);
+                      }
                     });
                   }
+                  if (classvivaSaveForbidden) return;
                   if (url != null && widget.site.permits(url)) {
                     await widget.session?.checkpoint(
                       current: url.uriValue,
@@ -728,7 +1505,30 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                   }
                   await _automaticLogin(browser, url?.uriValue);
                   await _openChapterCard(browser, url);
-                  await _initialAnswers(browser);
+                  await _openUnipusUnit(browser, url);
+                  await _openChapterQuiz(browser);
+                },
+                onReceivedHttpError: (_, request, response) {
+                  final url = request.url.uriValue;
+                  if (mounted &&
+                      _isClassvivaPage(url) &&
+                      request.isForMainFrame == true &&
+                      response.statusCode == 403 &&
+                      (url.path == _classvivaProcess ||
+                          url.path == _classvivaSummary)) {
+                    setState(() {
+                      classvivaSaveForbidden = true;
+                      classvivaFailureStage = url.path == _classvivaSummary
+                          ? '打开提交确认页'
+                          : switch (classvivaReturnPage?.path) {
+                              _classvivaSummary => '最终提交',
+                              _classvivaAttempt => '保存答题',
+                              _ => null,
+                            };
+                      if (Platform.isAndroid) pendingAndroidHttpError = url;
+                      loading = false;
+                    });
+                  }
                 },
                 onReceivedError: (_, request, failure) {
                   if (mounted &&
@@ -765,6 +1565,76 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   }
 }
 
+class _TranscriptText extends StatelessWidget {
+  const _TranscriptText(this.transcript);
+  final MediaTranscript transcript;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        [
+          transcript.fromCaptions ? '原站字幕' : '语音转写',
+          if (!transcript.hasSpeakers) '无说话人标记',
+        ].join(' · '),
+      ),
+      SelectableText(transcript.text),
+    ],
+  );
+}
+
+class _SpokenEvidence extends StatelessWidget {
+  const _SpokenEvidence({
+    required this.citation,
+    required this.onPlayback,
+    this.clipLabel,
+  });
+
+  final TranscriptCitation citation;
+  final String? clipLabel;
+  final ValueChanged<bool> onPlayback;
+
+  @override
+  Widget build(BuildContext context) {
+    final segment = citation.segment;
+    final location = [
+      clipLabel,
+      segment.time,
+      segment.speaker,
+    ].nonNulls.join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            location.isEmpty ? '对白依据' : '对白依据 · $location',
+            style: Theme.of(context).textTheme.labelLarge,
+          ),
+          SelectableText(segment.text),
+          if (segment.start != null)
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton(
+                  onPressed: () => onPlayback(false),
+                  child: const Text('跳到原播放器'),
+                ),
+                if (segment.end != null)
+                  TextButton.icon(
+                    onPressed: () => onPlayback(true),
+                    icon: const Icon(Icons.replay),
+                    label: const Text('重播这句'),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _AnswerReview extends StatelessWidget {
   const _AnswerReview(this.preview);
   final AnswerPreview preview;
@@ -772,13 +1642,21 @@ class _AnswerReview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final count = preview.answers.length;
+    final hasChoices = [
+      ...preview.answers.map((draft) => draft.blank),
+      ...preview.skipped.keys,
+    ].any((blank) => blank.isChoice);
     final skipped = <String, List<Blank>>{};
     for (final entry in preview.skipped.entries) {
       skipped.putIfAbsent(entry.value, () => []).add(entry.key);
     }
     return AlertDialog(
       title: Text(
-        count > 0 ? '核对 $count 个空的答案' : '${preview.skipped.length} 个空保留未填',
+        hasChoices
+            ? (count > 0 ? '核对 $count 项答案' : '${preview.skipped.length} 项保留未填')
+            : (count > 0
+                  ? '核对 $count 个空的答案'
+                  : '${preview.skipped.length} 个空保留未填'),
       ),
       content: SizedBox(
         width: 530,
@@ -812,14 +1690,46 @@ class _AnswerReview extends StatelessWidget {
                       const Text('依据：原站公布答案'),
                       if (draft.publishedOptions.length > 1)
                         Text('接受的词形：${draft.publishedOptions.join('；')}'),
-                      if (draft.previousValue?.trim().isNotEmpty == true)
-                        Text('将替换原答案：${draft.previousValue}'),
                     ],
+                    if (draft.previousValue?.trim().isNotEmpty == true)
+                      Text('将替换原答案：${draft.previousValue}'),
+                    for (final citation in draft.transcriptCitations)
+                      _SpokenEvidence(
+                        citation: citation,
+                        clipLabel: draft.blank.clips.length > 1
+                            ? '片段 ${citation.clipNumber}'
+                            : null,
+                        onPlayback: (replay) => Navigator.pop(context, (
+                          draft: draft,
+                          citation: citation,
+                          replay: replay,
+                        )),
+                      ),
+                    if (draft.transcripts.isNotEmpty &&
+                        !preview.answers
+                            .takeWhile((entry) => entry != draft)
+                            .any(
+                              (entry) =>
+                                  entry.blank.questionKey ==
+                                  draft.blank.questionKey,
+                            ))
+                      ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        title: const Text('音视频转写'),
+                        children: [
+                          for (final transcript in draft.transcripts)
+                            ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              subtitle: _TranscriptText(transcript),
+                            ),
+                        ],
+                      ),
                     if (draft.sources.isNotEmpty)
                       ExpansionTile(
                         tilePadding: EdgeInsets.zero,
                         childrenPadding: const EdgeInsets.only(bottom: 8),
                         title: Text('资料出处（${draft.sources.length}）'),
+                        initiallyExpanded: draft.sourceQuotes.isNotEmpty,
                         children: [
                           for (final source in draft.sources)
                             ListTile(
@@ -827,7 +1737,23 @@ class _AnswerReview extends StatelessWidget {
                               title: Text(
                                 '${source.title} · ${source.excerpt.location}',
                               ),
-                              subtitle: SelectableText(source.excerpt.text),
+                              subtitle: switch (draft.sourceQuotes[source]) {
+                                final quote? => Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SelectableText(quote),
+                                    if (quote != source.excerpt.text)
+                                      ExpansionTile(
+                                        tilePadding: EdgeInsets.zero,
+                                        title: const Text('查看完整摘录'),
+                                        children: [
+                                          SelectableText(source.excerpt.text),
+                                        ],
+                                      ),
+                                  ],
+                                ),
+                                null => SelectableText(source.excerpt.text),
+                              },
                             ),
                         ],
                       ),

@@ -11,6 +11,19 @@
 - Windows 使用 `flutter build windows --release --no-pub`，将 `build/windows/x64/runner/Release/` 的内容打包为 ZIP，ZIP 根目录直接包含程序、DLL 和 `data/`。用 `study_alarm.exe` 的 `ProductVersion` 核对成品版本。运行 `flutter test integration_test/app_update_native_test.dart -d windows` 验证原生版本读取。
 - Android 使用 `flutter build apk --release`，APK 在 `build/app/outputs/flutter-apk/app-release.apk`。单测后避免紧接着用 `--no-pub` 构建 APK，测试插件注册可能残留在生成文件里。用 SDK 的 `aapt2 dump badging` 和 `apksigner verify --print-certs` 核对版本、ABI 与证书，再用 `adb install -r` 在模拟器验证覆盖安装。
 
+## Classviva 作答
+
+- Classviva 原站窗口打开期间暂停该站后台同步，关闭后恢复。保存和提交都使用原站表单。回归测试用本地 HTML 验证两种填入方式的表单字段，并模拟最终提交返回 HTTP 403，验证草稿复制和返回测验页。运行 `flutter test integration_test/study_app_test.dart -d windows --plain-name 'Classviva 填入后保留原生保存'`。
+
+## 超星题目转写和答案核对
+
+- WebView 读取播放器暴露的媒体地址和字幕轨道。Dart 读取片段与字幕，并调用转写服务获取说话人分段。原站资源按当前 URL 读取 WebView 会话，转写服务使用独立配置或复用 AI 配置。
+- 回归用本地 WebView 题页及模拟服务验证跨子域播放器、字幕、分角色转写、精确定位和 AI 填答。选择题以选项内容重新匹配，按原站控件填入。单测运行 `flutter test --no-pub test/question_media_test.dart`。原生用例运行 `flutter test --no-pub integration_test/study_app_test.dart -d windows --plain-name '超星音视频转写区分说话人'`，Android 替换为对应的设备 ID。
+
+## 超星截止日期
+
+- 超星作业页有明确截止时间时优先使用。只在作业或章节标题标日期时，按北京时间于截止日当天显示临期，页面只显示日期。旧快照里的 `dateHint` 也能参与提醒，跨年以最近同步时间推定年份。
+
 ## OpenList 更新
 
 - 顶栏「检查更新」匿名查找 `/releases/StudyAlarm/stable.json`，再从 `fs/get` 返回的 `raw_url` 读取清单。`ALARM_UPDATE_SITE` 和 `ALARM_UPDATE_PATH` 是 Flutter 构建变量。

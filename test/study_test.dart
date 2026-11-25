@@ -37,6 +37,50 @@ Lesson lesson(String room) => Lesson(
 );
 
 void main() {
+  test('按北京时间选中缓存课表的实际周次', () {
+    const timetable = Timetable('20261', '秋季', 12, {
+      12: WeekSchedule(['2026-11-22'], []),
+      13: WeekSchedule(['2026-11-23', '2026-11-25'], []),
+    });
+    expect(timetable.weekOn(DateTime.utc(2026, 11, 22, 15, 59)), 12);
+    expect(timetable.weekOn(DateTime.utc(2026, 11, 22, 16)), 13);
+    expect(timetable.weekOn(DateTime.utc(2026, 11, 25)), 13);
+    expect(timetable.weekOn(DateTime.utc(2026, 12, 1)), isNull);
+  });
+
+  test('章节刷新只更新本章且保留其他章节和账号作业', () {
+    Work task(String id, Site site, WorkState state) =>
+        Work(id: id, site: site, title: id, course: '示例', state: state);
+    final first = task('3:4:11', Site.chaoxing, WorkState.pending);
+    final removed = task('3:4:12', Site.chaoxing, WorkState.pending);
+    final outside = task('3:5:11', Site.chaoxing, WorkState.pending);
+    final math = task('1', Site.classviva, WorkState.pending);
+    final done = task(first.id, first.site, WorkState.submitted);
+    final data = StudyData()..mergeWork([first, removed, outside, math]);
+    bool scope(Work work) => chaoxingChapterKey(work) == '3:4';
+    data.updateWork(Site.chaoxing, [], complete: false, scope: scope);
+    expect(data.work[first.key]?.stale, isTrue);
+    expect(data.work[outside.key]?.stale, isFalse);
+    data.updateWork(
+      Site.chaoxing,
+      [done, task(outside.id, outside.site, WorkState.submitted)],
+      complete: true,
+      excluded: {outside.key},
+      scope: scope,
+    );
+    expect(data.work.values, unorderedEquals([done, outside, math]));
+  });
+
+  test('引用课文段落编号的题在缺少原文时不猜答案', () async {
+    final result = await draftAnswers(
+      const AiSettings('https://example.test', 'test', ''),
+      Site.chaoxing,
+      const [Blank('1', '第 1 题', 'Read Paras. 11–14 again.', 1, 1)],
+    );
+    expect(result.answers, isEmpty);
+    expect(result.skipped.values.single, contains('课文'));
+  });
+
   test('首次同步建立基准，失败时保留旧周，只提醒实际的教室变化', () {
     final data = StudyData();
     final now = DateTime.utc(2026, 11, 19, 2);
@@ -58,27 +102,80 @@ void main() {
     expect(data.notices.single.detail, contains('原教室'));
   });
 
-  test('临期提醒要求明确截止时间和待办状态，并且重新读取快照后仍去重', () {
+  test('跨周移动同一课时只报一次调课，不合并不同排课记录', () {
     final now = DateTime.utc(2026, 11, 19, 2);
-    final pending = Work(
-      id: '1',
-      site: Site.classviva,
-      title: '微积分',
-      course: '高等数学',
-      state: WorkState.pending,
-      due: now.add(const Duration(hours: 12)),
+    final original = lesson('原教室');
+    Lesson moved(String id) => Lesson(
+      sourceId: id,
+      courseId: original.courseId,
+      title: original.title,
+      date: '2026-11-23',
+      periods: [3, 4],
+      room: '新教室',
+      teacher: original.teacher,
     );
+    final baseline = Timetable('1', '秋季学期', 12, {
+      12: WeekSchedule(['2026-11-20'], [original]),
+      13: const WeekSchedule(['2026-11-23'], []),
+    });
+    Timetable changed(Lesson entry) => Timetable('1', '秋季学期', 12, {
+      12: const WeekSchedule(['2026-11-20'], []),
+      13: WeekSchedule(['2026-11-23'], [entry]),
+    });
+    final sameLesson = StudyData()
+      ..updateTimetable(baseline, now)
+      ..updateTimetable(changed(moved(original.sourceId)), now);
+    expect(sameLesson.notices.single.title, '高等数学 调课');
+    expect(sameLesson.notices.single.detail, contains('2026-11-20'));
+    expect(sameLesson.notices.single.detail, contains('2026-11-23'));
+
+    final unrelated = StudyData()
+      ..updateTimetable(baseline, now)
+      ..updateTimetable(changed(moved('different-source')), now);
+    expect(
+      unrelated.notices.map((notice) => notice.title),
+      unorderedEquals(['高等数学 新增', '高等数学 取消']),
+    );
+  });
+
+  test('临期状态会核对和去重，详情失败保留上一状态与新截止时间', () {
+    final now = DateTime.utc(2026, 11, 19, 2);
+    Work quiz(WorkState state, {DateTime? due, bool stale = false}) => Work(
+      id: math.id,
+      site: math.site,
+      title: math.title,
+      course: math.course,
+      state: state,
+      stale: stale,
+      due: due ?? now.add(const Duration(hours: 12)),
+    );
+    final pending = quiz(WorkState.pending);
     final data = StudyData()
-      ..updateWork(Site.classviva, [pending], complete: true);
-    data.updateWork(Site.chaoxing, [chapter], complete: true);
+      ..updateWork(Site.classviva, [
+        quiz(WorkState.unknown, stale: true),
+      ], complete: false);
     data.checkDeadlines(now);
+    expect(data.notices.single.title, contains('请确认完成状态'));
+    expect(data.notices.single.detail, contains('状态待确认'));
+    data.updateWork(Site.classviva, [pending], complete: true);
     final restored = StudyData.fromJson(
       jsonDecode(jsonEncode(data.toJson())) as Map<String, dynamic>,
     );
     restored.checkDeadlines(now.add(const Duration(hours: 1)));
     expect(restored.notices.single.workKey, pending.key);
-    restored.updateWork(Site.classviva, [], complete: false);
-    expect(restored.work[pending.key]?.stale, isTrue);
+    expect(restored.notices.single.title, '微积分即将截止');
+    final revisedDue = now.add(const Duration(hours: 16));
+    restored.updateWork(Site.classviva, [
+      quiz(WorkState.unknown, due: revisedDue, stale: true),
+    ], complete: false);
+    final stale = restored.work[pending.key]!;
+    expect(stale.stale, isTrue);
+    expect(stale.due, revisedDue);
+    expect(stale.state, WorkState.pending);
+    expect(restored.isDueSoon(stale, now), isTrue);
+    restored.checkDeadlines(now);
+    expect(restored.notices.first.detail, contains('待完成 · '));
+    expect(restored.notices.first.detail, contains('待刷新'));
   });
 
   test('Classviva 优先使用整份最高分和带时分的截止日期', () {
@@ -170,7 +267,122 @@ void main() {
     expect(synced.work.single.due, DateTime.utc(2026, 11, 30, 15, 59));
   });
 
-  test('超星章节区分明确截止和标题日期提示', () {
+  test('超星只收录有任务点的测验，部分同步失败时也移除已确认的非任务点', () async {
+    final client = _TaskPointSite();
+    addTearDown(client.close);
+    final result = await syncChaoxing(client);
+    expect(client.readJobs, ['j1', 'j2']);
+    expect(result.workCount, 2);
+    expect(result.failures, 1);
+    expect(result.work.map((work) => work.state), [
+      WorkState.pending,
+      WorkState.submitted,
+    ]);
+    final optional = Work(
+      id: '22:33:46:0',
+      site: Site.chaoxing,
+      course: '英语',
+      title: '自选练习',
+      state: WorkState.pending,
+      due: DateTime.utc(2026, 11, 25, 6),
+    );
+    expect(result.excludedWork, {optional.key});
+    final data = StudyData()
+      ..updateWork(Site.chaoxing, [optional], complete: true)
+      ..checkDeadlines(DateTime.utc(2026, 11, 25));
+    final notice = data.notices.single;
+    data.read.add(notice.id);
+    data.updateWork(
+      Site.chaoxing,
+      result.work,
+      complete: false,
+      excluded: result.excludedWork,
+    );
+    expect(
+      data.work.keys,
+      unorderedEquals(result.work.map((work) => work.key)),
+    );
+    expect(
+      data.notices.where((notice) => notice.workKey == optional.key),
+      isEmpty,
+    );
+    expect(data.read, isNot(contains(notice.id)));
+  });
+
+  test('超星标题截止日按北京时间进入临期，旧快照可用且提醒去重', () {
+    const pending = Work(
+      id: 'today',
+      site: Site.chaoxing,
+      title: '单元练习',
+      course: '英语',
+      state: WorkState.pending,
+      dateHint: '11-23',
+    );
+    const graded = Work(
+      id: 'graded',
+      site: Site.chaoxing,
+      title: '已满分练习',
+      course: '英语',
+      state: WorkState.submitted,
+      dateHint: '11-23',
+      score: 10,
+      maximum: 10,
+    );
+    final before = DateTime.utc(2026, 11, 22, 15, 59);
+    final today = DateTime.utc(2026, 11, 23, 13, 16);
+    final data = StudyData()
+      ..updateWork(Site.chaoxing, [pending, graded], complete: true);
+    data.synced[Site.chaoxing] = before;
+    data.checkDeadlines(before);
+    expect(data.notices, isEmpty);
+    expect(data.isDueSoon(pending, today), isTrue);
+    expect(data.isDueSoon(pending.markStale(), today), isTrue);
+    expect(data.isDueSoon(graded, today), isFalse);
+    final midnight = DateTime.utc(2026, 11, 23, 16);
+    expect(data.reminderDeadline(pending, today), midnight);
+    expect(data.isDueSoon(pending, midnight), isFalse);
+    expect(data.deadlineLabel(pending, today), '截止 11月23日');
+    expect(pending.due, isNull);
+    data.checkDeadlines(today);
+    final restored = StudyData.fromJson(
+      jsonDecode(jsonEncode(data.toJson())) as Map<String, dynamic>,
+    );
+    restored.checkDeadlines(today.add(const Duration(minutes: 5)));
+    expect(restored.notices.single.workKey, pending.key);
+    expect(restored.notices.single.detail, contains('截止 11月23日'));
+  });
+
+  test('超星无年份的标题日期按同步时所在学期跨年解释', () {
+    Work parseTitle(String title) => parseChaoxingWork(
+      parse(
+        '<div id="RightCon"><div class="testTit_status">待完成</div>'
+        '<div class="ceyan_name"><h3>$title</h3></div></div>',
+      ),
+      chapter,
+    );
+    final data = StudyData();
+    data.synced[Site.chaoxing] = DateTime.utc(2026, 12, 30);
+    final january = parseTitle('单元练习（1月2日）');
+    final december = parseTitle('单元练习 12-31截止');
+    final januaryDate = DateTime.utc(2027, 1, 2, 9);
+    expect(data.isDueSoon(january, januaryDate), isTrue);
+    expect(data.isDueSoon(december, januaryDate), isFalse);
+    expect(
+      data.reminderDeadline(january, januaryDate),
+      DateTime.utc(2027, 1, 2, 16),
+    );
+    expect(
+      data.reminderDeadline(parseTitle('单元练习（2028-01-02）'), januaryDate),
+      DateTime.utc(2028, 1, 2, 16),
+    );
+    expect(
+      data.reminderDeadline(parseTitle('单元练习（2-30）'), januaryDate),
+      isNull,
+    );
+    expect(data.isDueSoon(january, DateTime.utc(2028, 1, 2, 9)), isFalse);
+  });
+
+  test('超星作业页明确截止时间优先于标题日期', () {
     final result = parseChaoxingWork(
       parse('''
       <div id="RightCon"><div class="testTit_status">已完成</div>
@@ -244,6 +456,60 @@ void main() {
     expect(answers.answers.single.blank, first);
     expect(answers.answers.single.value, '4');
     expect(answers.skipped.keys, [second]);
+  });
+
+  test('Classviva 的 AI 草稿用 e 的幂保留指数值和运算顺序', () async {
+    const examples = {
+      '(3-exp(-2))/(exp(-2)-4)': '(3-e^(-2))/(e^(-2)-4)',
+      'exp (1+exp(-2))^2': '(e^(1+e^(-2)))^2',
+      'exp(x) ** 2': '(e^(x)) ** 2',
+      'exp(2)!': '(e^(2))!',
+      '[exp(-2),exp(3))': '[e^(-2),e^(3))',
+      'e^(-2)+sqrt(2)*pi': 'e^(-2)+sqrt(2)*pi',
+      'my_exp(x)+math.exp(x)+exp()+exp(x': 'my_exp(x)+math.exp(x)+exp()+exp(x',
+    };
+    final input = [...examples.keys, 'exp(x)^2'];
+    final blanks = [
+      for (final (index, _) in examples.keys.indexed)
+        Blank('field-$index', '第 ${index + 1} 空', '计算表达式 $index', 1, 1),
+      const Blank('limited', '长度受限', '求幂', 1, 1, maxLength: 8),
+    ];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final prompts = <String>[];
+    server.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      prompts.add(payload['messages'][0]['content'] as String);
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': jsonEncode([
+                  for (final (index, value) in input.indexed)
+                    {'id': index + 1, 'answer': value},
+                ]),
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final settings = AiSettings(
+      'http://127.0.0.1:${server.port}',
+      'test-model',
+      '',
+    );
+    final classviva = await draftAnswers(settings, Site.classviva, blanks);
+    final chaoxing = await draftAnswers(settings, Site.chaoxing, blanks);
+
+    expect(prompts.first, contains('自然指数写成 e^(...)'));
+    expect(prompts.last, isNot(contains('WeBWorK')));
+    expect(classviva.answers.map((answer) => answer.value), examples.values);
+    expect(classviva.skipped.keys, [blanks.last]);
+    expect(chaoxing.answers.map((answer) => answer.value), input);
   });
 
   test('AI 连接测试要求文字计算和真实的图片颜色识别', () async {
@@ -596,6 +862,10 @@ void main() {
     final math = await syncClassviva(classviva);
     expect(math.workCount, greaterThan(0));
     expect(math.work.any((work) => !work.stale && work.due != null), isTrue);
+    final quiz = math.work.firstWhere((work) => !work.stale);
+    final detail = await syncClassvivaQuiz(classviva, quiz);
+    expect(detail.work.single.key, quiz.key);
+    expect(detail.work.single.state, quiz.state);
 
     final chaoxing = RecordedSite(Site.chaoxing, [
       ...harPages(directory, 'i.mooc.chaoxing.com.har'),
@@ -616,11 +886,85 @@ void main() {
       chapters.work.every((work) => work.url!.path == '/mycourse/studentstudy'),
       isTrue,
     );
+    final last = chapters.work.last;
+    final priority = chaoxingChapterKey(last)!;
+    final scoped = await syncChaoxingChapter(chaoxing, last);
+    expect(
+      scoped.work.map((work) => work.key),
+      unorderedEquals(
+        chapters.work
+            .where((work) => chaoxingChapterKey(work) == priority)
+            .map((work) => work.key),
+      ),
+    );
+    final published = <Work>[];
+    final prioritized = await syncChaoxing(
+      chaoxing,
+      chapterPriority: {priority: 0},
+      onWork: published.addAll,
+    );
+    expect(chaoxingChapterKey(published.first), priority);
+    expect(
+      prioritized.work.map((work) => work.key),
+      unorderedEquals(chapters.work.map((work) => work.key)),
+    );
   }, skip: harDirectory == null ? '仅在提供本机 HAR 目录时运行。' : false);
 }
 
+class _TaskPointSite extends SiteHttp {
+  _TaskPointSite() : super(Site.chaoxing, (_) async => [], (_, _) async {});
+
+  final readJobs = <String>[];
+
+  @override
+  Future<SitePage> fetch(
+    Uri url, {
+    Uri? from,
+    Map<String, String>? form,
+    Object? readQuery,
+  }) async {
+    final body = switch (url.path) {
+      '/visit/interaction' => '<div id="courseList"></div>',
+      '/mooc-ans/visit/courselistdata' =>
+        '<div id="courseList"><a href="/visit/stucoursemiddle">英语</a></div>',
+      '/visit/stucoursemiddle' =>
+        '<a data-url="/mycourse/studentcourse"></a><input id="cpi" value="3">',
+      '/mycourse/studentcourse' => '''<div class="chapter_item" title="单元" onclick="toOld('11','33','22',0)"></div>''',
+      '/mycourse/transfer' => '<script>var utEnc = "fixture";</script>',
+      '/mooc-ans/mycourse/studentstudyAjax' =>
+        '<iframe id="mediaiframe" src="/knowledge/cards"></iframe>',
+      '/knowledge/cards' =>
+        '''
+        <script>var mArg = {"attachments":[{"jobid":"j1","mid":"m1","enc":"fixture","job":true},{"jobid":"j2","mid":"m2","enc":"fixture"},{"mid":"m3","enc":"fixture"}]};</script>
+        <iframe class="ans-work-module" module="work" data='{"workid":"44","jobid":"j1","mid":"m1"}'></iframe>
+        <iframe class="ans-work-module" module="work" data='{"workid":"45","jobid":"j2","mid":"m2"}'></iframe>
+        <iframe class="ans-work-module" module="work" data='{"workid":"46","mid":"m3"}'></iframe>
+        <iframe class="ans-work-module" module="work" data='{"workid":"47","jobid":"j4","mid":"m4"}'></iframe>
+        ''',
+      '/mooc-ans/api/work' => switch (url.queryParameters['jobid']) {
+        'j1' =>
+          '<div id="RightCon"><span class="testTit_status">待完成</span></div>',
+        'j2' =>
+          '<div id="RightCon"><span class="testTit_status">已完成</span></div>',
+        _ => throw StateError('不应读取非任务点测验'),
+      },
+      _ => throw StateError('无法识别测试页面'),
+    };
+    if (url.path == '/mooc-ans/api/work') {
+      readJobs.add(url.queryParameters['jobid']!);
+    }
+    return SitePage(
+      url.path == '/mycourse/transfer'
+          ? url.replace(path: '/mycourse/studentstudy')
+          : url,
+      body,
+    );
+  }
+}
+
 class RecordedSite extends SiteHttp {
-  RecordedSite(Site site, this.pages) : super(site, (_) async => []);
+  RecordedSite(Site site, this.pages)
+    : super(site, (_) async => [], (_, _) async {});
 
   final List<SitePage> pages;
   final Set<String> trace = {};

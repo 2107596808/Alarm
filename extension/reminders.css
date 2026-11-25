@@ -1,0 +1,7 @@
+body { width: 320px; margin: 16px; color: #152925; background: #f2f5ee; font: 14px/1.5 system-ui, sans-serif; }
+header { display: flex; align-items: center; justify-content: space-between; }
+h1 { margin: 0; font-size: 20px; }
+h2 { font-size: 16px; margin: 16px 0 4px; }
+p, ul { margin: 4px 0; }
+ul { padding-left: 20px; }
+a { color: #1d5745; }

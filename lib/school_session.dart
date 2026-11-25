@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:io' as io;
 
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
-import 'sites.dart';
 import 'session_cookie.dart';
+import 'sites.dart';
 import 'study.dart';
 
 class SchoolSession {
@@ -17,34 +17,92 @@ class SchoolSession {
   final StudyStore? store;
   final Map<String, SessionCookie> _saved = {};
   Timer? _saveTimer;
+  static const _webViewChannel = MethodChannel('study_alarm/web_view');
 
   Future<List<Cookie>> _read(Uri url) async {
     if (!io.Platform.isAndroid) {
       return _cookies.getCookies(url: WebUri('$url'));
     }
-    final values = await const MethodChannel(
-      'com.pichillilorenzo/flutter_inappwebview_cookiemanager',
-    ).invokeMethod<List>('getCookies', {'url': '$url'});
+    final values = await _webViewChannel.invokeListMethod<String>(
+      'readCookies',
+      {'url': '$url'},
+    );
     return [
-      for (final value in (values ?? []).whereType<Map>())
-        if (value['name'] is String)
-          Cookie(
-            name: value['name'],
-            value: value['value'],
-            domain: value['domain'],
-            path: value['path'],
-            expiresDate: value['expiresDate'],
-            isSessionOnly: value['isSessionOnly'],
-            isSecure: value['isSecure'],
-            isHttpOnly: value['isHttpOnly'],
-            sameSite: switch ('${value['sameSite']}'.toLowerCase()) {
-              'strict' => HTTPCookieSameSitePolicy.STRICT,
-              'lax' => HTTPCookieSameSitePolicy.LAX,
-              'none' => HTTPCookieSameSitePolicy.NONE,
-              _ => null,
-            },
-          ),
+      for (final header in values ?? const <String>[]) ?_parseCookie(header),
     ];
+  }
+
+  static Cookie? _parseCookie(String header) {
+    try {
+      final cookie = io.Cookie.fromSetCookieValue(header);
+      return Cookie(
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain,
+        path: cookie.path,
+        expiresDate: _expiry(cookie),
+        isSecure: cookie.secure,
+        isHttpOnly: cookie.httpOnly,
+        sameSite: HTTPCookieSameSitePolicy.fromNativeValue(
+          cookie.sameSite?.name,
+        ),
+      );
+    } on FormatException {
+      return null;
+    } on io.HttpException {
+      return null;
+    }
+  }
+
+  static int? _expiry(io.Cookie cookie) => cookie.maxAge == null
+      ? cookie.expires?.millisecondsSinceEpoch
+      : DateTime.now().millisecondsSinceEpoch + cookie.maxAge! * 1000;
+
+  Future<bool> _write(
+    Uri url,
+    SessionCookie cookie, {
+    bool delete = false,
+  }) async {
+    final domain = cookie.domain.startsWith('.') ? cookie.domain : null;
+    if (io.Platform.isAndroid) {
+      final expires = cookie.expires;
+      final header = [
+        '${cookie.name}=${delete ? '' : cookie.value}',
+        'Path=${cookie.path}',
+        if (domain != null) 'Domain=$domain',
+        if (delete)
+          'Max-Age=0'
+        else if (expires != null)
+          'Expires=${io.HttpDate.format(DateTime.fromMillisecondsSinceEpoch(expires, isUtc: true))}',
+        if (cookie.secure) 'Secure',
+        if (cookie.httpOnly) 'HttpOnly',
+        if (cookie.sameSite != null) 'SameSite=${cookie.sameSite}',
+      ].join('; ');
+      return await _webViewChannel.invokeMethod<bool>('writeCookie', {
+            'url': '$url',
+            'header': header,
+          }) ??
+          false;
+    }
+    if (delete) {
+      return _cookies.deleteCookie(
+        url: WebUri('$url'),
+        name: cookie.name,
+        domain: domain,
+        path: cookie.path,
+      );
+    }
+    return _cookies.setCookie(
+      url: WebUri('$url'),
+      name: cookie.name,
+      value: cookie.value,
+      domain: domain,
+      path: cookie.path,
+      expiresDate: cookie.expires,
+      isSecure: cookie.secure,
+      isHttpOnly: cookie.httpOnly,
+      sameSite: HTTPCookieSameSitePolicy.fromNativeValue(cookie.sameSite),
+    );
   }
 
   static Future<SchoolSession> open(
@@ -73,26 +131,21 @@ class SchoolSession {
       final cookie = SessionCookie.fromJson(row);
       if (cookie == null) continue;
       final current = await _read(cookie.url);
-      final exists = current.any(
-        (value) =>
-            value.name == cookie.name &&
-            (value.path == null || value.path == cookie.path) &&
-            (value.domain == null || value.domain == cookie.domain),
-      );
-      if (!exists) {
-        await _cookies.setCookie(
-          url: WebUri('${cookie.url}'),
-          name: cookie.name,
-          value: cookie.value,
-          domain: cookie.domain.startsWith('.') ? cookie.domain : null,
-          path: cookie.path,
-          expiresDate: cookie.expires,
-          isSecure: cookie.secure,
-          isHttpOnly: cookie.httpOnly,
-          sameSite: HTTPCookieSameSitePolicy.fromNativeValue(cookie.sameSite),
-        );
-        _saved[cookie.key] = cookie;
+      final existing = current
+          .where(
+            (value) =>
+                value.name == cookie.name &&
+                (value.path == null || value.path == cookie.path) &&
+                (value.domain == null || value.domain == cookie.domain),
+          )
+          .firstOrNull;
+      if (existing == null) {
+        if (await _write(cookie.url, cookie)) _saved[cookie.key] = cookie;
       } else {
+        if ((existing.domain == null || existing.path == null) &&
+            existing.value == cookie.value) {
+          _saved[cookie.key] = cookie;
+        }
         _remember(cookie.url, current);
       }
     }
@@ -101,7 +154,16 @@ class SchoolSession {
 
   void _remember(Uri url, List<Cookie> values) {
     if (store == null || !Site.values.any((site) => site.permits(url))) return;
-    _saved.removeWhere((_, cookie) => cookie.matches(url));
+    _saved.removeWhere(
+      (_, cookie) =>
+          cookie.matches(url) &&
+          !values.any(
+            (value) =>
+                (value.domain == null || value.path == null) &&
+                value.name == cookie.name &&
+                value.value == cookie.value,
+          ),
+    );
     for (final value in values) {
       if (value.domain == null || value.path == null) continue;
       final expires = value.expiresDate;
@@ -162,54 +224,34 @@ class SchoolSession {
       final defaultPath = separator <= 0
           ? '/'
           : url.path.substring(0, separator);
-      final path = value.path ?? defaultPath;
+      final path = value.path?.startsWith('/') == true
+          ? value.path!
+          : defaultPath;
       final domain = value.domain == null
           ? null
-          : '.${value.domain!.replaceFirst(RegExp(r'^\.'), '')}';
-      final expires = value.maxAge != null
-          ? DateTime.now().millisecondsSinceEpoch + value.maxAge! * 1000
-          : value.expires?.millisecondsSinceEpoch;
-      final candidate = {
+          : '.${value.domain!.replaceFirst(RegExp(r'^\.'), '').toLowerCase()}';
+      final expires = _expiry(value);
+      final delete =
+          value.value.isEmpty ||
+          expires != null && expires <= DateTime.now().millisecondsSinceEpoch;
+      final cookie = SessionCookie.fromJson({
         'url': Uri.https(url.host, path).toString(),
         'name': value.name,
-        'value': value.value,
+        'value': delete ? 'deleted' : value.value,
         'domain': domain ?? url.host,
         'path': path,
         'secure': value.secure,
         'httpOnly': value.httpOnly,
-        'expires': expires,
-      };
-      final valid = SessionCookie.fromJson({
-        ...candidate,
-        'value': value.value.isEmpty ? 'deleted' : value.value,
-        'expires': null,
+        'expires': delete ? null : expires,
+        'sameSite': value.sameSite?.name,
       });
-      if (valid == null) continue;
-      if (value.value.isEmpty ||
-          expires != null && expires <= DateTime.now().millisecondsSinceEpoch) {
-        await _cookies.deleteCookie(
-          url: WebUri('$url'),
-          name: value.name,
-          domain: domain,
-          path: path,
-        );
-      } else {
-        await _cookies.setCookie(
-          url: WebUri('$url'),
-          name: value.name,
-          value: value.value,
-          domain: domain,
-          path: path,
-          expiresDate: expires,
-          isSecure: value.secure,
-          isHttpOnly: value.httpOnly,
-          sameSite: switch (value.sameSite) {
-            io.SameSite.lax => HTTPCookieSameSitePolicy.LAX,
-            io.SameSite.strict => HTTPCookieSameSitePolicy.STRICT,
-            io.SameSite.none => HTTPCookieSameSitePolicy.NONE,
-            _ => null,
-          },
-        );
+      if (cookie == null || !await _write(url, cookie, delete: delete)) {
+        continue;
+      }
+      if (delete) {
+        _saved.remove(cookie.key);
+      } else if (store != null) {
+        _saved[cookie.key] = cookie;
       }
     }
     _remember(url, await _read(url));

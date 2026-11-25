@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/session_cookie.dart';
@@ -6,6 +8,44 @@ import 'package:study_alarm/sites.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('重定向后同步客户端不再发送原站已删除的 Cookie', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final sent = <List<String>>[];
+    server.listen((request) async {
+      sent.add(request.cookies.map((c) => c.value).toList());
+      if (request.uri.path == '/first') {
+        request.response.statusCode = HttpStatus.found;
+        request.response.headers.set(HttpHeaders.locationHeader, '/next');
+        request.response.cookies.add(
+          Cookie('fixture', 'deleted')
+            ..path = '/'
+            ..maxAge = 0,
+        );
+      }
+      await request.response.close();
+    });
+    final jar = [Cookie('fixture', 'before')];
+    await _LoopbackOverrides(server.port).run(() async {
+      final client = SiteHttp(Site.classviva, (_) async => jar, (
+        _,
+        changes,
+      ) async {
+        expect(changes.single.maxAge, 0);
+        jar.clear();
+      });
+      try {
+        await client.fetch(Uri.https(classvivaHost, '/first'));
+      } finally {
+        client.close();
+      }
+    });
+    expect(sent, [
+      ['before'],
+      isEmpty,
+    ]);
+  });
 
   Map<String, Object?> data() => {
     'url': 'https://mooc1.chaoxing.com/school',
@@ -117,9 +157,40 @@ void main() {
   });
 }
 
+// Exercise SiteHttp's real redirect loop with an isolated loopback server.
+class _LoopbackOverrides extends HttpOverrides {
+  _LoopbackOverrides(this.port);
+  final int port;
+
+  Future<void> run(Future<void> Function() body) =>
+      HttpOverrides.runWithHttpOverrides(body, this);
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      _LoopbackClient(super.createHttpClient(context), port);
+}
+
+class _LoopbackClient extends Fake implements HttpClient {
+  _LoopbackClient(this.client, this.port);
+  final HttpClient client;
+  final int port;
+
+  @override
+  set connectionTimeout(Duration? value) => client.connectionTimeout = value;
+  @override
+  set userAgent(String? value) => client.userAgent = value;
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) => client.openUrl(
+    method,
+    url.replace(scheme: 'http', host: '127.0.0.1', port: port),
+  );
+  @override
+  void close({bool force = false}) => client.close(force: force);
+}
+
 class _ExpiredCourseSite extends SiteHttp {
   _ExpiredCourseSite({required this.loginExpired, this.ajax = false})
-    : super(Site.classviva, (_) async => []);
+    : super(Site.classviva, (_) async => [], (_, _) async {});
   final bool loginExpired;
   final bool ajax;
 

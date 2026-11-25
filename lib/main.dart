@@ -3,6 +3,7 @@ import 'dart:io' show SocketException;
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'app_update.dart';
 import 'chaoxing.dart';
@@ -12,6 +13,7 @@ import 'school_login.dart';
 import 'settings.dart';
 import 'sites.dart';
 import 'study.dart';
+import 'unipus.dart';
 import 'update_dialog.dart';
 
 const ink = Color(0xff152925);
@@ -74,28 +76,54 @@ enum WorkFilter {
   const WorkFilter(this.label);
   final String label;
 
-  bool allows(Work work) => switch (this) {
+  bool allows(Work work, {required bool expired}) => switch (this) {
     all => true,
-    pending => work.incomplete,
+    pending => work.incomplete && !expired,
     below => work.below,
     full => work.full,
   };
 }
 
 class StudyHome extends StatefulWidget {
-  const StudyHome({super.key, this.store, this.siteClient = SiteHttp.new});
+  const StudyHome({
+    super.key,
+    this.store,
+    this.siteClient = SiteHttp.new,
+    this.unipusReader = const UnipusReader(),
+    this.interceptBrowserRequest,
+  });
 
   final StudyStore? store;
-  final SiteHttp Function(Site, ReadCookies) siteClient;
+  final SiteHttp Function(Site, ReadCookies, WriteCookies) siteClient;
+  final UnipusReader unipusReader;
+  final Future<WebResourceResponse?> Function(WebResourceRequest)?
+  interceptBrowserRequest;
 
   @override
   State<StudyHome> createState() => _StudyHomeState();
 }
 
+class _SiteRefresh {
+  _SiteRefresh(this.target);
+
+  final Work? target;
+  late final Future<void> result;
+  SiteHttp? client;
+  bool cancelled = false;
+
+  void cancel() {
+    cancelled = true;
+    client?.close();
+  }
+}
+
 class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
+  static const _freshFor = Duration(minutes: 5);
+  static const _retryAfter = Duration(minutes: 2);
   late final store = widget.store ?? StudyStore();
-  final inFlight = <Site, Future<void>>{};
-  final refreshQueued = <Site>{};
+  final inFlight = <Site, _SiteRefresh>{};
+  final refreshQueued = <Site, Map<String?, Work?>>{};
+  final lastFullAttempt = <Site, DateTime>{};
   final messages = <Site, String>{};
   StudyData data = StudyData();
   SchoolSession? session;
@@ -104,9 +132,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   WorkFilter filter = WorkFilter.all;
   Site? selectedSite;
   int? selectedWeek;
-  DateTime? lastForeground;
   bool ready = false;
+  final syncPaused = <Site>{};
   String? startupError;
+  String? lastOpenedChapter;
 
   Set<Site> get running => inFlight.keys.toSet();
 
@@ -120,6 +149,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    for (final run in inFlight.values) {
+      run.cancel();
+    }
     super.dispose();
   }
 
@@ -130,14 +162,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         state == AppLifecycleState.hidden) {
       unawaited(session?.checkpoint().catchError((Object _) {}));
     }
-    if (state != AppLifecycleState.resumed || !ready || running.isNotEmpty) {
-      return;
-    }
-    final now = DateTime.now();
-    if (lastForeground == null ||
-        now.difference(lastForeground!) > const Duration(minutes: 1)) {
-      unawaited(sync());
-    }
+    if (state == AppLifecycleState.resumed && ready) unawaited(_refreshDue());
   }
 
   @override
@@ -157,7 +182,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       login = SchoolLogin(store, session: session);
       if (!mounted) return;
       setState(() => ready = true);
-      await sync();
+      await _refreshDue();
     } catch (error, stack) {
       debugPrint('StudyHome startup: ${error.runtimeType}\n$stack');
       if (mounted) {
@@ -170,82 +195,171 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> sync([Site? only]) async {
+  Future<void> _refreshDue() async {
+    final now = DateTime.now();
+    final count = data.notices.length;
+    setState(() => data.checkDeadlines(now));
+    if (count != data.notices.length) unawaited(persist());
+    await Future.wait([
+      for (final site in Site.values)
+        if (!inFlight.containsKey(site) &&
+            !syncPaused.contains(site) &&
+            now.difference(data.synced[site] ?? DateTime(2000)) >= _freshFor &&
+            now.difference(lastFullAttempt[site] ?? DateTime(2000)) >=
+                _retryAfter)
+          sync(site),
+    ]);
+  }
+
+  Future<void> sync([Site? only, Work? target]) async {
     if (!mounted || !ready) return;
     final queue = only == null ? Site.values : [only];
-    lastForeground = DateTime.now();
     final operations = <Future<void>>[];
     setState(() {
       for (final site in queue) {
-        operations.add(inFlight.putIfAbsent(site, () => refreshSite(site)));
+        if (syncPaused.contains(site)) continue;
+        final run = inFlight.putIfAbsent(site, () {
+          final run = _SiteRefresh(target);
+          if (target == null) lastFullAttempt[site] = DateTime.now();
+          run.result = refreshSite(site, run);
+          return run;
+        });
+        operations.add(run.result);
       }
     });
     await Future.wait(operations);
   }
 
-  Future<void> refreshSite(Site site) async {
+  Future<void> refreshSite(Site site, _SiteRefresh run) async {
     try {
-      do {
-        refreshQueued.remove(site);
-        await syncSite(site, DateTime.now());
-      } while (mounted && refreshQueued.contains(site));
+      await syncSite(site, DateTime.now(), run);
     } finally {
       if (mounted) {
         setState(() {
           inFlight.remove(site);
         });
+        _resumeRefresh(site);
       }
     }
   }
 
-  Future<void> syncSite(Site site, DateTime now) async {
-    SiteHttp connect() =>
-        widget.siteClient(site, session!.cookies)
-          ..writeCookies = session!.receive;
+  void _queueRefresh(Site site, Work? target) {
+    final key = target == null
+        ? null
+        : chaoxingChapterKey(target) ?? target.key;
+    (refreshQueued[site] ??= {})[key] = target;
+  }
+
+  void _resumeRefresh(Site site) {
+    if (!mounted || syncPaused.contains(site) || inFlight.containsKey(site)) {
+      return;
+    }
+    final queue = refreshQueued[site];
+    if (queue == null) return;
+    final next = queue.entries.first;
+    queue.remove(next.key);
+    if (queue.isEmpty) refreshQueued.remove(site);
+    unawaited(sync(site, next.value));
+  }
+
+  Future<void> syncSite(Site site, DateTime now, _SiteRefresh run) async {
+    SiteHttp connect() => run.client = widget.siteClient(
+      site,
+      session!.cookies,
+      (url, cookies) async {
+        if (!run.cancelled) await session!.receive(url, cookies);
+      },
+    );
     var client = connect();
     var added = 0;
+    final target = run.target;
+    final chapter = target == null ? null : chaoxingChapterKey(target);
+    bool inScope(Work item) => chapter != null
+        ? chaoxingChapterKey(item) == chapter
+        : item.key == target?.key;
+    final chapterResults = <String, Work>{};
     try {
       Future<SiteSync> read() => switch (site) {
         Site.gdut => syncGdut(client),
+        Site.classviva when target != null => syncClassvivaQuiz(client, target),
         Site.classviva => syncClassviva(client),
-        Site.chaoxing => syncChaoxing(client),
+        Site.chaoxing when target != null => syncChaoxingChapter(
+          client,
+          target,
+        ),
+        Site.chaoxing => syncChaoxing(
+          client,
+          chapterPriority: _chapterPriority(now),
+          onWork: (works) {
+            if (!mounted || run.cancelled) return;
+            chapterResults.addEntries(
+              works.map((item) => MapEntry(item.key, item)),
+            );
+            setState(() => data.mergeWork(works));
+          },
+        ),
+        Site.unipus => widget.unipusReader.read(
+          session!.environment,
+          now,
+          cancelled: () => run.cancelled,
+          target: target,
+        ),
       };
       SiteSync result;
       try {
         result = await read();
       } on SiteProblem catch (problem) {
-        if (!problem.login) rethrow;
+        if (!problem.login || run.cancelled) rethrow;
         client.close();
         final restored = await login!.ensure(site);
+        if (run.cancelled) return;
         if (!restored.success) {
           throw SiteProblem(restored.message, login: true);
         }
         client = connect();
         result = await read();
       }
+      if (!mounted || run.cancelled) return;
       login!.authenticated(site);
-      if (!mounted) return;
       setState(() {
         final before = data.notices.length;
         if (site == Site.gdut) {
           data.updateTimetable(result.timetable!, now);
         } else {
-          data.updateWork(site, result.work, complete: result.failures == 0);
+          data.updateWork(
+            site,
+            result.work,
+            complete: result.failures == 0,
+            excluded: result.excludedWork,
+            scope: target == null ? null : inScope,
+          );
         }
         added += data.notices.length - before;
-        if (result.failures == 0 || result.workCount > 0) {
+        if (target == null && (result.failures == 0 || result.workCount > 0)) {
           data.synced[site] = DateTime.now();
         }
-        final count = site == Site.gdut
-            ? '${result.workCount} 周课表'
-            : '${result.workCount} 项作业';
-        messages[site] = result.failures == 0
+        final count = switch (site) {
+          Site.gdut => '${result.workCount} 周课表',
+          Site.unipus => '${result.workCount} 个必修单元',
+          _ => '${result.workCount} 项作业',
+        };
+        messages[site] = target != null && result.failures == 0
+            ? (site == Site.chaoxing ? '已刷新当前章节' : '已刷新当前作业')
+            : result.failures == 0
             ? '已同步 $count'
             : '已同步 $count · ${result.failures} 处读取失败';
       });
     } catch (error) {
-      if (mounted) {
+      if (mounted && !run.cancelled) {
         setState(() {
+          if (site != Site.gdut) {
+            data.updateWork(
+              site,
+              chapterResults.values,
+              complete: false,
+              scope: target == null ? null : inScope,
+            );
+          }
           messages[site] = switch (error) {
             SiteProblem() => error.message,
             TimeoutException() || SocketException() => '连接原站失败，稍后可重试。',
@@ -255,15 +369,17 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       }
     } finally {
       client.close();
-      try {
-        await session!.checkpoint(site: site);
-      } catch (_) {
-        if (mounted) {
-          setState(() => messages[site] = '本次登录状态未能保存，请检查系统凭据存储。');
+      if (!run.cancelled) {
+        try {
+          await session!.checkpoint(site: site);
+        } catch (_) {
+          if (mounted && !run.cancelled) {
+            setState(() => messages[site] = '本次登录状态未能保存，请检查系统凭据存储。');
+          }
         }
       }
     }
-    if (!mounted) return;
+    if (!mounted || run.cancelled) return;
     setState(() {
       final before = data.notices.length;
       data.checkDeadlines(DateTime.now(), site: site);
@@ -278,6 +394,20 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         ),
       );
     }
+  }
+
+  Map<String, int> _chapterPriority(DateTime now) {
+    final priority = <String, int>{?lastOpenedChapter: 1};
+    for (final item in data.work.values) {
+      final chapter = chaoxingChapterKey(item);
+      if (chapter == null) continue;
+      if (data.isDueSoon(item, now)) {
+        priority[chapter] = 0;
+      } else if (item.needsAttention && !item.full) {
+        priority.putIfAbsent(chapter, () => 2);
+      }
+    }
+    return priority;
   }
 
   Future<void> persist() async {
@@ -298,38 +428,47 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     String? chapterTitle,
     String? targetQuizKey,
     bool readPublishedAnswers = false,
+    Work? refreshTarget,
   }) async {
-    if (!ready) return;
+    if (!ready || !mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final entry = page ?? Uri.parse(site.entry);
-    if (!site.permits(entry)) return;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => SchoolBrowser(
-          site: site,
-          entry: entry,
-          store: store,
-          environment: session?.environment,
-          session: session,
-          login: login,
-          courseTitle: courseTitle,
-          chapterTitle: chapterTitle,
-          targetQuizKey: targetQuizKey,
-          readPublishedAnswers: readPublishedAnswers,
+    if (!site.permits(entry) || !syncPaused.add(site)) return;
+    if (inFlight[site]?.target case final target?) {
+      _queueRefresh(site, target);
+    }
+    inFlight[site]?.cancel();
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => SchoolBrowser(
+            site: site,
+            entry: entry,
+            store: store,
+            environment: session?.environment,
+            session: session,
+            login: login,
+            interceptRequest: widget.interceptBrowserRequest,
+            courseTitle: courseTitle,
+            chapterTitle: chapterTitle,
+            targetQuizKey: targetQuizKey,
+            readPublishedAnswers: readPublishedAnswers,
+          ),
         ),
-      ),
-    );
-    if (!mounted) return;
-    if (inFlight.containsKey(site)) refreshQueued.add(site);
-    await sync(site);
+      );
+    } finally {
+      syncPaused.remove(site);
+      if (mounted) {
+        _queueRefresh(site, refreshTarget);
+        _resumeRefresh(site);
+      }
+    }
   }
 
   Future<void> openWork(Work work, {bool readPublishedAnswers = false}) async {
-    var resolved = work.url;
-    if (resolved == null || work.site == Site.chaoxing && work.stale) {
-      await sync(work.site);
-      if (!mounted) return;
-      resolved = data.work[work.key]?.url;
+    if (chaoxingChapterKey(work) case final chapter?) {
+      lastOpenedChapter = chapter;
     }
+    final resolved = data.work[work.key]?.url ?? work.url;
     final titles = work.course.split(' · ');
     final identity = work.id.split(':');
     final courseId = resolved?.queryParameters['courseId'];
@@ -342,7 +481,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           work.site == Site.chaoxing && identity.length >= 3 && courseId != null
           ? '$courseId:${identity[0]}:${identity[1]}:${identity[2]}'
           : null,
-      readPublishedAnswers: readPublishedAnswers,
+      readPublishedAnswers: readPublishedAnswers && resolved != null,
+      refreshTarget: resolved == null ? null : data.work[work.key] ?? work,
     );
   }
 
@@ -418,24 +558,26 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     );
     if (chosen != null && mounted) {
       setState(() => data.read.add(chosen.id));
-      await persist();
+      unawaited(persist());
       final work = data.work[chosen.workKey];
       if (work != null && mounted) await openWork(work);
     }
   }
 
-  List<Work> orderedWork(Iterable<Work> source) =>
-      source.toList()..sort((left, right) {
-        final leftDate = left.due?.millisecondsSinceEpoch;
-        final rightDate = right.due?.millisecondsSinceEpoch;
-        if (leftDate == null && rightDate == null) {
-          return left.title.compareTo(right.title);
-        }
-        if (leftDate == null) return 1;
-        if (rightDate == null) return -1;
-        final compared = leftDate.compareTo(rightDate);
-        return compared == 0 ? left.title.compareTo(right.title) : compared;
-      });
+  List<Work> orderedWork(Iterable<Work> source, DateTime now) => source.toList()
+    ..sort((left, right) {
+      final leftDate = data.reminderDeadline(left, now)?.millisecondsSinceEpoch;
+      final rightDate = data
+          .reminderDeadline(right, now)
+          ?.millisecondsSinceEpoch;
+      if (leftDate == null && rightDate == null) {
+        return left.title.compareTo(right.title);
+      }
+      if (leftDate == null) return 1;
+      if (rightDate == null) return -1;
+      final compared = leftDate.compareTo(rightDate);
+      return compared == 0 ? left.title.compareTo(right.title) : compared;
+    });
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -664,16 +806,14 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     final upcoming = orderedWork(
       data.work.values.where(
         (item) =>
-            item.needsAttention && (item.due == null || item.due!.isAfter(now)),
+            data.isDueSoon(item, now) ||
+            (item.needsAttention &&
+                !item.full &&
+                (data.reminderDeadline(item, now)?.isAfter(now) ?? true)),
       ),
+      now,
     );
-    final near = upcoming
-        .where(
-          (item) =>
-              item.due != null &&
-              item.due!.difference(now) <= const Duration(hours: 24),
-        )
-        .length;
+    final near = upcoming.where((item) => data.isDueSoon(item, now)).length;
     final subtitle =
         '${time.year}年${time.month}月${time.day}日 · '
         '星期${const ['一', '二', '三', '四', '五', '六', '日'][time.weekday - 1]}';
@@ -827,9 +967,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       ]);
     }
     final available = calendar.weeks.keys.toList()..sort();
-    final fallback = calendar.weeks.containsKey(calendar.currentWeek)
-        ? calendar.currentWeek
-        : available.first;
+    final current = calendar.weekOn(DateTime.now());
+    final fallback =
+        current ??
+        (calendar.weeks.containsKey(calendar.currentWeek)
+            ? calendar.currentWeek
+            : available.first);
     final week = available.contains(selectedWeek) ? selectedWeek! : fallback;
     final selected = calendar.weeks[week]!;
     const labels = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
@@ -856,9 +999,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                 for (final index in available)
                   DropdownMenuItem(
                     value: index,
-                    child: Text(
-                      '第 $index 周${index == calendar.currentWeek ? ' · 本周' : ''}',
-                    ),
+                    child: Text('第 $index 周${index == current ? ' · 本周' : ''}'),
                   ),
               ],
             ),
@@ -897,12 +1038,14 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   }
 
   Widget workList() {
+    final now = DateTime.now();
     final tasks = orderedWork(
       data.work.values.where(
         (item) =>
             (selectedSite == null || item.site == selectedSite) &&
-            filter.allows(item),
+            filter.allows(item, expired: data.isExpired(item, now)),
       ),
+      now,
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -930,13 +1073,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             const SizedBox(width: 4),
             DropdownButton<Site?>(
               value: selectedSite,
-              items: const [
-                DropdownMenuItem(value: null, child: Text('全部平台')),
-                DropdownMenuItem(
-                  value: Site.classviva,
-                  child: Text('Classviva'),
-                ),
-                DropdownMenuItem(value: Site.chaoxing, child: Text('超星学习通')),
+              items: [
+                const DropdownMenuItem(value: null, child: Text('全部平台')),
+                for (final site in Site.values.where(
+                  (site) => site != Site.gdut,
+                ))
+                  DropdownMenuItem(value: site, child: Text(site.title)),
               ],
               onChanged: (value) => setState(() => selectedSite = value),
             ),
@@ -1017,18 +1159,15 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
 
   Widget workTile(Work work) {
     final now = DateTime.now();
-    final expired = work.needsAttention && work.due?.isBefore(now) == true;
-    final pendingColor = work.needsAttention
+    final dueSoon = data.isDueSoon(work, now);
+    final expired = work.needsAttention && data.isExpired(work, now);
+    final pendingColor = work.needsAttention || dueSoon
         ? const Color(0xfff7efdb)
         : const Color(0xffe7f0e3);
     final score = work.score == null || work.maximum == null
         ? ''
         : ' · ${work.score}/${work.maximum}';
-    final due = work.due != null
-        ? formatChina(work.due!)
-        : work.dateHint == null
-        ? '无明确截止时间'
-        : '章节日期 ${work.dateHint}';
+    final due = data.deadlineLabel(work, now);
     return ListTile(
       contentPadding: EdgeInsets.zero,
       title: Text(
@@ -1038,7 +1177,11 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         style: const TextStyle(fontWeight: FontWeight.w600),
       ),
       trailing: statusTag(
-        expired ? '已截止' : work.status,
+        expired
+            ? '已截止'
+            : dueSoon
+            ? '临期 · ${work.status}'
+            : work.status,
         pendingColor,
         expired ? const Color(0xff994e25) : pine,
       ),

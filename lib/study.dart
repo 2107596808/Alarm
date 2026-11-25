@@ -10,7 +10,8 @@ import 'chapter_progress.dart';
 enum Site {
   gdut('广工教务', '课表', 'https://jxfw.gdut.edu.cn/'),
   classviva('Classviva', '高等数学', 'https://classviva.hkust-gz.edu.cn/my/'),
-  chaoxing('超星学习通', '章节测验', 'https://i.mooc.chaoxing.com/space/index');
+  chaoxing('超星学习通', '章节测验', 'https://i.mooc.chaoxing.com/space/index'),
+  unipus('U校园 AI 版', '必修章节', 'https://uai.unipus.cn/home');
 
   const Site(this.title, this.subtitle, this.entry);
   final String title;
@@ -32,6 +33,14 @@ enum Site {
         'login.microsoftonline.com',
       }.contains(url.host),
       chaoxing => url.host.endsWith('.chaoxing.com'),
+      unipus => const {
+        'uai.unipus.cn',
+        'sso.unipus.cn',
+        'ucontent.unipus.cn',
+        'unicloud.unipus.cn',
+        'ucloud.unipus.cn',
+        'ipub.unipus.cn',
+      }.contains(url.host),
     };
   }
 }
@@ -81,26 +90,27 @@ class Work {
   bool get below => score != null && maximum != null && score! < maximum!;
   bool get full => score != null && maximum != null && score! >= maximum!;
   bool get needsAttention => incomplete || below;
+  bool get needsStatusCheck => state == WorkState.unknown && !below && !full;
 
   String get status => full
       ? '已满分'
       : below
       ? '未满分'
       : state == WorkState.submitted
-      ? '已提交 · 成绩待确认'
+      ? (site == Site.unipus ? '已完成' : '已提交 · 成绩待确认')
       : state.label;
 
-  Work markStale() => Work(
+  Work markStale({Work? listing}) => Work(
     id: id,
     site: site,
-    title: title,
-    course: course,
+    title: listing?.title ?? title,
+    course: listing?.course ?? course,
     state: state,
-    due: due,
-    dateHint: dateHint,
+    due: listing?.due ?? due,
+    dateHint: listing?.dateHint ?? dateHint,
     score: score,
     maximum: maximum,
-    url: url,
+    url: listing?.url ?? url,
     stale: true,
     progress: progress,
   );
@@ -117,10 +127,10 @@ class Work {
     'maximum': maximum,
     'stale': stale,
     if (progress != null) 'progress': progress!.toJson(),
-    if (site == Site.classviva) 'url': url?.toString(),
+    if (site == Site.classviva || site == Site.unipus) 'url': url?.toString(),
   };
 
-  factory Work.fromJson(Map<String, dynamic> data) => Work(
+  factory Work.fromJson(Map<String, dynamic> data, {Uri? chapterLink}) => Work(
     id: data['id'] as String,
     site: Site.values.byName(data['site'] as String),
     title: data['title'] as String,
@@ -130,9 +140,11 @@ class Work {
     dateHint: data['dateHint'] as String?,
     score: (data['score'] as num?)?.toDouble(),
     maximum: (data['maximum'] as num?)?.toDouble(),
-    url: Uri.tryParse(data['url'] as String? ?? '')?.hasAuthority == true
-        ? Uri.parse(data['url'] as String)
-        : null,
+    url:
+        chapterLink ??
+        (Uri.tryParse(data['url'] as String? ?? '')?.hasAuthority == true
+            ? Uri.parse(data['url'] as String)
+            : null),
     stale: data['stale'] == true,
     progress: data['progress'] is Map
         ? ChapterProgress.fromJson(data['progress'] as Map)
@@ -210,6 +222,14 @@ class Timetable {
   final int currentWeek;
   final Map<int, WeekSchedule> weeks;
 
+  int? weekOn(DateTime now) {
+    final date = chinaTime(now).toIso8601String().substring(0, 10);
+    for (final entry in weeks.entries) {
+      if (entry.value.days.contains(date)) return entry.key;
+    }
+    return null;
+  }
+
   Map<String, dynamic> toJson() => {
     'term': term,
     'label': label,
@@ -255,6 +275,10 @@ class Notice {
   );
 }
 
+final _chapterDate = RegExp(
+  r'^\s*(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*[-/月]\s*(\d{1,2})(?:日)?\s*$',
+);
+
 class StudyData {
   Timetable? timetable;
   final Map<String, Work> work = {};
@@ -269,13 +293,7 @@ class StudyData {
     final previous = timetable;
     final sameTerm = previous?.term == next.term;
     final olderWeeks = sameTerm ? previous!.weeks : <int, WeekSchedule>{};
-    for (final entry in next.weeks.entries) {
-      final oldWeek = olderWeeks[entry.key];
-      if (oldWeek == null) continue;
-      addNotices(
-        compareWeek(oldWeek, entry.value, now, '${next.term}:${entry.key}'),
-      );
-    }
+    addNotices(_compareWeeks(olderWeeks, next.weeks, now, next.term));
     timetable = Timetable(next.term, next.label, next.currentWeek, {
       ...olderWeeks,
       ...next.weeks,
@@ -286,46 +304,140 @@ class StudyData {
     Site site,
     Iterable<Work> incoming, {
     required bool complete,
+    Set<String> excluded = const {},
+    bool Function(Work)? scope,
   }) {
-    final next = {for (final item in incoming) item.key: item};
+    bool matches(Work value) =>
+        value.site == site && (scope == null || scope(value));
+    final next = {
+      for (final item in incoming)
+        if (matches(item)) item.key: item,
+    };
+    final removed = excluded
+        .where(
+          (key) =>
+              key.startsWith('${site.name}:') &&
+              !next.containsKey(key) &&
+              (scope == null || (work[key] != null && matches(work[key]!))),
+        )
+        .toSet();
+    for (final key in removed) {
+      work.remove(key);
+    }
+    if (removed.isNotEmpty) {
+      notices.removeWhere((notice) {
+        if (!removed.contains(notice.workKey)) return false;
+        read.remove(notice.id);
+        return true;
+      });
+    }
     if (complete) {
       work.removeWhere(
-        (key, value) => value.site == site && !next.containsKey(key),
+        (key, value) => matches(value) && !next.containsKey(key),
       );
     } else {
       work.updateAll(
-        (key, value) => value.site == site && !next.containsKey(key)
+        (key, value) => matches(value) && !next.containsKey(key)
             ? value.markStale()
             : value,
       );
     }
-    for (final item in next.values) {
+    mergeWork(next.values);
+  }
+
+  void mergeWork(Iterable<Work> incoming) {
+    for (final item in incoming) {
       final prior = work[item.key];
-      work[item.key] = item.stale && prior != null ? prior.markStale() : item;
+      work[item.key] = item.stale && prior != null
+          ? prior.markStale(listing: item)
+          : item;
     }
   }
 
+  DateTime? reminderDeadline(Work item, DateTime now) {
+    if (item.due != null) return item.due;
+    if (item.site != Site.chaoxing) return null;
+    final hint = _chapterDate.firstMatch(item.dateHint ?? '');
+    if (hint == null) return null;
+    final month = int.parse(hint[2]!);
+    final day = int.parse(hint[3]!);
+    final explicitYear = int.tryParse(hint[1] ?? '');
+    final reference = chinaTime(synced[Site.chaoxing] ?? now);
+    final years = explicitYear == null
+        ? [reference.year, reference.year - 1, reference.year + 1]
+        : [explicitYear];
+    DateTime? nearest;
+    for (final year in years) {
+      final date = DateTime.utc(year, month, day);
+      if (date.month != month || date.day != day) continue;
+      if (nearest == null ||
+          date.difference(reference).abs() <
+              nearest.difference(reference).abs()) {
+        nearest = date;
+      }
+    }
+    // Date-only hints become eligible on that local day and expire at midnight.
+    return nearest?.add(const Duration(hours: 16));
+  }
+
+  bool isDueSoon(Work item, DateTime now) {
+    if (item.full || !(item.needsAttention || item.needsStatusCheck)) {
+      return false;
+    }
+    final deadline = reminderDeadline(item, now);
+    return deadline != null &&
+        deadline.isAfter(now) &&
+        deadline.difference(now) <= const Duration(hours: 24);
+  }
+
+  bool isExpired(Work item, DateTime now) =>
+      !(reminderDeadline(item, now)?.isAfter(now) ?? true);
+
+  String deadlineLabel(Work item, DateTime now) {
+    if (item.due case final due?) return formatChina(due);
+    final hint = item.dateHint;
+    if (hint == null) return '无明确截止时间';
+    final deadline = reminderDeadline(item, now);
+    if (deadline == null) return '标题日期 $hint';
+    final day = chinaTime(deadline).subtract(const Duration(days: 1));
+    return '截止 ${day.month}月${day.day}日';
+  }
+
   void checkDeadlines(DateTime now, {Site? site}) {
-    final candidates = work.values.where((item) {
-      final due = item.due;
-      return (site == null || item.site == site) &&
-          due != null &&
-          item.needsAttention &&
-          !item.stale &&
-          due.isAfter(now) &&
-          due.difference(now) <= const Duration(hours: 24);
-    });
-    addNotices(
-      candidates.map(
-        (item) => Notice(
-          'due:${item.key}:${item.due!.millisecondsSinceEpoch}',
-          '${item.title}即将截止',
-          '${item.site.title} · ${item.status} · ${formatChina(item.due!)}',
-          now,
-          workKey: item.key,
-        ),
-      ),
-    );
+    final positions = {
+      for (final (index, notice) in notices.indexed) notice.id: index,
+    };
+    final additions = <Notice>[];
+    for (final item in work.values) {
+      if ((site != null && item.site != site) || !isDueSoon(item, now)) {
+        continue;
+      }
+      final deadline = reminderDeadline(item, now)!;
+      final id = 'due:${item.key}:${deadline.millisecondsSinceEpoch}';
+      final index = positions[id];
+      final title = item.needsStatusCheck
+          ? '${item.title}即将截止，请确认完成状态'
+          : '${item.title}即将截止';
+      final detail = [
+        item.site.title,
+        item.status,
+        deadlineLabel(item, now),
+        if (item.stale) '待刷新',
+      ].join(' · ');
+      final notice = Notice(
+        id,
+        title,
+        detail,
+        index == null ? now : notices[index].created,
+        workKey: item.key,
+      );
+      if (index == null) {
+        additions.add(notice);
+      } else {
+        notices[index] = notice;
+      }
+    }
+    addNotices(additions);
   }
 
   void addNotices(Iterable<Notice> additions) {
@@ -345,14 +457,22 @@ class StudyData {
     'read': read.toList(),
   };
 
-  factory StudyData.fromJson(Map<String, dynamic> data) {
+  factory StudyData.fromJson(
+    Map<String, dynamic> data, {
+    Map<String, Uri> chapterLinks = const {},
+  }) {
     final model = StudyData();
     if (data['timetable'] case final Map<String, dynamic> schedule) {
       model.timetable = Timetable.fromJson(schedule);
     }
     for (final row
         in (data['work'] as List? ?? []).cast<Map<String, dynamic>>()) {
-      final item = Work.fromJson(row);
+      final item = Work.fromJson(
+        row,
+        chapterLink: row['site'] == Site.chaoxing.name
+            ? chapterLinks[row['id']]
+            : null,
+      );
       model.work[item.key] = item;
     }
     (data['synced'] as Map<String, dynamic>? ?? {}).forEach((name, value) {
@@ -375,20 +495,29 @@ List<Notice> compareWeek(
   WeekSchedule after,
   DateTime now,
   String scope,
+) => _compareWeeks({0: before}, {0: after}, now, scope);
+
+List<Notice> _compareWeeks(
+  Map<int, WeekSchedule> before,
+  Map<int, WeekSchedule> after,
+  DateTime now,
+  String scope,
 ) {
   final firstDay = chinaTime(now).toIso8601String().substring(0, 10);
-  final old = before.lessons
-      .where((lesson) => lesson.date.compareTo(firstDay) >= 0)
-      .toList();
-  final next = after.lessons
-      .where((lesson) => lesson.date.compareTo(firstDay) >= 0)
-      .toList();
-  for (final lesson in [...old]) {
+  final comparable = after.keys.where(before.containsKey).toList();
+  List<({int week, Lesson lesson})> upcoming(Map<int, WeekSchedule> weeks) => [
+    for (final week in comparable)
+      for (final lesson in weeks[week]!.lessons)
+        if (lesson.date.compareTo(firstDay) >= 0) (week: week, lesson: lesson),
+  ];
+  final old = upcoming(before);
+  final next = upcoming(after);
+  for (final entry in [...old]) {
     final index = next.indexWhere(
-      (candidate) => candidate.fingerprint == lesson.fingerprint,
+      (candidate) => candidate.lesson.fingerprint == entry.lesson.fingerprint,
     );
     if (index < 0) continue;
-    old.remove(lesson);
+    old.remove(entry);
     next.removeAt(index);
   }
   final changes = <Notice>[];
@@ -416,39 +545,52 @@ List<Notice> compareWeek(
     );
   }
 
-  void match(bool Function(Lesson, Lesson) same) {
-    for (final lesson in [...old]) {
+  void match(bool Function(Lesson, Lesson) same, {bool acrossWeeks = false}) {
+    for (final entry in [...old]) {
       final matches = next
-          .where((candidate) => same(lesson, candidate))
+          .where(
+            (candidate) =>
+                (acrossWeeks || candidate.week == entry.week) &&
+                same(entry.lesson, candidate.lesson),
+          )
           .toList();
       if (matches.length != 1) continue;
-      final updated = matches.single;
-      if (old.where((candidate) => same(candidate, updated)).length != 1) {
+      final match = matches.single;
+      if (old
+              .where(
+                (candidate) =>
+                    (acrossWeeks || candidate.week == match.week) &&
+                    same(candidate.lesson, match.lesson),
+              )
+              .length !=
+          1) {
         continue;
       }
+      final lesson = entry.lesson;
+      final updated = match.lesson;
       final type = lesson.slot != updated.slot
           ? '调课'
           : lesson.room != updated.room
           ? '换教室'
           : '信息变更';
       changes.add(notice(type, lesson, updated));
-      old.remove(lesson);
-      next.remove(updated);
+      old.remove(entry);
+      next.remove(match);
     }
   }
 
-  match(
-    (left, right) =>
-        left.sourceId.isNotEmpty && left.sourceId == right.sourceId,
-  );
+  bool sameSource(Lesson left, Lesson right) =>
+      left.sourceId.isNotEmpty && left.sourceId == right.sourceId;
+  match(sameSource);
+  match(sameSource, acrossWeeks: true);
   match(
     (left, right) => left.courseId == right.courseId && left.slot == right.slot,
   );
   match((left, right) => left.courseId == right.courseId);
   return [
     ...changes,
-    ...old.map((lesson) => notice('取消', lesson, null)),
-    ...next.map((lesson) => notice('新增', null, lesson)),
+    ...old.map((entry) => notice('取消', entry.lesson, null)),
+    ...next.map((entry) => notice('新增', null, entry.lesson)),
   ];
 }
 
@@ -483,6 +625,18 @@ enum ReasoningLevel {
       values.where((level) => level.value == value).firstOrNull;
 }
 
+class TranscriptionSettings {
+  const TranscriptionSettings(
+    this.model, {
+    this.baseUrl = '',
+    this.apiKey = '',
+  });
+
+  final String model;
+  final String baseUrl;
+  final String apiKey;
+}
+
 class AiSettings {
   const AiSettings(
     this.baseUrl,
@@ -490,12 +644,14 @@ class AiSettings {
     this.apiKey, {
     this.vision = false,
     this.reasoning,
+    this.transcription,
   });
   final String baseUrl;
   final String model;
   final String apiKey;
   final bool vision;
   final ReasoningLevel? reasoning;
+  final TranscriptionSettings? transcription;
 }
 
 class StudyStore {
@@ -504,11 +660,29 @@ class StudyStore {
   static const _secure = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
   );
+  static Future<void> _pendingSecureAccess = Future.value();
   final Directory? supportDirectory;
   final String storageKeyPrefix;
   late final Directory directory;
   Future<void> _pendingWrite = Future.value();
-  Future<void> _pendingSessionWrite = Future.value();
+  String? _savedChapterLinks;
+  String get _chapterLinksKey =>
+      '${storageKeyPrefix}chaoxing.links.$_profileKey';
+
+  static Future<T> _accessSecure<T>(Future<T> Function() access) {
+    final next = _pendingSecureAccess.then((_) => access());
+    _pendingSecureAccess = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  static Future<String?> _readSecret(String key) =>
+      _accessSecure(() => _secure.read(key: key));
+
+  static Future<void> _writeSecret(String key, String? value) => _accessSecure(
+    () => value == null
+        ? _secure.delete(key: key)
+        : _secure.write(key: key, value: value),
+  );
 
   MaterialLibrary get materials => MaterialLibrary(directory);
 
@@ -517,13 +691,36 @@ class StudyStore {
     await directory.create(recursive: true);
     final file = File('${directory.path}/study.json');
     if (!await file.exists()) return StudyData();
+    final links = <String, Uri>{};
+    try {
+      _savedChapterLinks = await _readSecret(_chapterLinksKey);
+      final rows =
+          jsonDecode(_savedChapterLinks ?? '{}') as Map<String, dynamic>;
+      for (final row in rows.entries) {
+        final uri = row.value is String
+            ? Uri.tryParse(row.value as String)
+            : null;
+        if (uri != null &&
+            Site.chaoxing.permits(uri) &&
+            uri.path == '/mycourse/studentstudy') {
+          links[row.key] = uri;
+        }
+      }
+    } catch (_) {}
     return StudyData.fromJson(
       jsonDecode(await file.readAsString()) as Map<String, dynamic>,
+      chapterLinks: links,
     );
   }
 
   Future<void> save(StudyData data) {
     final encoded = jsonEncode(data.toJson());
+    final links = {
+      for (final item in data.work.values)
+        if (item.site == Site.chaoxing && item.url != null)
+          item.id: item.url.toString(),
+    };
+    final chapterLinks = links.isEmpty ? null : jsonEncode(links);
     final previous = _pendingWrite;
     _pendingWrite = () async {
       try {
@@ -532,14 +729,18 @@ class StudyStore {
       final temporary = File('${directory.path}/study.json.tmp');
       await temporary.writeAsString(encoded, flush: true);
       await temporary.rename('${directory.path}/study.json');
+      if (chapterLinks != _savedChapterLinks) {
+        try {
+          await _writeSecret(_chapterLinksKey, chapterLinks);
+          _savedChapterLinks = chapterLinks;
+        } catch (_) {}
+      }
     }();
     return _pendingWrite;
   }
 
   Future<SiteCredentials?> credentials(Site site) async {
-    final stored = await _secure.read(
-      key: '${storageKeyPrefix}account.${site.name}',
-    );
+    final stored = await _readSecret('${storageKeyPrefix}account.${site.name}');
     if (stored == null) return null;
     final data = jsonDecode(stored) as List;
     return SiteCredentials(
@@ -551,22 +752,20 @@ class StudyStore {
 
   Future<void> saveCredentials(Site site, SiteCredentials? credentials) async {
     final key = '${storageKeyPrefix}account.${site.name}';
-    if (credentials == null) {
-      await _secure.delete(key: key);
-    } else {
-      await _secure.write(
-        key: key,
-        value: jsonEncode([
-          credentials.username,
-          credentials.password,
-          credentials.autoLogin,
-        ]),
-      );
-    }
+    await _writeSecret(
+      key,
+      credentials == null
+          ? null
+          : jsonEncode([
+              credentials.username,
+              credentials.password,
+              credentials.autoLogin,
+            ]),
+    );
   }
 
   Future<List> sessionCookies() async {
-    final stored = await _secure.read(key: _sessionKey);
+    final stored = await _readSecret(_sessionKey);
     if (stored == null) return [];
     try {
       final data = jsonDecode(stored);
@@ -576,51 +775,57 @@ class StudyStore {
     }
   }
 
-  Future<void> saveSessionCookies(List<Map<String, Object?>> cookies) {
-    final encoded = jsonEncode(cookies);
-    final previous = _pendingSessionWrite;
-    return _pendingSessionWrite = () async {
-      try {
-        await previous;
-      } catch (_) {}
-      await _secure.write(key: _sessionKey, value: encoded);
-    }();
-  }
+  Future<void> saveSessionCookies(List<Map<String, Object?>> cookies) =>
+      _writeSecret(_sessionKey, jsonEncode(cookies));
 
-  String get _sessionKey {
+  String get _sessionKey => '${storageKeyPrefix}session.cookies.$_profileKey';
+
+  String get _profileKey {
     final path = directory.absolute.path;
     final profile = Platform.isWindows ? path.toLowerCase() : path;
-    return '${storageKeyPrefix}session.cookies.${base64Url.encode(utf8.encode(profile))}';
+    return base64Url.encode(utf8.encode(profile));
   }
 
   Future<AiSettings?> aiSettings() async {
-    final stored = await _secure.read(key: '${storageKeyPrefix}ai.settings');
+    final stored = await _readSecret('${storageKeyPrefix}ai.settings');
     if (stored == null) return null;
     final data = jsonDecode(stored) as List;
+    final audio = data.length > 5 ? data[5] : null;
     return AiSettings(
       data[0] as String,
       data[1] as String,
       data[2] as String,
       vision: data.length > 3 && data[3] == true,
       reasoning: data.length > 4 ? ReasoningLevel.fromValue(data[4]) : null,
+      transcription: audio is Map && audio['model'] is String
+          ? TranscriptionSettings(
+              audio['model'] as String,
+              baseUrl: audio['url'] as String? ?? '',
+              apiKey: audio['key'] as String? ?? '',
+            )
+          : null,
     );
   }
 
   Future<void> saveAi(AiSettings? settings) async {
     final key = '${storageKeyPrefix}ai.settings';
-    if (settings == null) {
-      await _secure.delete(key: key);
-    } else {
-      await _secure.write(
-        key: key,
-        value: jsonEncode([
-          settings.baseUrl,
-          settings.model,
-          settings.apiKey,
-          settings.vision,
-          settings.reasoning?.value,
-        ]),
-      );
-    }
+    await _writeSecret(
+      key,
+      settings == null
+          ? null
+          : jsonEncode([
+              settings.baseUrl,
+              settings.model,
+              settings.apiKey,
+              settings.vision,
+              settings.reasoning?.value,
+              if (settings.transcription case final audio?)
+                {
+                  'model': audio.model,
+                  'url': audio.baseUrl,
+                  'key': audio.apiKey,
+                },
+            ]),
+    );
   }
 }

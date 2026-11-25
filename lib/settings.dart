@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'answer.dart';
+import 'question_media.dart';
 import 'study.dart';
 
 class Panel extends StatelessWidget {
@@ -77,6 +78,7 @@ class PlatformsPage extends StatelessWidget {
                         Site.gdut => Icons.calendar_today_outlined,
                         Site.classviva => Icons.functions,
                         Site.chaoxing => Icons.menu_book_outlined,
+                        Site.unipus => Icons.translate_rounded,
                       }),
                     ),
                     const SizedBox(width: 12),
@@ -101,7 +103,8 @@ class PlatformsPage extends StatelessWidget {
                 Text(
                   running.contains(site)
                       ? '正在读取原站…'
-                      : messages[site] ?? '等待首次同步',
+                      : messages[site] ??
+                            (synced.containsKey(site) ? '已载入缓存' : '等待首次同步'),
                 ),
                 if (synced[site] case final DateTime last)
                   Text(
@@ -273,6 +276,10 @@ class _AiPageState extends State<AiPage> {
   final address = TextEditingController();
   final model = TextEditingController();
   final secret = TextEditingController();
+  final audioAddress = TextEditingController();
+  final audioModel = TextEditingController();
+  final audioSecret = TextEditingController();
+  bool transcription = false;
   bool busy = true;
   bool testing = false;
   bool vision = false;
@@ -295,6 +302,11 @@ class _AiPageState extends State<AiPage> {
       secret.text = settings?.apiKey ?? '';
       vision = settings?.vision ?? false;
       reasoning = settings?.reasoning;
+      final audio = settings?.transcription;
+      transcription = audio != null;
+      audioAddress.text = audio?.baseUrl ?? '';
+      audioModel.text = audio?.model ?? 'gpt-4o-transcribe-diarize';
+      audioSecret.text = audio?.apiKey ?? '';
     } catch (_) {
       invalid = true;
       message = '无法读取本机 AI 配置。';
@@ -308,6 +320,9 @@ class _AiPageState extends State<AiPage> {
     address.dispose();
     model.dispose();
     secret.dispose();
+    audioAddress.dispose();
+    audioModel.dispose();
+    audioSecret.dispose();
     super.dispose();
   }
 
@@ -324,6 +339,10 @@ class _AiPageState extends State<AiPage> {
         secret.clear();
         vision = false;
         reasoning = null;
+        transcription = false;
+        audioAddress.clear();
+        audioModel.text = 'gpt-4o-transcribe-diarize';
+        audioSecret.clear();
       }
       invalid = false;
       message = clear ? '已清除 AI 配置。' : 'AI 配置已保存到本机。';
@@ -343,12 +362,31 @@ class _AiPageState extends State<AiPage> {
       });
       return null;
     }
+    final audioUrl = audioAddress.text.trim();
+    final audioName = audioModel.text.trim();
+    if (transcription &&
+        (audioName.isEmpty ||
+            transcriptionEndpoint(audioUrl.isEmpty ? address.text : audioUrl) ==
+                null)) {
+      setState(() {
+        invalid = true;
+        message = '请填写有效的转写地址和支持说话人分段的转写模型。';
+      });
+      return null;
+    }
     return AiSettings(
       address.text.trim(),
       model.text.trim(),
       secret.text.trim(),
       vision: vision,
       reasoning: reasoning,
+      transcription: transcription
+          ? TranscriptionSettings(
+              audioName,
+              baseUrl: audioUrl,
+              apiKey: audioSecret.text.trim(),
+            )
+          : null,
     );
   }
 
@@ -476,6 +514,45 @@ class _AiPageState extends State<AiPage> {
                         ? null
                         : (value) => setState(() => reasoning = value),
                   ),
+                ],
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('音视频转写'),
+                  subtitle: const Text('题目没有字幕或字幕缺少说话人标记时，将音视频片段发送到配置的转写服务。'),
+                  value: transcription,
+                  onChanged: busy
+                      ? null
+                      : (enabled) => setState(() => transcription = enabled),
+                ),
+                if (transcription) ...[
+                  TextField(
+                    controller: audioModel,
+                    enabled: !busy,
+                    decoration: const InputDecoration(labelText: '转写模型'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: audioAddress,
+                    onChanged: (_) => setState(() {}),
+                    enabled: !busy,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      labelText: '独立转写服务地址（选填）',
+                      helperText: '留空时使用上方服务地址及 API Key',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if (audioAddress.text.trim().isNotEmpty)
+                    TextField(
+                      controller: audioSecret,
+                      enabled: !busy,
+                      obscureText: true,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: const InputDecoration(
+                        labelText: '转写服务 API Key',
+                      ),
+                    ),
                 ],
                 const SizedBox(height: 8),
                 Wrap(

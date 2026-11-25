@@ -29,7 +29,7 @@ class SchoolLogin {
   final Future<WebResourceResponse?> Function(WebResourceRequest)?
   interceptRequest;
   final _inFlight = <Site, Future<LoginResult>>{};
-  final _failed = <Site, SiteCredentials>{};
+  final _failed = <Site, ({SiteCredentials account, LoginResult result})>{};
   late final _script = rootBundle.loadString('assets/login.js');
 
   Future<bool> fill(Site site, InAppWebViewController browser) async {
@@ -51,13 +51,21 @@ class SchoolLogin {
     Set<String> submitted, {
     Set<String> prepared = const {},
     bool fillOnly = false,
+    Uri? expectedPage,
   }) async {
     final script = await _script;
+    final arguments = jsonEncode({
+      'site': site.name,
+      'username': account.username,
+      'password': account.password,
+      'submitted': submitted.toList(),
+      'prepared': prepared.toList(),
+      'fillOnly': fillOnly,
+      if (expectedPage != null)
+        'expectedPage': '${expectedPage.origin}${expectedPage.path}',
+    });
     final result = parseWebValue(
-      await browser.evaluateJavascript(
-        source:
-            '($script)(${jsonEncode({'site': site.name, 'username': account.username, 'password': account.password, 'submitted': submitted.toList(), 'prepared': prepared.toList(), 'fillOnly': fillOnly})})',
-      ),
+      await browser.evaluateJavascript(source: '($script)($arguments)'),
     );
     return result is Map ? result : {};
   }
@@ -70,15 +78,18 @@ class SchoolLogin {
             return const LoginResult(false, '请登录原站后同步。', disabled: true);
           }
           final previous = _failed[site];
-          if (previous?.username == account.username &&
-              previous?.password == account.password) {
+          if (previous != null &&
+              previous.account.username == account.username &&
+              previous.account.password == account.password) {
             if (browser != null) await fill(site, browser);
-            return const LoginResult(false, '自动登录尚未通过，请打开原站完成验证或更新保存的密码。');
+            return previous.result;
           }
           final result = browser == null
               ? await _headless(site, account)
               : await _drive(site, account, browser);
-          if (!result.success) _failed[site] = account;
+          if (!result.success) {
+            _failed[site] = (account: account, result: result);
+          }
           return result;
         } catch (_) {
           return const LoginResult(false, '自动登录未完成，请打开原站检查账号或验证要求。');
@@ -203,6 +214,7 @@ class SchoolLogin {
           account,
           submitted,
           prepared: prepared,
+          expectedPage: url,
         );
         final state = result['state'];
         if (state == 'prepared') {
@@ -211,6 +223,8 @@ class SchoolLogin {
           submitted.add(result['realm'] as String);
         } else if (state == 'challenge') {
           return const LoginResult(false, '需要验证码或二次验证，请打开原站完成登录。');
+        } else if (state == 'consent') {
+          return const LoginResult(false, '请在 U校园登录页确认协议后完成登录。');
         } else if (state == 'failed') {
           return const LoginResult(false, '原站未接受自动登录，请检查已保存的账号密码。');
         } else if (state == 'unsupported') {

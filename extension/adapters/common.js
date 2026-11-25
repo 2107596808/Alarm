@@ -12,8 +12,9 @@ export function clean(value) {
   return (value ?? "").replace(/\s+/g, " ").trim();
 }
 
-export async function read(url) {
+export async function read(url, options = {}) {
   const response = await fetch(url, {
+    ...options,
     credentials: "include",
     redirect: "manual",
     cache: "no-store",

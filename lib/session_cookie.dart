@@ -33,10 +33,11 @@ class SessionCookie {
     final hostMatches =
         target.host == host ||
         domain.startsWith('.') && target.host.endsWith('.$host');
+    final targetPath = target.path.isEmpty ? '/' : target.path;
     return site.permits(target) &&
         hostMatches &&
-        (target.path == path ||
-            target.path.startsWith(path.endsWith('/') ? path : '$path/'));
+        (targetPath == path ||
+            targetPath.startsWith(path.endsWith('/') ? path : '$path/'));
   }
 
   Map<String, Object?> toJson() => {
@@ -96,6 +97,7 @@ class SessionCookie {
             host.endsWith('.hkust-gz.edu.cn') ||
             host == 'login.microsoftonline.com',
       Site.chaoxing => host == 'chaoxing.com' || host.endsWith('.chaoxing.com'),
+      Site.unipus => host == 'unipus.cn' || host.endsWith('.unipus.cn'),
     };
     if (!allowed) return null;
     final cookie = SessionCookie(

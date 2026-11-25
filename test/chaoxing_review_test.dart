@@ -142,6 +142,63 @@ void main() {
     );
   });
 
+  test('公布的选择题按选项内容匹配，保留当前已选及文字不一致的题', () {
+    final review = PublishedReview.fromJson({
+      'quizKey': '11:22:33:44',
+      'questions': [
+        {
+          'questionId': '99',
+          'questionSignature': '1234abcd',
+          'answers': [],
+          'choice': {
+            'text': 'A. 红色',
+            'options': ['red', 'blue'],
+            'selected': ['red'],
+          },
+        },
+      ],
+    })!;
+    expect(PublishedReview.fromJson(review.toJson())!.choiceCount, 1);
+    const blue = ChoiceOption('blue-key', '蓝色', label: 'A', reviewKey: 'blue');
+    const red = ChoiceOption('red-key', '红色', label: 'B', reviewKey: 'red');
+    const green = ChoiceOption(
+      'green-key',
+      '绿色',
+      label: 'B',
+      reviewKey: 'green',
+    );
+    Blank question({
+      List<ChoiceOption> options = const [blue, red],
+      bool filled = false,
+    }) => Blank(
+      'choice',
+      '第 1 题',
+      '原题题干',
+      1,
+      1,
+      quizKey: review.quizKey,
+      questionId: '99',
+      questionSignature: '1234abcd',
+      kind: 'single',
+      options: options,
+      choiceFilled: filled,
+    );
+    final saved = {review.quizKey: review};
+    final draft = publishedAnswers([question()], saved).answers.single;
+    expect(draft.value, 'B. 红色');
+    expect(draft.chosenOptions.single.key, 'red-key');
+    expect(
+      publishedAnswers([question(filled: true)], saved).skipped,
+      hasLength(1),
+    );
+    expect(
+      publishedAnswers([
+        question(options: const [blue, green]),
+      ], saved).answers,
+      isEmpty,
+    );
+  });
+
   test('保存后重开仍可匹配；查看较早记录不会减少已知作答次数', () async {
     final directory = await Directory.systemTemp.createTemp('review-library-');
     addTearDown(() => directory.delete(recursive: true));

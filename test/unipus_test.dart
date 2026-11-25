@@ -1,0 +1,177 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:study_alarm/sites.dart';
+import 'package:study_alarm/study.dart';
+import 'package:study_alarm/unipus.dart';
+
+const _book = (id: '2030', courseId: 'course-v2:fixture+book+1', title: '英语教材');
+final _now = DateTime.utc(2026, 11, 24);
+
+Map _leaf({bool required = true, Object? pass = 0, Object? due}) => {
+  'strategies': {'required': required, 'end_time': due},
+  'state': {'pass': pass},
+};
+
+Work? _unit(Map leafs, {Map overview = const {}}) => parseUnipusUnit(
+  book: _book,
+  unit: 'u2',
+  label: 'Unit 2',
+  overview: overview,
+  progress: {'unit_id': 'u2', 'leafs': leafs},
+  now: _now,
+);
+
+void main() {
+  test('U校园课程列表读取教材标识，确认空列表与错误响应有区别', () {
+    const resource = {'id': 2030, 'instanceId': 'course-v2:fixture+book+1'};
+    expect(
+      parseUnipusBooks({
+        'code': 1,
+        'value': {
+          'courseList': [
+            {
+              'name': '英语教材',
+              'courseResourceList': [
+                resource,
+                resource,
+                {'instanceId': 'pdf:1'},
+              ],
+            },
+          ],
+        },
+      }),
+      [_book],
+    );
+    expect(
+      parseUnipusBooks({
+        'code': 1,
+        'value': {'courseList': []},
+      }),
+      isEmpty,
+    );
+    expect(
+      () => parseUnipusBooks({'code': 1, 'value': {}}),
+      throwsA(isA<SiteProblem>()),
+    );
+    expect(
+      () => unipusProgress({'code': 1, 'rt': {}}),
+      throwsA(isA<SiteProblem>()),
+    );
+  });
+
+  test('仅按任务的必修标记统计，忽略选修状态和截止时间', () {
+    final upcoming = _now.add(const Duration(hours: 8));
+    final work = _unit({
+      'g1': _leaf(
+        pass: 1,
+        due: _now.add(const Duration(hours: 2)).millisecondsSinceEpoch,
+      ),
+      'g2': _leaf(due: '${upcoming.millisecondsSinceEpoch ~/ 1000}'),
+      'g3': _leaf(
+        due: _now.subtract(const Duration(hours: 2)).millisecondsSinceEpoch,
+      ),
+      'g4': _leaf(
+        required: false,
+        due: _now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
+      ),
+    })!;
+    expect(work.title, 'Unit 2 · 必修 1/3');
+    expect(work.state, WorkState.inProgress);
+    expect(work.due, upcoming);
+    final restored = Work.fromJson(work.toJson());
+    expect(restored.url, work.url);
+    expect(unipusTargetUnit(restored.url!), 'u2');
+    expect(
+      unipusTargetUnit(restored.url!.replace(host: 'example.test')),
+      isNull,
+    );
+    final data = StudyData()
+      ..updateWork(Site.unipus, [restored], complete: true);
+    data.checkDeadlines(_now, site: Site.unipus);
+    data.checkDeadlines(_now, site: Site.unipus);
+    expect(data.unread.single.workKey, work.key);
+  });
+
+  test('纯选修不生成待办，完成和缺失状态分别处理', () {
+    const requiredOverview = {
+      'state': {'required': true},
+    };
+    expect(
+      _unit({'g1': _leaf(required: false)}, overview: requiredOverview),
+      isNull,
+    );
+    expect(
+      () => _unit({}, overview: requiredOverview),
+      throwsA(isA<SiteProblem>()),
+    );
+    final done = _unit({'g1': _leaf(pass: '1'), 'g2': _leaf(required: false)})!;
+    expect(done.title, 'Unit 2 · 必修 1/1');
+    expect(done.status, '已完成');
+    expect(done.due, isNull);
+    final unknown = _unit({'g1': _leaf(pass: null)})!;
+    expect(unknown.state, WorkState.unknown);
+    expect(unknown.due, isNull);
+    final data = StudyData()..updateWork(Site.unipus, [done], complete: true);
+    data.checkDeadlines(_now, site: Site.unipus);
+    expect(data.notices, isEmpty);
+    data.updateWork(Site.unipus, [], complete: false);
+    expect(data.work[done.key]?.state, WorkState.submitted);
+    expect(data.work[done.key]?.stale, isTrue);
+    data.updateWork(Site.unipus, [], complete: true);
+    expect(data.work, isEmpty);
+  });
+
+  final harDirectory = Platform.environment['ALARM_HAR_DIR'];
+  test('U校园 HAR 回放统计六个单元的 129 个必修任务点', () {
+    final capture = jsonDecode(
+      File('$harDirectory/ucontent.unipus.cn.har').readAsStringSync(),
+    ) as Map;
+    final latest = <String, Map>{};
+    Map? overview;
+    for (final entry in (capture['log']['entries'] as List).cast<Map>()) {
+      final request = entry['request'] as Map;
+      final url = Uri.parse(request['url'] as String);
+      if (request['method'] != 'GET' ||
+          url.host != 'ucontent.unipus.cn' ||
+          !url.path.startsWith('/course/api/v2/course_progress/')) {
+        continue;
+      }
+      final content = entry['response']['content'] as Map;
+      final text = content['text'];
+      if (text is! String) continue;
+      final payload = content['encoding'] == 'base64'
+          ? utf8.decode(base64Decode(text))
+          : text;
+      final result = unipusProgress(jsonDecode(payload) as Map);
+      if (result['unit_id'] case final String unit) {
+        latest[unit] = result;
+      } else {
+        overview = result['units'] as Map;
+      }
+    }
+    expect(overview?.keys, ['u1', 'u2', 'u3', 'u4', 'u5', 'u6']);
+    expect(latest, hasLength(6));
+    final works = [
+      for (final unit in overview!.keys.cast<String>())
+        parseUnipusUnit(
+          book: _book,
+          unit: unit,
+          label: '',
+          overview: overview[unit] as Map,
+          progress: latest[unit]!,
+          now: _now,
+        )!,
+    ];
+    expect(works.map((work) => work.title), [
+      '第 1 单元 · 必修 2/21',
+      '第 2 单元 · 必修 0/21',
+      '第 3 单元 · 必修 0/21',
+      '第 4 单元 · 必修 0/23',
+      '第 5 单元 · 必修 0/21',
+      '第 6 单元 · 必修 0/22',
+    ]);
+    expect(works.map((work) => work.due), everyElement(isNull));
+  }, skip: harDirectory == null);
+}

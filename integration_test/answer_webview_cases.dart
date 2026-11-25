@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show Endian;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -73,7 +74,18 @@ const classvivaCheckPage = '''
 <script>
   window.checkedQuestions = [];
   for (const button of document.querySelectorAll("button.preview")) {
-    button.addEventListener("click", () => checkedQuestions.push(button.name));
+    button.addEventListener("click", () => {
+      checkedQuestions.push(button.name);
+      setTimeout(() => {
+        const box = button.closest(".local_testopaqueqe");
+        const fields = [...box.querySelectorAll("input.codeshard")];
+        const rows = fields.map(input => '<tr><td>' + input.value +
+          '</td><td class="' + (input.value === '4' ? 'ResultsWithError' : 'ResultsWithoutError') +
+          '">' + (input.value === '4' ? 'Syntax error' : 'Preview') + '</td></tr>');
+        box.insertAdjacentHTML('beforeend', '<div class="outcome"><table class="attemptResults">' +
+          rows.join('') + '</table></div>');
+      }, 100);
+    });
   }
   window.submitted = 0;
   document.getElementById("responseform").addEventListener("submit", event => {
@@ -257,9 +269,10 @@ WebResourceResponse localPage(String? fixture) => WebResourceResponse(
 );
 
 class PreviewStore extends StudyStore {
-  PreviewStore(this.port);
+  PreviewStore(this.port, {super.supportDirectory});
   final int port;
   bool vision = false;
+  TranscriptionSettings? transcription;
 
   @override
   Future<AiSettings?> aiSettings() async => AiSettings(
@@ -267,6 +280,7 @@ class PreviewStore extends StudyStore {
     'local-preview-test',
     '',
     vision: vision,
+    transcription: transcription,
   );
 }
 
@@ -324,16 +338,311 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
 Future<void> _waitUntil(
   WidgetTester tester,
   Future<bool> Function() ready,
-  String description,
-) async {
+  String description, {
+  Future<String> Function()? diagnostic,
+}) async {
   for (var attempt = 0; attempt < 250; attempt++) {
     await tester.pump(const Duration(milliseconds: 100));
     if (await ready()) return;
   }
-  fail('未看到 $description');
+  fail(
+    '未看到 $description${diagnostic == null ? '' : '\n${await diagnostic()}'}',
+  );
+}
+
+Uint8List _silentWav() {
+  const samples = 8000 * 9;
+  final wav = ByteData(44 + samples);
+  void tag(int offset, String label) => wav.buffer.asUint8List().setRange(
+    offset,
+    offset + 4,
+    ascii.encode(label),
+  );
+  void u16(int offset, int value) =>
+      wav.setUint16(offset, value, Endian.little);
+  void u32(int offset, int value) =>
+      wav.setUint32(offset, value, Endian.little);
+  tag(0, 'RIFF');
+  u32(4, wav.lengthInBytes - 8);
+  tag(8, 'WAVE');
+  tag(12, 'fmt ');
+  u32(16, 16);
+  u16(20, 1);
+  u16(22, 1);
+  u32(24, 8000);
+  u32(28, 8000);
+  u16(32, 1);
+  u16(34, 8);
+  tag(36, 'data');
+  u32(40, samples);
+  return wav.buffer.asUint8List()..fillRange(44, wav.lengthInBytes, 128);
 }
 
 void registerAnswerWebViewTests() {
+  testWidgets('超星音视频转写区分说话人并按题送入 AI，可定位和重播依据', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-media-');
+    final session = await SchoolSession.open(profile);
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => api.close(force: true));
+    final uploads = <String>[];
+    final prompts = <String>[];
+    api.listen((request) async {
+      if (request.uri.path == '/v1/audio/transcriptions') {
+        uploads.add(await latin1.decoder.bind(request).join());
+        request.response.write(
+          jsonEncode({
+            'segments': [
+              {'speaker': 'B', 'start': 0, 'text': 'Where is the library?'},
+              {
+                'speaker': 'A',
+                'start': 4.25,
+                'end': 5.25,
+                'text': 'By the river.',
+              },
+              {'speaker': 'B', 'start': 6, 'text': 'Thank you.'},
+            ],
+          }),
+        );
+      } else {
+        final prompt = await utf8.decoder.bind(request).join();
+        prompts.add(prompt);
+        request.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': prompt.contains('What did the man say?')
+                      ? '[{"id":1,"optionIds":[2],"transcriptIds":[2,900]}]'
+                      : '[]',
+                },
+              },
+            ],
+          }),
+        );
+      }
+      await request.response.close();
+    });
+    final store = PreviewStore(api.port, supportDirectory: profile)
+      ..transcription = const TranscriptionSettings('mock-diarize');
+    await store.open();
+    final quiz = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/doHomeWorkNew',
+      {'courseId': '11', 'workId': '44'},
+    );
+    final attachedQuiz = quiz.replace(
+      queryParameters: {'courseId': '11', 'workId': '45'},
+    );
+    final chapter = quiz.replace(path: '/mycourse/studentstudy');
+    final player = Uri.https(
+      'p.ananas.chaoxing.com',
+      '/ananas/modules/video/index.html',
+    );
+    final video = Uri.https('p.ananas.chaoxing.com', '/library.wav');
+    final wav = _silentWav();
+    final caption = Uri.https('mooc1.chaoxing.com', '/dialogue.vtt');
+    final fixture =
+        '''
+    <div id="RightCon"><form id="form1">
+      <section>
+        <p>Listen to the conversation.</p>
+        <iframe src="$player" allow="autoplay" style="width:310px;height:120px"></iframe>
+        <div class="TiMu"><p>What did the man say?</p><ul id="library-options">
+          <li><label><input type="radio" name="library" value="A">A. By the school.</label></li>
+          <li><label><input type="radio" name="library" value="B">B. By the river.</label></li>
+        </ul></div>
+        <div class="TiMu"><p>How did the woman respond?</p>
+          <label><input type="radio" name="response" value="A">Excuse me.</label>
+          <label><input type="radio" name="response" value="B">Thank you.</label>
+        </div>
+      </section>
+      <div class="TiMu"><p>Which word is a verb?</p>
+        <label><input type="radio" name="verb" value="A">Run</label>
+        <label><input type="radio" name="verb" value="B">Library</label>
+      </div>
+      <div class="TiMu"><div class="Zy_TItle">有字幕的视频题
+        <video controls preload="none" width="160"><track src="$caption" kind="subtitles" default></video>
+      </div></div>
+    </form></div>''';
+    late InAppWebViewController browser;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.chaoxing,
+          entry: quiz,
+          store: store,
+          environment: session.environment,
+          onBrowserCreated: (value) => browser = value,
+          interceptRequest: (request) async {
+            final uri = request.url.uriValue;
+            if (uri == quiz) return localPage(fixture);
+            if (uri == chapter) {
+              return localPage('''
+                <p>Listen to the conversation.</p>
+                <audio controls preload="none" src="$video"></audio>
+                <p>Transcript: The library is near the river.</p>
+                <div><iframe src="$attachedQuiz" width="360" height="360"></iframe></div>
+              ''');
+            }
+            if (uri == attachedQuiz) {
+              return localPage('''
+                <div id="RightCon"><form id="form1">
+                  <div class="TiMu"><p>What did the man say?</p>
+                    <label><input type="radio" name="quote" value="A">By the river.</label>
+                    <label><input type="radio" name="quote" value="B">By the school.</label>
+                  </div>
+                  <div class="TiMu"><p>Which word is a verb?</p>
+                    <label><input type="radio" name="verb" value="A">Run</label>
+                    <label><input type="radio" name="verb" value="B">Library</label>
+                  </div>
+                </form></div>
+              ''');
+            }
+            if (uri == player) {
+              return localPage(
+                '<audio controls muted preload="auto" src="data:audio/wav;base64,${base64Encode(wav)}"><source src="$video"></audio>'
+                '<script>document.querySelector("audio").addEventListener("seeked", event => parent.postMessage({fixtureTime:event.target.currentTime}, "*") );</script>',
+              );
+            }
+            if (uri == video || uri == caption) {
+              return WebResourceResponse(
+                statusCode: 200,
+                reasonPhrase: 'OK',
+                contentType: uri == video ? 'audio/wav' : 'text/vtt',
+                data: uri == video
+                    ? wav
+                    : utf8.encode(
+                        'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n<v Lin>See you later.</v>',
+                      ),
+              );
+            }
+            return localPage(null);
+          },
+        ),
+      ),
+    );
+    final readMedia = find.byTooltip('题目转写');
+    await _waitUntil(
+      tester,
+      () async =>
+          readMedia.evaluate().isNotEmpty &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty,
+      '超星音视频题页完成加载',
+    );
+    await tester.tap(readMedia);
+    await _waitFor(tester, find.textContaining('说话人 1： Where is the library?'));
+    expect(find.textContaining('说话人 2： By the river.'), findsOneWidget);
+    expect(find.textContaining('Lin： See you later.'), findsOneWidget);
+    expect(uploads.single, contains('RIFF'));
+    await tester.tap(find.widgetWithText(TextButton, '关闭'));
+    await tester.pumpAndSettle();
+    final script = await rootBundle.loadString('assets/answer.js');
+    final rows = parseWebValue(
+      await browser.evaluateJavascript(
+        source: '($script)({site: "chaoxing", operation: "collect"})',
+      ),
+    ) as List;
+    expect(rows.map((row) => row['prompt']), [
+      'What did the man say?',
+      'How did the woman respond?',
+      'Which word is a verb?',
+    ]);
+    expect(rows.map((row) => (row['clips'] as List).length), [1, 1, 0]);
+    final aiButton = find.byTooltip('AI 填答').hitTestable();
+    await tester.tap(
+      aiButton.evaluate().isEmpty ? find.text('AI 填答') : aiButton,
+    );
+    await _waitUntil(
+      tester,
+      () async => find.text('核对 1 项答案').evaluate().isNotEmpty,
+      '根据转写生成建议',
+      diagnostic: () async =>
+          '转写请求 ${uploads.length}，答题请求 ${prompts.length}，'
+          '页面反馈 ${tester.widgetList<SnackBar>(find.byType(SnackBar)).map((bar) => (bar.content as Text).data).toList()}。',
+    );
+    expect(prompts, hasLength(3));
+    expect(
+      prompts.singleWhere((prompt) => prompt.contains('What did the man say?')),
+      contains('说话人 2： By the river.'),
+    );
+    expect(
+      prompts.singleWhere(
+        (prompt) => prompt.contains('How did the woman respond?'),
+      ),
+      contains('说话人 2： By the river.'),
+    );
+    expect(
+      prompts.singleWhere((prompt) => prompt.contains('Which word is a verb?')),
+      isNot(contains('By the river.')),
+    );
+    expect(prompts, everyElement(isNot(contains('See you later.'))));
+    expect(uploads, hasLength(1));
+    expect(find.text('B. By the river.'), findsOneWidget);
+    expect(find.textContaining('0:04 · 说话人 2'), findsOneWidget);
+    expect(find.textContaining('Thank you.'), findsNothing);
+    await browser.evaluateJavascript(
+      source: 'window.addEventListener("message", e => { if (e.data?.fixtureTime) window.fixtureTime = e.data.fixtureTime; });',
+    );
+    await tester.ensureVisible(find.text('跳到原播放器'));
+    await tester.tap(find.text('跳到原播放器'));
+    await _waitFor(tester, find.text('已定位到 0:04。'));
+    await _waitUntil(tester, () async {
+      final time = parseWebValue(
+        await browser.evaluateJavascript(source: 'window.fixtureTime'),
+      );
+      return time is num && (time - 4.25).abs() < 0.05;
+    }, '原播放器跳到对白开始秒数');
+    await tester.tap(find.text('回到核对'));
+    await _waitFor(tester, find.text('重播这句'));
+    await tester.ensureVisible(find.text('重播这句'));
+    await tester.tap(find.text('重播这句'));
+    await _waitUntil(
+      tester,
+      () async =>
+          find.textContaining('正在重播 0:04').evaluate().isNotEmpty ||
+          find.textContaining('请点击原播放器播放').evaluate().isNotEmpty,
+      '原播放器定位并请求重播',
+    );
+    await tester.tap(find.text('回到核对'));
+    await _waitFor(tester, find.text('填入原站'));
+    await browser.evaluateJavascript(
+      source: '''
+      const list = document.querySelector('#library-options');
+      list.prepend(list.lastElementChild);
+      list.children[0].querySelector('label').lastChild.textContent = 'A. By the river.';
+      list.children[1].querySelector('label').lastChild.textContent = 'B. By the school.';
+    ''',
+    );
+    await tester.tap(find.text('填入原站'));
+    await _waitUntil(
+      tester,
+      () async =>
+          await browser.evaluateJavascript(
+            source:
+                'document.querySelector("input[name=library]:checked")?.value',
+          ) ==
+          'B',
+      '根据转写填入建议',
+    );
+    await browser.loadUrl(urlRequest: URLRequest(url: WebUri('$chapter')));
+    List? adjacent;
+    await _waitUntil(tester, () async {
+      if ((await browser.getUrl())?.uriValue != chapter) return false;
+      adjacent = parseWebValue(
+        await browser.evaluateJavascript(
+          source: '($script)({site: "chaoxing", operation: "collect"})',
+        ),
+      ) as List?;
+      return adjacent?.length == 2;
+    }, '章节播放器旁的两道题');
+    expect(adjacent!.first['prompt'], contains('Transcript: The library'));
+    expect(adjacent!.first['clips'], hasLength(1));
+    expect(adjacent!.last['prompt'], 'Which word is a verb?');
+    expect(adjacent!.last['clips'], isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('超星批阅答案保存后用于重做，核对原值并拒绝跨次旧草稿', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-retry-');
     final session = await SchoolSession.open(profile);
@@ -368,6 +677,7 @@ void registerAnswerWebViewTests() {
         'oldWorkId': '00112233001122330011223300112233',
       },
     );
+    final otherWork = otherReview.replace(path: work.path);
     final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy');
     const stem = '<div class="Zy_TItle"><p>Complete the two words.</p></div>';
     const header =
@@ -398,6 +708,10 @@ void registerAnswerWebViewTests() {
           </div>
           <input name="tiankongsize99" type="hidden" value="2">
         </section>
+        <section class="TiMu"><p>Choose a word.</p>
+          <label><input type="radio" name="choice" value="A" checked>Historic</label>
+          <label><input type="radio" name="choice" value="B">Modern</label>
+        </section>
         <button type="submit">提交</button>
       </form></div>
       <script>
@@ -406,14 +720,44 @@ void registerAnswerWebViewTests() {
           event.preventDefault(); submitted++;
         };
       </script>''';
+    const selectedReview = '''
+      <div id="RightCon">
+        <div class="ceyan_name"><h3>同章节另一份测验</h3></div>
+        <section class="TiMu" id="question100" data="1">
+          <div class="Zy_TItle">选出饮品。</div>
+          <ul class="Zy_ulTop"><li>A. 水</li><li>B. 石头</li><li>C. 茶</li></ul>
+          <div class="correctAnswerBx"><p class="correctAnswer">正确答案：AC</p></div>
+        </section>
+        <section class="TiMu" id="question101" data="3">
+          <div class="Zy_TItle">石头是一种饮品。</div>
+          <ul class="Zy_ulBottom"><li>正确</li><li>错误</li></ul>
+          <div class="correctAnswer">正确答案：错误</div>
+        </section>
+      </div>''';
+    const selectedEditing = '''
+      <div id="RightCon"><form id="form1">
+        <section class="TiMu" id="question100" data="1">
+          <div class="Zy_TItle">选出饮品。</div>
+          <label><input type="checkbox" name="drink" value="tea">A. 茶</label>
+          <label><input type="checkbox" name="drink" value="stone">B. 石头</label>
+          <label><input type="checkbox" name="drink" value="water">C. 水</label>
+        </section>
+        <section class="TiMu" id="question101" data="3">
+          <div class="Zy_TItle">石头是一种饮品。</div>
+          <label><input type="radio" name="statement" value="false">错误</label>
+          <label><input type="radio" name="statement" value="true">正确</label>
+        </section>
+      </form></div>''';
     final fixture = {
       chapter:
           '<iframe src="$review" style="width:96%;height:380px"></iframe>'
+          '<div aria-hidden="true" style="height:1400px"></div>'
           '<iframe src="$otherReview" style="width:96%;height:380px"></iframe>',
       review: reviewed,
-      otherReview: reviewed.replaceAll('词形练习', '同章节另一份测验'),
+      otherReview: selectedReview,
       work: editing,
       nextWork: editing,
+      otherWork: selectedEditing,
     };
     final found = Completer<InAppWebViewController>();
     await tester.pumpWidget(
@@ -471,11 +815,17 @@ void registerAnswerWebViewTests() {
     await _waitUntil(tester, () async {
       final rows = await operate('collect', extra: {'includeFilled': true});
       return rows is List &&
-          rows.length == 2 &&
+          rows.length == 3 &&
           find.byType(LinearProgressIndicator).evaluate().isEmpty;
     }, '保留上次输入的重做页');
     final originalRows =
         await operate('collect', extra: {'includeFilled': true}) as List;
+    expect(originalRows.map((row) => row['kind']), [
+      'blank',
+      'blank',
+      'single',
+    ]);
+    expect((originalRows.last as Map)['choiceFilled'], isTrue);
     final blanks = originalRows
         .whereType<Map>()
         .map((row) => Blank.fromJson(Map<String, dynamic>.from(row)))
@@ -504,12 +854,18 @@ void registerAnswerWebViewTests() {
     await tester.tap(find.text('填入原站'));
     await _waitFor(tester, find.textContaining('已填入 1 个空'));
     expect(await evaluate(values), ['historic', 'oriental']);
+    expect(
+      await evaluate(
+        'document.querySelector("input[name=choice]:checked").value',
+      ),
+      'A',
+    );
     expect(await evaluate('window.submitted'), 0);
     await browser.loadUrl(urlRequest: URLRequest(url: WebUri('$nextWork')));
     await _waitUntil(tester, () async {
       final rows = await operate('collect', extra: {'includeFilled': true});
       return rows is List &&
-          rows.length == 2 &&
+          rows.length == 3 &&
           (rows.first as Map)['id'].toString().contains(':4:0:');
     }, '下一次作答的独立身份');
     expect(
@@ -546,6 +902,48 @@ void registerAnswerWebViewTests() {
         },
       ),
       isEmpty,
+    );
+    await browser.loadUrl(urlRequest: URLRequest(url: WebUri('$chapter')));
+    await _waitUntil(tester, () async {
+      final rows = await operate(
+        'review',
+        extra: {'targetQuizKey': '11:22:33:45'},
+      );
+      return rows is List &&
+          rows.length == 1 &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty;
+    }, '原章节的两个内嵌测验');
+    expect(
+      await operate('locateQuiz', extra: {'targetQuizKey': '11:22:33:45'}),
+      isTrue,
+    );
+    final visibleReviews = await operate('review') as List;
+    expect(visibleReviews, hasLength(1));
+    expect((visibleReviews.single as Map)['quizKey'], '11:22:33:45');
+    await tester.tap(find.byTooltip('获取答案'));
+    await _waitFor(tester, find.text('同章节另一份测验'));
+    expect(find.text('词形练习'), findsNothing);
+    expect(find.text('A. 水；C. 茶'), findsOneWidget);
+    expect(find.text('B. 错误'), findsOneWidget);
+    await tester.tap(find.text('返回题页'));
+    await browser.loadUrl(urlRequest: URLRequest(url: WebUri('$otherWork')));
+    await _waitUntil(tester, () async {
+      final rows = await operate('collect');
+      return rows is List &&
+          rows.length == 2 &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty;
+    }, '新测验的多选和判断题');
+    await tester.tap(find.byTooltip('获取答案'));
+    await _waitFor(tester, find.text('核对 2 项答案'));
+    expect(find.text('A. 茶\nC. 水'), findsOneWidget);
+    expect(find.text('A. 错误'), findsOneWidget);
+    await tester.tap(find.text('填入原站'));
+    await _waitFor(tester, find.textContaining('已填入 2 项答案'));
+    expect(
+      await evaluate(
+        '[...document.querySelectorAll("input:checked")].map(input => input.value)',
+      ),
+      ['tea', 'water', 'false'],
     );
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -596,7 +994,8 @@ void registerAnswerWebViewTests() {
     final browser = await found.future;
     await _waitFor(tester, find.text('公布答案与作答次数'));
     expect(find.textContaining('由课程设置决定'), findsOneWidget);
-    expect(find.textContaining('已在本机保存 0 个空'), findsOneWidget);
+    expect(find.textContaining('此测验尚未显示可读取的正确答案'), findsOneWidget);
+    expect(await PublishedReviewLibrary(profile).load(), isEmpty);
     expect(
       parseWebValue(
         await browser.evaluateJavascript(source: 'window.submitted'),
@@ -626,12 +1025,36 @@ void registerAnswerWebViewTests() {
     final laterAttempt = math.replace(queryParameters: {'attempt': '102'});
     final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy');
     final work = chapter.replace(path: '/mooc-ans/work/doHomeWorkNew');
+    final choices = work.replace(queryParameters: {'workId': '77'});
+    const choiceFixture = '''
+      <div id="RightCon"><form id="form1" onsubmit="window.submissions++;return false" action="/submit">
+        <div class="TiMu" id="multi"><div class="Zy_TItle">选出所有元音。</div>
+          <label><input type="checkbox" name="vowels" value="a">A. a</label>
+          <label><input type="checkbox" name="vowels" value="e">B. e</label>
+          <label id="consonant"><input type="checkbox" name="vowels" value="t">C. t</label>
+        </div>
+        <div class="TiMu" id="question29">
+          <div class="Zy_TItle"><span class="newZy_TItle">判断题</span>北京是中国的首都。</div>
+          <input id="answertype29" name="answertype29" type="hidden" value="3">
+          <input id="answer29" name="answer29" type="hidden">
+          <ul class="Zy_ulBottom">
+            <li onclick="document.querySelector('#answer29').value='true'">正确</li>
+            <li onclick="document.querySelector('#answer29').value='false'">错误</li>
+          </ul>
+        </div>
+        <div class="TiMu"><div class="Zy_TItle">选择颜色。</div>
+          <label><input id="red" type="radio" name="color" value="red">红色</label>
+          <label><input id="blue" type="radio" name="color" value="blue">蓝色</label>
+        </div>
+      </form></div><script>window.submissions=0;</script>
+    ''';
     final fixtures = {
       math: classvivaPage,
       firstAttempt: classvivaCheckPage,
       laterAttempt: classvivaCheckPage,
       chapter: '<iframe src="$work"></iframe>',
       work: chaoxingPage,
+      choices: choiceFixture,
     };
     final created = Completer<InAppWebViewController>();
     final intercepted = <String>{};
@@ -657,7 +1080,7 @@ void registerAnswerWebViewTests() {
     Future<Object?> operate(
       Site site,
       String operation, [
-      List<Map<String, String>>? answers,
+      List<Map<String, Object>>? answers,
     ]) => evaluate(
       '($answerScript)(${jsonEncode({'site': site.name, 'operation': operation, 'answers': ?answers})})',
     );
@@ -728,7 +1151,16 @@ void registerAnswerWebViewTests() {
     expect(original.prompt, contains('[题图 2：第二张]'));
     expect(original.prompt, isNot(contains('结果图')));
     expect(original.prompt, isNot(contains('检查图标')));
-    expect(await operate(Site.classviva, 'nativePreview'), 2);
+    final checkResult = await browser.callAsyncJavaScript(
+      functionBody:
+          'return await ($answerScript)({site:"classviva",operation:"nativePreview"});',
+    );
+    final checked = parseWebValue(checkResult?.value) as List;
+    expect(checked.map((row) => (row as Map)['status']), [
+      'passed',
+      'failed',
+      'passed',
+    ]);
     expect(await evaluate('window.checkedQuestions'), [
       'q1_WWpreview',
       'q3_WWpreview',
@@ -754,9 +1186,67 @@ void registerAnswerWebViewTests() {
       '原答案',
       '<测试>&',
     );
+    await browser.loadUrl(urlRequest: URLRequest(url: WebUri('$choices')));
+    late List<Blank> questions;
+    await _waitUntil(tester, () async {
+      final result = await operate(Site.chaoxing, 'collect');
+      if (result is! List || result.length != 3) return false;
+      questions = result
+          .map((row) => Blank.fromJson(Map<String, dynamic>.from(row as Map)))
+          .toList();
+      return true;
+    }, '超星多选、原站判断题和单选题');
+    expect(questions.map((question) => question.kind), [
+      'multiple',
+      'boolean',
+      'single',
+    ]);
+    DraftAnswer select(Blank question, List<int> picks) => DraftAnswer(
+      question,
+      '',
+      chosenOptions: picks.map((index) => question.options[index]).toList(),
+    );
+    final multi = select(questions[0], [0, 1]).toJson();
+    final judgment = select(questions[1], [0]).toJson();
+    final single = select(questions[2], [1]).toJson();
+    await evaluate(
+      "document.querySelector('#consonant').lastChild.textContent = 'C. x'",
+    );
+    expect(await operate(Site.chaoxing, 'fill', [multi]), 0);
+    expect(
+      await evaluate(
+        'document.querySelectorAll("#multi input:checked").length',
+      ),
+      0,
+    );
+    await evaluate(
+      "document.querySelector('#consonant').lastChild.textContent = 'C. t'; document.querySelector('#red').click();",
+    );
+    expect(await operate(Site.chaoxing, 'fill', [multi, judgment, single]), 2);
+    expect(
+      await evaluate(
+        '[...document.querySelectorAll("#multi input:checked")].map(input => input.value)',
+      ),
+      ['a', 'e'],
+    );
+    expect(
+      await evaluate('document.querySelector("#answer29").value === "true"'),
+      isTrue,
+    );
+    expect(
+      await evaluate(
+        'document.querySelector("input[name=color]:checked").value',
+      ),
+      'red',
+    );
+    expect(await evaluate('window.submissions'), 0);
   });
 
-  testWidgets('学习台预览题干，取消保留空白，确认后写入答案', (tester) async {
+  testWidgets('Classviva 填入后保留原生保存，最终提交返回 403 时可复制草稿', (tester) async {
+    const modelAnswer = '(3-exp(-2))/(exp(-2)-4)';
+    const formattedAnswer = '(3-e^(-2))/(e^(-2)-4)';
+    const modelRepair = '(exp(-2)-3)/(4-exp(-2))';
+    const formattedRepair = '(e^(-2)-3)/(4-e^(-2))';
     final profile = await Directory.systemTemp.createTemp('study-preview-');
     final session = await SchoolSession.open(profile);
     final ai = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -767,13 +1257,23 @@ void registerAnswerWebViewTests() {
         await utf8.decoder.bind(request).join(),
       ) as Map<String, dynamic>;
       final message = (payload['messages'] as List).last as Map;
-      prompts.add(message['content'] as String);
+      final prompt = message['content'] as String;
+      prompts.add(prompt);
       request.response.headers.contentType = ContentType.json;
       request.response.write(
         jsonEncode({
           'choices': [
             {
-              'message': {'content': '[{"id":1,"answer":"4"}]'},
+              'message': {
+                'content': jsonEncode([
+                  {
+                    'id': 1,
+                    'answer': prompt.contains('"previewError"')
+                        ? modelRepair
+                        : modelAnswer,
+                  },
+                ]),
+              },
             },
           ],
         }),
@@ -783,7 +1283,46 @@ void registerAnswerWebViewTests() {
     final math = Uri.https(
       'classviva.hkust-gz.edu.cn',
       '/mod/quiz/attempt.php',
+      {'attempt': '101'},
     );
+    final otherAttempt = math.replace(queryParameters: {'attempt': '102'});
+    final summary = math.replace(path: '/mod/quiz/summary.php');
+    final save = Uri.https(math.host, '/mod/quiz/processattempt.php');
+    final fixture = classvivaPage
+        .replaceFirst('2 + 2 =', '把 $modelAnswer 写成 e 的幂：')
+        .replaceFirst(
+          '<form id="responseform">',
+          '<form id="responseform" action="$save" method="post" enctype="multipart/form-data">'
+              '<input type="hidden" name="sesskey" value="fixture-session">'
+              '<input type="hidden" name="attempt" value="101">',
+        )
+        .replaceFirst(
+          '</form>',
+          '<button type="submit" id="save" name="next" value="1">保存答题</button></form>',
+        );
+    final summaryFixture =
+        '''
+      <form action="$save" method="post">
+        <input type="hidden" name="finishattempt" value="1">
+        <button type="submit" id="finish">提交全部答案</button>
+      </form>
+    ''';
+    String? copied;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+    late InAppWebViewController browser;
+    final requests = <String?>[];
+    final summaryLoads = <String?>[];
+    var rejectNextSummary = false;
     await tester.pumpWidget(
       MaterialApp(
         home: SchoolBrowser(
@@ -791,9 +1330,44 @@ void registerAnswerWebViewTests() {
           entry: math,
           store: PreviewStore(ai.port),
           environment: session.environment,
-          interceptRequest: (request) async => localPage(
-            '${request.url}' == math.toString() ? classvivaPage : null,
-          ),
+          onBrowserCreated: (created) => browser = created,
+          interceptRequest: (request) async {
+            final uri = request.url.uriValue;
+            if (uri == save) {
+              requests.add(request.method);
+              if (requests.length == 1) {
+                return localPage(
+                  '<script>location.replace(${jsonEncode('$summary')});</script>',
+                );
+              }
+              return WebResourceResponse(
+                data: utf8.encode(
+                  '<h1>403 Forbidden</h1><h4>Cyber Security</h4>',
+                ),
+                contentType: 'text/html',
+                contentEncoding: 'utf-8',
+                statusCode: 403,
+                reasonPhrase: 'Forbidden',
+              );
+            }
+            if (uri == summary) {
+              summaryLoads.add(request.method);
+              if (rejectNextSummary) {
+                rejectNextSummary = false;
+                return WebResourceResponse(
+                  statusCode: 403,
+                  reasonPhrase: 'Forbidden',
+                  contentType: 'text/html',
+                  data: utf8.encode('<p>Forbidden</p>'),
+                );
+              }
+              return localPage(summaryFixture);
+            }
+            if (uri == otherAttempt) {
+              return localPage('<p id="other-attempt">另一条作答记录</p>$fixture');
+            }
+            return localPage(uri == math ? fixture : null);
+          },
         ),
       ),
     );
@@ -819,26 +1393,221 @@ void registerAnswerWebViewTests() {
       () => webview.evaluate().isNotEmpty && ready.evaluate().isEmpty,
       '测试作答页未加载',
     );
+    Future<Object?> evaluate(String source) async =>
+        parseWebValue(await browser.evaluateJavascript(source: source));
+
+    const formData = '''
+      Object.fromEntries(new FormData(
+        document.getElementById('responseform'),
+        document.getElementById('save')
+      ))
+    ''';
+    const field = 'document.querySelector(\'[name="q1_AnSwEr0002"]\')';
+    expect(
+      await evaluate('''
+        (() => {
+          const input = $field;
+          input.focus();
+          const inserted = document.execCommand('insertText', false, ${jsonEncode(formattedAnswer)});
+          input.blur();
+          return inserted;
+        })()
+      '''),
+      isTrue,
+    );
+    final manual = await evaluate(formData);
+    expect(manual, {
+      'sesskey': 'fixture-session',
+      'attempt': '101',
+      'q1_AnSwEr0001': '2',
+      'q1_AnSwEr0002': formattedAnswer,
+      'next': '1',
+    });
+    await evaluate("$field.value = ''");
+
+    final answerScript = await rootBundle.loadString('assets/answer.js');
+    Future<Object?> operate(Map<String, Object?> args) => evaluate(
+      '($answerScript)(${jsonEncode({'site': 'classviva', ...args})})',
+    );
+    await evaluate('$field.maxLength = 5');
+    final blanks = await operate({'operation': 'collect'}) as List;
+    final blank = Map<String, dynamic>.from(blanks.single as Map);
+    expect(Blank.fromJson(blank).maxLength, 5);
+    await evaluate('$field.maxLength = 4');
+    expect(
+      await operate({
+        'operation': 'fill',
+        'reportFilled': true,
+        'answers': [
+          {...blank, 'value': '12345'},
+        ],
+      }),
+      isEmpty,
+    );
+    expect(await evaluate('$field.value'), '');
+    await evaluate('$field.removeAttribute("maxlength")');
+
     Future<void> showPreview() async {
       final button = generate.evaluate().isNotEmpty ? generate : largeGenerate;
       await tester.tap(button);
       await waitUntil(() => preview.evaluate().isNotEmpty, 'AI 预览未显示');
-      expect(find.textContaining('先计算两个算式'), findsOneWidget);
-      expect(find.text('4'), findsOneWidget);
+      expect(find.textContaining(modelAnswer), findsOneWidget);
+      expect(find.text(formattedAnswer), findsOneWidget);
     }
 
     await showPreview();
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
+    expect(await evaluate('$field.value'), '');
     await showPreview();
     expect(prompts, hasLength(2));
-    expect(prompts.every((prompt) => prompt.contains('2 + 2')), isTrue);
+    expect(prompts.every((prompt) => prompt.contains(modelAnswer)), isTrue);
     await tester.tap(find.text('填入原站'));
     await waitUntil(
       () => find.textContaining('已填入 1 个空').evaluate().isNotEmpty,
       'AI 确认写入后未反馈',
     );
+    expect(await evaluate(formData), manual);
+    await evaluate('''
+      document.querySelector('[name="q1_WWpreview"]').addEventListener('click', () => {
+        window.previewedAnswer = $field.value;
+        $field.closest('.local_testopaqueqe').insertAdjacentHTML('beforeend',
+          '<div class="outcome"><table class="attemptResults">' +
+          '<tr><td>2</td><td class="ResultsWithoutError">Preview</td></tr>' +
+          '<tr><td></td><td class="ResultsWithError">Invalid expression</td></tr>' +
+          '</table></div>');
+      });
+    ''');
+    await tester.tap(find.byTooltip('检查表达式'));
+    await _waitFor(tester, find.text('原站表达式预览'));
+    expect(find.textContaining('预览通过'), findsOneWidget);
+    expect(find.textContaining('原站报错'), findsOneWidget);
+    expect(await evaluate('window.previewedAnswer'), formattedAnswer);
+    expect(requests, isEmpty);
+    await tester.tap(find.text('重试失败项（1）'));
+    await _waitFor(tester, find.text(formattedRepair));
+    final retryPrompt = (jsonDecode(prompts.last) as List).single as Map;
+    final retryField = (retryPrompt['fields'] as List).single as Map;
+    expect(retryField['blank'], 2);
+    expect(retryField['currentExpression'], formattedAnswer);
+    expect(retryField['previewError'], contains('Invalid expression'));
+    expect(find.text('将替换原答案：$formattedAnswer'), findsOneWidget);
+    await tester.tap(find.text('填入原站'));
+    await _waitUntil(
+      tester,
+      () async => await evaluate('$field.value') == formattedRepair,
+      '仅修正预览失败的空',
+    );
+    await tester.pumpAndSettle();
+    final undo = find.byTooltip('撤销上次 AI 填入');
+    if (undo.evaluate().isNotEmpty) {
+      await tester.tap(undo);
+    } else {
+      await tester.tap(find.byTooltip('网页操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('撤销上次 AI 填入'));
+    }
+    await _waitUntil(
+      tester,
+      () async => await evaluate('$field.value') == formattedAnswer,
+      '撤销恢复原站表单',
+    );
+    expect(await evaluate(formData), manual);
+    expect(requests, isEmpty);
+    await evaluate('document.getElementById("save").click()');
+    await _waitUntil(
+      tester,
+      () async =>
+          ready.evaluate().isEmpty &&
+          (await browser.getUrl())?.uriValue == summary &&
+          await evaluate('!!document.getElementById("finish")') == true,
+      'Classviva 提交确认页',
+    );
+    expect(requests, ['POST']);
+    await evaluate('document.getElementById("finish").click()');
+    await _waitUntil(
+      tester,
+      () async => find.textContaining('HTTP 403').evaluate().isNotEmpty,
+      '最终提交的 403 横幅',
+      diagnostic: () async =>
+          '测试请求 $requests，确认页 $summaryLoads，当前地址 ${await browser.getUrl()}，'
+          '导航状态 ${await evaluate('performance.getEntriesByType("navigation")[0]?.responseStatus')}，'
+          '拒绝文档 ${await evaluate('document.title.includes("403") || document.body.textContent.includes("403 Forbidden")')}。',
+    );
+    expect(requests, ['POST', 'POST']);
+    final copy = find.text('复制填入的答案');
+    expect(copy, findsOneWidget);
+    await tester.tap(copy);
+    await _waitUntil(
+      tester,
+      () async => copied == '第 1 题 · 第 2 空  $formattedAnswer',
+      '复制当前作答记录的 AI 草稿',
+    );
+    final summaryLoadsBeforeRecovery = summaryLoads.length;
+    final returnButton = find.widgetWithText(TextButton, '回到测验页');
+    expect(returnButton.hitTestable(), findsOneWidget);
+    await tester.tap(returnButton);
+    await _waitUntil(
+      tester,
+      () async =>
+          summaryLoads.length > summaryLoadsBeforeRecovery &&
+          ready.evaluate().isEmpty &&
+          find.textContaining('HTTP 403').evaluate().isEmpty &&
+          (await browser.getUrl())?.uriValue == summary,
+      'Classviva 返回提交确认页',
+      diagnostic: () async =>
+          '当前地址 ${await browser.getUrl()}，确认页请求 $summaryLoads，'
+          '403 提示 ${find.textContaining('HTTP 403').evaluate().length}，'
+          '加载状态 ${ready.evaluate().length}，保存请求 $requests。',
+    );
+    expect(requests, ['POST', 'POST']);
+    expect(summaryLoads.last, 'GET');
+    Future<void> checkCopyAction({required bool available}) async {
+      final menu = find.byTooltip('网页操作');
+      if (menu.evaluate().isEmpty) {
+        expect(
+          find.byTooltip('复制 AI 草稿'),
+          available ? findsOneWidget : findsNothing,
+        );
+        return;
+      }
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.text('复制 AI 草稿'), available ? findsOneWidget : findsNothing);
+      Navigator.of(tester.element(find.text('重新载入网页'))).pop();
+      await tester.pumpAndSettle();
+    }
+
+    rejectNextSummary = true;
+    await browser.reload();
+    await _waitFor(tester, find.textContaining('HTTP 403'));
+    await tester.tap(returnButton);
+    await _waitUntil(
+      tester,
+      () async =>
+          ready.evaluate().isEmpty &&
+          find.textContaining('HTTP 403').evaluate().isEmpty &&
+          await evaluate('!!document.getElementById("finish")') == true,
+      '同一确认页恢复后清除 403',
+      diagnostic: () async =>
+          '当前地址 ${await browser.getUrl()}，确认页请求 $summaryLoads，保存请求 $requests，'
+          '403 横幅 ${find.textContaining("HTTP 403").evaluate().length}，加载 ${ready.evaluate().length}，'
+          '测试确认表单 ${await evaluate('!!document.getElementById("finish")')}。',
+    );
+    expect(requests, ['POST', 'POST']);
+    await checkCopyAction(available: true);
+    await browser.loadUrl(urlRequest: URLRequest(url: WebUri('$otherAttempt')));
+    await _waitUntil(
+      tester,
+      () async =>
+          ready.evaluate().isEmpty &&
+          (await browser.getUrl())?.uriValue == otherAttempt &&
+          await evaluate('!!document.getElementById("other-attempt")') == true,
+      'Classviva 另一条作答记录',
+    );
+    await checkCopyAction(available: false);
     await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
   });
 
   testWidgets('超星跨域题图与课程 PDF 进入 AI 预览，缺图或缺依据的空不写入', (tester) async {

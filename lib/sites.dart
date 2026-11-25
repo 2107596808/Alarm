@@ -37,14 +37,13 @@ typedef ReadCookies = Future<List<Cookie>> Function(Uri url);
 typedef WriteCookies = Future<void> Function(Uri url, List<Cookie> cookies);
 
 class SiteHttp {
-  SiteHttp(this.site, this.readCookies);
+  SiteHttp(this.site, this.readCookies, this.writeCookies);
   final Site site;
   final ReadCookies readCookies;
-  WriteCookies? writeCookies;
+  final WriteCookies writeCookies;
   final _http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 10)
     ..userAgent = schoolUserAgent;
-  final Map<String, Map<String, Cookie>> _renewed = {};
   static const _timeout = Duration(seconds: 14);
 
   void close() => _http.close(force: true);
@@ -76,16 +75,8 @@ class SiteHttp {
           request.headers.set('Origin', url.origin);
         }
       }
-      final cookies = {
-        for (final cookie in await readCookies(url).timeout(_timeout))
-          cookie.name: cookie,
-        ...?_renewed[url.host],
-      };
-      request.cookies.addAll(
-        cookies.values.where(
-          (cookie) => cookie.expires?.isBefore(DateTime.now()) != true,
-        ),
-      );
+      // The WebView cookie store applies domain, path, expiry and deletions.
+      request.cookies.addAll(await readCookies(url).timeout(_timeout));
       if (form != null) {
         request.headers.contentType = ContentType(
           'application',
@@ -100,13 +91,7 @@ class SiteHttp {
       }
       final response = await request.close().timeout(_timeout);
       if (response.cookies.isNotEmpty) {
-        await writeCookies?.call(url, response.cookies);
-      }
-      final jar = _renewed.putIfAbsent(url.host, () => {});
-      for (final cookie in response.cookies) {
-        if (cookie.path == null || cookie.path == '/' || cookie.path == '') {
-          jar[cookie.name] = cookie;
-        }
+        await writeCookies(url, response.cookies);
       }
       final location = response.headers.value(HttpHeaders.locationHeader);
       if (response.statusCode >= 300 &&
@@ -151,6 +136,13 @@ bool isLoginUrl(Site site, Uri url) => switch (site) {
     url.host.startsWith('passport') ||
         url.path == '/login' ||
         url.path.startsWith('/login/'),
+  Site.unipus =>
+    url.host == 'sso.unipus.cn' ||
+        url.path == '/login' ||
+        (const {'uai.unipus.cn', 'ucloud.unipus.cn'}.contains(url.host) &&
+            url.path == '/sso/index.html') ||
+        url.path.startsWith('/lms-backend/login') ||
+        url.path.startsWith('/cas-auth/login'),
 };
 
 class SiteSync {
@@ -159,34 +151,37 @@ class SiteSync {
     this.work = const [],
     this.failures = 0,
     this.workCount = 0,
+    this.excludedWork = const {},
   });
   final Timetable? timetable;
   final List<Work> work;
   final int failures;
   final int workCount;
+  final Set<String> excludedWork;
 }
 
 Future<List<T?>> readBatches<S, T>(
   Iterable<S> items,
   Future<T> Function(S) action, {
   void Function(Object)? failed,
+  void Function(List<T?>)? onBatch,
 }) async {
   final queue = items.toList();
   final results = <T?>[];
   for (var index = 0; index < queue.length; index += 3) {
-    results.addAll(
-      await Future.wait(
-        queue.skip(index).take(3).map((item) async {
-          try {
-            return await action(item);
-          } catch (error) {
-            if (error is SiteProblem && error.login) rethrow;
-            failed?.call(error);
-            return null;
-          }
-        }),
-      ),
+    final batch = await Future.wait(
+      queue.skip(index).take(3).map((item) async {
+        try {
+          return await action(item);
+        } catch (error) {
+          if (error is SiteProblem && error.login) rethrow;
+          failed?.call(error);
+          return null;
+        }
+      }),
     );
+    results.addAll(batch);
+    onBatch?.call(batch);
   }
   return results;
 }
@@ -487,6 +482,23 @@ Work parseClassvivaQuiz(Document document, Work item) {
   );
 }
 
+Future<SiteSync> syncClassvivaQuiz(SiteHttp http, Work item) async {
+  final page = item.url;
+  if (page == null ||
+      page.host != classvivaHost ||
+      !Site.classviva.permits(page) ||
+      page.path != '/mod/quiz/view.php' ||
+      page.queryParameters['id'] != item.id) {
+    throw const SiteProblem('请先同步 Classviva 课程目录，再刷新作业。');
+  }
+  return SiteSync(work: [await _readClassvivaQuiz(http, item)], workCount: 1);
+}
+
+Future<Work> _readClassvivaQuiz(SiteHttp http, Work item) async {
+  final page = await http.fetch(item.url!);
+  return parseClassvivaQuiz(page.document, item);
+}
+
 Future<SiteSync> syncClassviva(SiteHttp http) async {
   final dashboard = await http.fetch(Uri.https(classvivaHost, '/my/'));
   final document = dashboard.document;
@@ -505,7 +517,12 @@ Future<SiteSync> syncClassviva(SiteHttp http) async {
     failures++;
   } else {
     try {
-      await _enrolledClassvivaCourses(http, dashboard.url, keyMatch[1]!, courses);
+      await _enrolledClassvivaCourses(
+        http,
+        dashboard.url,
+        keyMatch[1]!,
+        courses,
+      );
     } catch (error) {
       if (error is SiteProblem && error.login) rethrow;
       failures++;
@@ -570,10 +587,11 @@ Future<SiteSync> syncClassviva(SiteHttp http) async {
     ))
       item.id: item,
   }.values.toList();
-  final details = await readBatches(tasks, (item) async {
-    final page = await http.fetch(item.url!);
-    return parseClassvivaQuiz(page.document, item);
-  }, failed: (_) => failures++);
+  final details = await readBatches(
+    tasks,
+    (item) => _readClassvivaQuiz(http, item),
+    failed: (_) => failures++,
+  );
   return SiteSync(
     work: [
       for (var index = 0; index < tasks.length; index++)
