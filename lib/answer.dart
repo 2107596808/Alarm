@@ -178,6 +178,16 @@ class AnswerPreview {
   final Map<Blank, String> skipped;
 }
 
+class AnswerCancellation {
+  HttpClient? _client;
+  bool _cancelled = false;
+
+  void cancel() {
+    _cancelled = true;
+    _client?.close(force: true);
+  }
+}
+
 Uri? aiEndpoint(String value) {
   final uri = Uri.tryParse(value.trim());
   if (uri == null ||
@@ -316,7 +326,9 @@ Future<AnswerPreview> draftAnswers(
   Map<String, MediaTranscript> transcripts = const {},
   Map<String, String> mediaErrors = const {},
   Map<String, String> expressionErrors = const {},
+  AnswerCancellation? cancellation,
 }) async {
+  if (cancellation?._cancelled == true) return const AnswerPreview([], {});
   final uri = aiEndpoint(settings.baseUrl);
   if (uri == null) throw const AiProblem('请填写有效的 AI 服务地址。');
   final groups = <String, List<Blank>>{};
@@ -384,6 +396,7 @@ Future<AnswerPreview> draftAnswers(
   if (batches.isEmpty) return AnswerPreview([], skipped);
 
   final http = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+  cancellation?._client = http;
   final results = <DraftAnswer>[];
   final corrections = site == Site.classviva
       ? expressionErrors
@@ -394,6 +407,9 @@ Future<AnswerPreview> draftAnswers(
       try {
         rows = await _ask(http, uri, settings, site, batch, corrections);
       } catch (error) {
+        if (cancellation?._cancelled == true) {
+          return const AnswerPreview([], {});
+        }
         final reason = switch (error) {
           AiProblem(:final status)
               when batch.first.question.images.isNotEmpty &&
@@ -407,6 +423,7 @@ Future<AnswerPreview> draftAnswers(
         skipped.addEntries(batch.map((field) => MapEntry(field.blank, reason)));
         continue;
       }
+      if (cancellation?._cancelled == true) return const AnswerPreview([], {});
       final used = <int>{};
       for (final row in rows.whereType<Map>()) {
         final index = row['id'];
@@ -441,7 +458,10 @@ Future<AnswerPreview> draftAnswers(
             skipped[field.blank] = 'AI 未给出不同的表达式。';
             continue;
           }
-          if (answer.length > field.blank.maxLength) continue;
+          if (answer.length > field.blank.maxLength) {
+            skipped[field.blank] = 'AI 答案超过 ${field.blank.maxLength} 个字符。';
+            continue;
+          }
         }
         final sources = field.question.sources;
         final cited = _indices(row['sourceIds'], sources.length);
@@ -509,6 +529,7 @@ Future<AnswerPreview> draftAnswers(
       }
     }
   } finally {
+    cancellation?._client = null;
     http.close(force: true);
   }
   final order = {for (final (index, blank) in blanks.indexed) blank: index};
@@ -576,6 +597,7 @@ Future<List<dynamic>> _ask(
       'id': index + 1,
       'blank': field.blank.number,
       'totalBlanks': field.blank.total,
+      if (!field.blank.isChoice) 'maxLength': field.blank.maxLength,
       if (expressionErrors[field.blank.id] case final error?) ...{
         'currentExpression': field.blank.existing,
         'previewError': error,
@@ -656,6 +678,7 @@ Future<List<dynamic>> _ask(
               '翻译题只给译文，作文题只给作文正文。遇到缺少信息或无法确定词形的填空，请省略该空。'
               '仅返回 JSON 数组，如 [{"id":1,"answer":"答案","sourceIds":[1]}]。'
               'answer 只写应写入该输入框的内容。单选、判断、多选使用 optionIds 数组代替 answer。'
+              '每个文本框的 answer 必须符合对应 fields 条目的 maxLength 限制，空格和标点也算在内。'
               '单选和判断只能选一个；多选列出所有正确选项。optionIds 使用本题 options 的数字 id。'
               'sourceIds 列出支持答案的资料编号，sourceQuotes 可附 [{"sourceId":1,"quote":"资料中逐字摘录"}]。'
               '有 transcriptSegments 时，把直接支持答案的条目 id 写入 transcriptIds，听力选择题必须引用这些编号。'

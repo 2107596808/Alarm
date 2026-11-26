@@ -1242,6 +1242,163 @@ void registerAnswerWebViewTests() {
     expect(await evaluate('window.submissions'), 0);
   });
 
+  testWidgets('超星章节任务点连线题匹配右栏并通过原站下拉框填答', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-matching-');
+    final session = await SchoolSession.open(profile);
+    final script = await rootBundle.loadString('assets/answer.js');
+    final quiz = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/doHomeWorkNew',
+      {
+        'courseId': '11',
+        'clazzid': '22',
+        'knowledgeid': '33',
+        'workId': '44',
+        'jobid': 'task-44',
+      },
+    );
+    const fixture = '''
+      <style>.chosen-results { display:none } .chosen-with-drop .chosen-results { display:block }</style>
+      <div id="RightCon"><form id="form1" onsubmit="window.submissions++;return false">
+        <div class="TiMu">
+          <div class="Zy_TItle"><span class="newZy_TItle">【连线题】</span>对应含义。</div>
+          <input type="hidden" id="answertype88" name="answertype88" value="11">
+          <ul class="firstUlList"><li class="groupTitile">左栏</li><li>write</li><li>read</li><li>walk</li><li>listen</li></ul>
+          <ul class="secondUlList"><li class="groupTitile">右栏</li>
+            <li><i>A</i><div>阅读</div></li><li id="right-b"><i>B</i><div>写作</div></li><li><i>C</i><div>步行</div></li>
+          </ul>
+          <ul class="thirdUlList">
+            <li class="lineOption"><select class="dept_select" name="line1">
+              <option value="-1">—请选择—</option><option value="A">A</option><option value="B">B</option><option value="C">C</option>
+            </select></li>
+            <li class="lineOption"><select class="dept_select" name="line2" style="display:none">
+              <option value="">请选择</option><option value="C">C</option><option value="A">A</option><option value="B">B</option>
+            </select><div class="chosen-container chosen-container-single">
+              <a class="chosen-single"><span>请选择</span></a>
+              <ul class="chosen-results"><li class="active-result" data-option-array-index="1">C</li>
+                <li class="active-result" data-option-array-index="2">A</li>
+                <li class="active-result" data-option-array-index="3">B</li></ul>
+            </div></li>
+            <li class="lineOption"><select class="dept_select" name="line3">
+              <option value="">请选择</option><option value="A">A</option><option value="B">B</option><option selected value="C">C</option>
+            </select></li>
+            <li class="lineOption"><select class="dept_select" name="line4" disabled>
+              <option value="">请选择</option><option value="A">A</option><option value="B">B</option><option value="C">C</option>
+            </select></li>
+          </ul>
+        </div>
+      </form></div>
+      <script>
+        window.submissions = 0;
+        window.changes = [];
+        const form = document.querySelector('form');
+        const widget = document.querySelector('.chosen-container');
+        widget.querySelector('.chosen-single').addEventListener('mousedown', () =>
+          widget.classList.toggle('chosen-with-drop'));
+        widget.addEventListener('mouseup', event => {
+          if (!event.target.matches('.active-result') || !widget.classList.contains('chosen-with-drop')) return;
+          const select = form.elements.line2;
+          select.selectedIndex = Number(event.target.dataset.optionArrayIndex);
+          widget.querySelector('.chosen-single span').textContent = select.value;
+          widget.classList.remove('chosen-with-drop');
+          select.dispatchEvent(new Event('change', {bubbles: true}));
+        });
+        form.addEventListener('change', event => changes.push(event.target.name));
+      </script>
+    ''';
+    final created = Completer<InAppWebViewController>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.chaoxing,
+          entry: quiz,
+          store: StudyStore(supportDirectory: profile),
+          environment: session.environment,
+          onBrowserCreated: created.complete,
+          interceptRequest: (request) async =>
+              localPage(request.url.uriValue == quiz ? fixture : null),
+        ),
+      ),
+    );
+    final browser = await created.future.timeout(const Duration(seconds: 20));
+    Future<Object?> evaluate(String source) async =>
+        parseWebValue(await browser.evaluateJavascript(source: source));
+    Future<Object?> operate(
+      String operation, [
+      Map<String, Object> extra = const {},
+    ]) => evaluate(
+      '($script)(${jsonEncode({'site': 'chaoxing', 'operation': operation, ...extra})})',
+    );
+
+    late List<Blank> fields;
+    await _waitUntil(tester, () async {
+      final rows = await operate('collect');
+      if (rows is! List || rows.length != 2) return false;
+      fields = rows
+          .map((row) => Blank.fromJson(Map<String, dynamic>.from(row as Map)))
+          .toList();
+      return true;
+    }, '超星连线题两个未答项');
+    expect(fields.map((field) => field.number), [1, 2]);
+    expect(fields.map((field) => field.group).toSet(), hasLength(1));
+    expect(fields.first.total, 4);
+    expect(fields.first.prompt, contains('左栏第 2 项：read'));
+    expect(fields.first.options.map((option) => option.text), [
+      '阅读',
+      '写作',
+      '步行',
+    ]);
+
+    final drafts = <String, Object>{
+      'answers': [
+        DraftAnswer(
+          fields[0],
+          '',
+          chosenOptions: [fields[0].options[1]],
+        ).toJson(),
+        DraftAnswer(
+          fields[1],
+          '',
+          chosenOptions: [fields[1].options[0]],
+        ).toJson(),
+      ],
+    };
+    await evaluate(
+      'document.querySelector("#right-b div").textContent = "选项已变";',
+    );
+    expect(await operate('fill', drafts), 0);
+    await evaluate('''
+      const right = document.querySelector('#right-b');
+      right.querySelector('div').textContent = '写作';
+      right.parentNode.prepend(right);
+    ''');
+    expect(await operate('fill', drafts), 2);
+    expect(
+      await evaluate(
+        'Array.from(new FormData(document.querySelector("form")).values()).slice(1)',
+      ),
+      ['B', 'A', 'C'],
+    );
+    expect(
+      await evaluate(
+        'document.querySelector(".chosen-single span").textContent',
+      ),
+      'A',
+    );
+    expect(await evaluate('window.changes'), ['line1', 'line2']);
+    expect(await operate('fill', drafts), 0);
+    expect(await evaluate('window.submissions'), 0);
+    expect(await operate('collect', {'includeFilled': true}), hasLength(3));
+
+    await evaluate('''
+      const url = new URL(location.href);
+      url.searchParams.delete('jobid');
+      history.replaceState(null, '', url);
+    ''');
+    expect(await operate('collect', {'includeFilled': true}), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Classviva 填入后保留原生保存，最终提交返回 403 时可复制草稿', (tester) async {
     const modelAnswer = '(3-exp(-2))/(exp(-2)-4)';
     const formattedAnswer = '(3-e^(-2))/(e^(-2)-4)';

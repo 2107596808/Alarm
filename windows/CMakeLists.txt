@@ -59,6 +59,38 @@ include(flutter/generated_plugins.cmake)
 if(MSVC AND TARGET flutter_inappwebview_windows_plugin)
   target_compile_definitions(flutter_inappwebview_windows_plugin PRIVATE
     _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+
+  set(WEBVIEW_PLUGIN_TARGET flutter_inappwebview_windows_plugin)
+  get_target_property(WEBVIEW_PLUGIN_DIR ${WEBVIEW_PLUGIN_TARGET} SOURCE_DIR)
+  get_target_property(WEBVIEW_PLUGIN_SOURCES ${WEBVIEW_PLUGIN_TARGET} SOURCES)
+  set(WEBVIEW_PERMISSION_SOURCE "in_app_webview/in_app_webview.cpp")
+  set(WEBVIEW_PERMISSION_PATH "${WEBVIEW_PLUGIN_DIR}/${WEBVIEW_PERMISSION_SOURCE}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${WEBVIEW_PERMISSION_PATH}")
+  file(READ "${WEBVIEW_PERMISSION_PATH}" WEBVIEW_IMPLEMENTATION)
+  set(WEBVIEW_PERMISSION_HOOK "          failedAndLog(args->get_PermissionKind(&resource));")
+  string(FIND "${WEBVIEW_IMPLEMENTATION}" "${WEBVIEW_PERMISSION_HOOK}" WEBVIEW_PERMISSION_OFFSET)
+  if(WEBVIEW_PERMISSION_OFFSET EQUAL -1 OR
+     NOT WEBVIEW_PERMISSION_SOURCE IN_LIST WEBVIEW_PLUGIN_SOURCES)
+    message(FATAL_ERROR "Check the WebView2 microphone permission hook against the updated plugin.")
+  endif()
+  string(REPLACE "${WEBVIEW_PERMISSION_HOOK}" "${WEBVIEW_PERMISSION_HOOK}
+          if (resource == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE) {
+            wil::com_ptr<ICoreWebView2PermissionRequestedEventArgs3> scopedPermission;
+            if (FAILED(args->QueryInterface(IID_PPV_ARGS(&scopedPermission))) ||
+                FAILED(scopedPermission->put_SavesInProfile(FALSE))) {
+              failedLog(args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY));
+              failedLog(deferral->Complete());
+              return S_OK;
+            }
+          }" WEBVIEW_IMPLEMENTATION "${WEBVIEW_IMPLEMENTATION}")
+  set(WEBVIEW_SCOPED_PERMISSION_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/in_app_webview_permissions.cpp")
+  file(GENERATE OUTPUT "${WEBVIEW_SCOPED_PERMISSION_SOURCE}" CONTENT "${WEBVIEW_IMPLEMENTATION}")
+  list(REMOVE_ITEM WEBVIEW_PLUGIN_SOURCES "${WEBVIEW_PERMISSION_SOURCE}")
+  set_property(TARGET ${WEBVIEW_PLUGIN_TARGET} PROPERTY SOURCES "${WEBVIEW_PLUGIN_SOURCES}")
+  target_sources(${WEBVIEW_PLUGIN_TARGET} PRIVATE "${WEBVIEW_SCOPED_PERMISSION_SOURCE}")
+  target_include_directories(${WEBVIEW_PLUGIN_TARGET} PRIVATE
+    "${WEBVIEW_PLUGIN_DIR}/in_app_webview")
 endif()
 
 

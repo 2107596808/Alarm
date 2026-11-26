@@ -477,10 +477,14 @@ void main() {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     final prompts = <String>[];
+    final fieldsSeen = <Map>[];
     server.listen((request) async {
       final payload =
           jsonDecode(await utf8.decoder.bind(request).join()) as Map;
       prompts.add(payload['messages'][0]['content'] as String);
+      final groups =
+          jsonDecode(payload['messages'][1]['content'] as String) as List;
+      fieldsSeen.add((groups.last['fields'] as List).single as Map);
       request.response.write(
         jsonEncode({
           'choices': [
@@ -506,9 +510,12 @@ void main() {
     final chaoxing = await draftAnswers(settings, Site.chaoxing, blanks);
 
     expect(prompts.first, contains('自然指数写成 e^(...)'));
+    expect(prompts, everyElement(contains('maxLength')));
+    expect(fieldsSeen.map((field) => field['maxLength']), [8, 8]);
     expect(prompts.last, isNot(contains('WeBWorK')));
     expect(classviva.answers.map((answer) => answer.value), examples.values);
     expect(classviva.skipped.keys, [blanks.last]);
+    expect(classviva.skipped[blanks.last], contains('超过 8 个字符'));
     expect(chaoxing.answers.map((answer) => answer.value), input);
   });
 

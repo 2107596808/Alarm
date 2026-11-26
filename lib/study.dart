@@ -283,6 +283,7 @@ class StudyData {
   Timetable? timetable;
   final Map<String, Work> work = {};
   final Map<Site, DateTime> synced = {};
+  final Map<String, DateTime> _localDeadlines = {};
   final List<Notice> notices = [];
   final Set<String> read = {};
 
@@ -343,19 +344,58 @@ class StudyData {
       );
     }
     mergeWork(next.values);
+    if (site == Site.unipus) {
+      for (final key in _localDeadlines.keys.toList()) {
+        if (work.containsKey(key)) continue;
+        _removeDeadlineNotice(key, _localDeadlines.remove(key)!);
+      }
+    }
   }
 
   void mergeWork(Iterable<Work> incoming) {
     for (final item in incoming) {
       final prior = work[item.key];
-      work[item.key] = item.stale && prior != null
+      final updated = item.stale && prior != null
           ? prior.markStale(listing: item)
           : item;
+      work[item.key] = updated;
+      if (_localDeadlines[item.key] case final local?) {
+        final previousDue = prior?.due ?? local;
+        if (!(updated.due ?? local).isAtSameMomentAs(previousDue) ||
+            (!updated.needsAttention && !updated.needsStatusCheck)) {
+          _removeDeadlineNotice(item.key, previousDue);
+        }
+      }
     }
   }
 
+  DateTime? localDeadline(Work item) => _localDeadlines[item.key];
+
+  void setLocalDeadline(Work item, DateTime? due, DateTime now) {
+    final current = work[item.key];
+    if (current == null || current.site != Site.unipus) return;
+    final previous = _localDeadlines.remove(current.key);
+    if (due != null) _localDeadlines[current.key] = due.toUtc();
+    if (previous != null &&
+        current.due == null &&
+        due?.isAtSameMomentAs(previous) != true) {
+      _removeDeadlineNotice(current.key, previous);
+    }
+    checkDeadlines(now, site: Site.unipus);
+  }
+
+  void _removeDeadlineNotice(String workKey, DateTime due) {
+    final id = _deadlineNoticeId(workKey, due);
+    notices.removeWhere((notice) => notice.id == id);
+    read.remove(id);
+  }
+
+  String _deadlineNoticeId(String workKey, DateTime due) =>
+      'due:$workKey:${due.millisecondsSinceEpoch}';
+
   DateTime? reminderDeadline(Work item, DateTime now) {
     if (item.due != null) return item.due;
+    if (item.site == Site.unipus) return localDeadline(item);
     if (item.site != Site.chaoxing) return null;
     final hint = _chapterDate.firstMatch(item.dateHint ?? '');
     if (hint == null) return null;
@@ -395,6 +435,9 @@ class StudyData {
 
   String deadlineLabel(Work item, DateTime now) {
     if (item.due case final due?) return formatChina(due);
+    if (localDeadline(item) case final local?) {
+      return '本地截止 ${formatChina(local)}';
+    }
     final hint = item.dateHint;
     if (hint == null) return '无明确截止时间';
     final deadline = reminderDeadline(item, now);
@@ -413,7 +456,7 @@ class StudyData {
         continue;
       }
       final deadline = reminderDeadline(item, now)!;
-      final id = 'due:${item.key}:${deadline.millisecondsSinceEpoch}';
+      final id = _deadlineNoticeId(item.key, deadline);
       final index = positions[id];
       final title = item.needsStatusCheck
           ? '${item.title}即将截止，请确认完成状态'
@@ -453,6 +496,10 @@ class StudyData {
     'synced': synced.map(
       (site, date) => MapEntry(site.name, date.toIso8601String()),
     ),
+    if (_localDeadlines.isNotEmpty)
+      'localDeadlines': _localDeadlines.map(
+        (key, date) => MapEntry(key, date.toIso8601String()),
+      ),
     'notices': notices.map((notice) => notice.toJson()).toList(),
     'read': read.toList(),
   };
@@ -474,6 +521,19 @@ class StudyData {
             : null,
       );
       model.work[item.key] = item;
+    }
+    if (data['localDeadlines'] case final Map deadlines) {
+      for (final MapEntry(:key, :value) in deadlines.entries) {
+        if (key is! String ||
+            value is! String ||
+            model.work[key]?.site != Site.unipus) {
+          continue;
+        }
+        final due = DateTime.tryParse(value);
+        if (due != null && due.year >= 1999 && due.year <= 2100) {
+          model._localDeadlines[key] = due.toUtc();
+        }
+      }
     }
     (data['synced'] as Map<String, dynamic>? ?? {}).forEach((name, value) {
       model.synced[Site.values.byName(name)] = DateTime.parse(value as String);

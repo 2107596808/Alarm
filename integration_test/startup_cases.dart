@@ -112,7 +112,8 @@ void registerStartupTests() {
       DateTime.now(),
       '',
       onUnipusRefresh: (target) async {
-        loads.add(target.id);
+        expect(target, isNotNull);
+        loads.add(target!.id);
         if (loads.length == 1) await gate.future;
         return SiteSync(work: [target], workCount: 1);
       },
@@ -161,6 +162,131 @@ void registerStartupTests() {
     await _waitFor(tester, () => loads.length == 3, '两份作业的局部刷新完成');
     expect(loads, [works.first.id, works.first.id, works.last.id]);
     expect(fixture.started, {Site.unipus});
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('打开缓存作业打断全量同步，返回后先刷新本题再恢复全量', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-full-queue-');
+    final seed = StudyStore(supportDirectory: profile);
+    final snapshot = await seed.open();
+    for (final site in Site.values.where((site) => site != Site.unipus)) {
+      snapshot.synced[site] = DateTime.now();
+    }
+    final work = Work(
+      id: '2030:course-v2:test:u1',
+      site: Site.unipus,
+      title: '缓存必修练习',
+      course: '英语',
+      state: WorkState.pending,
+      url: Uri.https(
+        'uai.unipus.cn',
+        '/app/cmgt/resource-detail/2030',
+      ).replace(fragment: 'study-unit-u1'),
+    );
+    snapshot.mergeWork([work]);
+    await seed.save(snapshot);
+    final gate = Completer<void>();
+    final reads = <String>[];
+    final fixture = _StartupFixture(
+      DateTime.now(),
+      '',
+      onUnipusRefresh: (target) async {
+        reads.add(target?.id ?? 'full');
+        if (reads.length == 1) {
+          await gate.future;
+          return const SiteSync();
+        }
+        return SiteSync(work: [work], workCount: 1);
+      },
+    );
+    await tester.pumpWidget(
+      StudyApp(
+        home: StudyHome(
+          store: StudyStore(supportDirectory: profile),
+          siteClient: fixture.connect,
+          unipusReader: fixture.unipus,
+          interceptBrowserRequest: (_) async => _browserPage(),
+        ),
+      ),
+    );
+    final row = find.widgetWithText(ListTile, work.title);
+    final browser = find.byType(SchoolBrowser);
+    await _waitFor(tester, () => reads.isNotEmpty, '首轮全量同步', settle: false);
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await _waitFor(
+      tester,
+      () => browser.evaluate().isNotEmpty,
+      '缓存作业页',
+      settle: false,
+    );
+    expect(tester.widget<SchoolBrowser>(browser).entry, work.url);
+    expect(reads, ['full']);
+    Navigator.of(tester.element(browser)).pop();
+    await _waitFor(
+      tester,
+      () => browser.evaluate().isEmpty,
+      '返回工作台',
+      settle: false,
+    );
+    gate.complete();
+    await _waitFor(tester, () => reads.length == 3, '局部及全量同步');
+    expect(reads, ['full', work.id, 'full']);
+    expect(row, findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('窄屏可为 U校园必修单元设置并清除本地截止时间', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final profile = await Directory.systemTemp.createTemp('study-local-due-');
+    final seed = StudyStore(supportDirectory: profile);
+    final snapshot = await seed.open();
+    for (final site in Site.values) {
+      snapshot.synced[site] = DateTime.now();
+    }
+    const work = Work(
+      id: 'fixture-local-due',
+      site: Site.unipus,
+      title: '必修单元',
+      course: '英语教材',
+      state: WorkState.pending,
+    );
+    snapshot.mergeWork([work]);
+    await seed.save(snapshot);
+    Future<void> launch() async {
+      await tester.pumpWidget(
+        StudyApp(
+          home: StudyHome(store: StudyStore(supportDirectory: profile)),
+        ),
+      );
+      await _tap(
+        tester,
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text(Shelf.work.label),
+        ),
+      );
+    }
+
+    final control = find.byTooltip('本地截止时间');
+    await launch();
+    await _waitFor(tester, () => control.evaluate().isNotEmpty, '截止时间菜单');
+    await _tap(tester, control);
+    await _tap(tester, find.text('设置截止时间'));
+    await _tap(tester, find.text('下一步'));
+    await _tap(tester, find.text('保存'));
+    final displayed = find.textContaining('本地截止 ');
+    expect(displayed, findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await launch();
+    await _waitFor(tester, () => displayed.evaluate().isNotEmpty, '重启后的截止时间');
+    await _tap(tester, control);
+    await _tap(tester, find.text('清除本地截止时间'));
+    expect(find.textContaining('无明确截止时间'), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -577,7 +703,7 @@ class _StartupFixture {
 
   final Future<void>? classvivaWait;
   final Future<void>? chaoxingWait;
-  final Future<SiteSync> Function(Work)? onUnipusRefresh;
+  final Future<SiteSync> Function(Work?)? onUnipusRefresh;
   int classvivaReads = 0;
 
   final DateTime day;
@@ -606,7 +732,7 @@ class _StartupUnipusReader extends UnipusReader {
     Work? target,
   }) async {
     fixture.started.add(Site.unipus);
-    if (target != null && fixture.onUnipusRefresh != null) {
+    if (fixture.onUnipusRefresh != null) {
       return fixture.onUnipusRefresh!(target);
     }
     if (fixture.chapterDue == null) return const SiteSync();

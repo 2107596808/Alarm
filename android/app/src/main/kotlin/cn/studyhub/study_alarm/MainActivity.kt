@@ -1,5 +1,7 @@
 package cn.studyhub.study_alarm
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
@@ -18,6 +20,9 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 
 class MainActivity : FlutterActivity() {
+    private val microphoneRequestCode = 27318
+    private var microphoneResult: MethodChannel.Result? = null
+
     override fun onPause() {
         CookieManager.getInstance().flush()
         super.onPause()
@@ -30,6 +35,7 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "copyVisibleWebView" -> copyVisibleWebView(result)
+                    "requestMicrophonePermission" -> requestMicrophonePermission(result)
                     "readCookies" -> {
                         val url = call.argument<String>("url")
                         if (url == null) {
@@ -54,6 +60,42 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun requestMicrophonePermission(result: MethodChannel.Result) {
+        val permission = Manifest.permission.RECORD_AUDIO
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+            result.success(true)
+            return
+        }
+        if (microphoneResult != null || isFinishing || isDestroyed) {
+            result.success(false)
+            return
+        }
+        microphoneResult = result
+        requestPermissions(arrayOf(permission), microphoneRequestCode)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != microphoneRequestCode) return
+        val result = microphoneResult
+        microphoneResult = null
+        result?.success(
+            permissions.singleOrNull() == Manifest.permission.RECORD_AUDIO &&
+                grantResults.singleOrNull() == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+
+    override fun onDestroy() {
+        microphoneResult?.success(false)
+        microphoneResult = null
+        super.onDestroy()
     }
 
     private fun cookieHeaders(url: String): List<String> {

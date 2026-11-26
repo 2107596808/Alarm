@@ -256,7 +256,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     }
     final queue = refreshQueued[site];
     if (queue == null) return;
-    final next = queue.entries.first;
+    final next = queue.entries.firstWhere(
+      (entry) => entry.key != null,
+      orElse: () => queue.entries.first,
+    );
     queue.remove(next.key);
     if (queue.isEmpty) refreshQueued.remove(site);
     unawaited(sync(site, next.value));
@@ -433,10 +436,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     if (!ready || !mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final entry = page ?? Uri.parse(site.entry);
     if (!site.permits(entry) || !syncPaused.add(site)) return;
-    if (inFlight[site]?.target case final target?) {
-      _queueRefresh(site, target);
+    if (inFlight[site] case final running?) {
+      _queueRefresh(site, running.target);
+      running.cancel();
     }
-    inFlight[site]?.cancel();
     try {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -484,6 +487,40 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       readPublishedAnswers: readPublishedAnswers && resolved != null,
       refreshTarget: resolved == null ? null : data.work[work.key] ?? work,
     );
+  }
+
+  Future<void> _editLocalDeadline(Work work, {required bool edit}) async {
+    DateTime? due;
+    if (edit) {
+      final initial = chinaTime(data.localDeadline(work) ?? DateTime.now());
+      final date = await showDatePicker(
+        context: context,
+        initialDate: DateTime(initial.year, initial.month, initial.day),
+        firstDate: DateTime(2000),
+        lastDate: DateTime(2100),
+        helpText: '选择截止日期（北京时间）',
+        cancelText: '取消',
+        confirmText: '下一步',
+      );
+      if (date == null || !mounted) return;
+      final time = await showTimePicker(
+        context: context,
+        initialTime: TimeOfDay.fromDateTime(initial),
+        helpText: '选择截止时间（北京时间）',
+        cancelText: '取消',
+        confirmText: '保存',
+      );
+      if (time == null || !mounted) return;
+      due = DateTime.utc(
+        date.year,
+        date.month,
+        date.day,
+        time.hour,
+        time.minute,
+      ).subtract(const Duration(hours: 8));
+    }
+    setState(() => data.setLocalDeadline(work, due, DateTime.now()));
+    await persist();
   }
 
   Future<void> showNotices() async {
@@ -1168,6 +1205,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         ? ''
         : ' · ${work.score}/${work.maximum}';
     final due = data.deadlineLabel(work, now);
+    final localDue = data.localDeadline(work);
+    final canSetDeadline =
+        work.site == Site.unipus && (work.due == null || localDue != null);
     return ListTile(
       contentPadding: EdgeInsets.zero,
       title: Text(
@@ -1176,14 +1216,34 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontWeight: FontWeight.w600),
       ),
-      trailing: statusTag(
-        expired
-            ? '已截止'
-            : dueSoon
-            ? '临期 · ${work.status}'
-            : work.status,
-        pendingColor,
-        expired ? const Color(0xff994e25) : pine,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          statusTag(
+            expired
+                ? '已截止'
+                : dueSoon
+                ? '临期 · ${work.status}'
+                : work.status,
+            pendingColor,
+            expired ? const Color(0xff994e25) : pine,
+          ),
+          if (canSetDeadline)
+            PopupMenuButton<bool>(
+              enabled: ready,
+              tooltip: '本地截止时间',
+              icon: const Icon(Icons.event_outlined, size: 19),
+              onSelected: (edit) => _editLocalDeadline(work, edit: edit),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: true,
+                  child: Text(localDue == null ? '设置截止时间' : '修改本地截止时间'),
+                ),
+                if (localDue != null)
+                  const PopupMenuItem(value: false, child: Text('清除本地截止时间')),
+              ],
+            ),
+        ],
       ),
       onTap: ready ? () => openWork(work) : null,
       subtitle: Column(

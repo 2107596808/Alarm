@@ -19,22 +19,43 @@ final _courseId = RegExp(r'^course-v[23]:[\w+.-]{1,200}$');
 const unipusLessonScript = r'''
 (() => {
   if (location.origin !== 'https://ucontent.unipus.cn' ||
-      !location.pathname.endsWith('/pc.html')) return;
-  const key = () => {
-    const current = document.querySelector('.pc-header-task-activity');
-    const section = document.querySelector('.pc-header-tabs-container');
-    return JSON.stringify([location.pathname, location.hash, section?.textContent,
-      current?.textContent, [...(current?.parentElement?.children ?? [])].indexOf(current)]);
+      !location.pathname.endsWith('/pc.html') || window.studyAlarmUnipusTaskKey) return;
+  const text = node => node?.textContent.trim().replace(/\s+/g, ' ') || '';
+  const active = selector => {
+    const node = document.querySelector(selector);
+    return node ? [node.id, text(node), Array.from(node.parentElement.children).indexOf(node)] : null;
   };
-  let task = '', optional = false;
-  new MutationObserver(() => {
+  const key = () => JSON.stringify([
+    location.pathname, location.search, location.hash,
+    Array.from(document.querySelectorAll('.pc-break-crumb-text'), text),
+    active('.pc-header-tab-activity') ?? text(document.querySelector('.pc-header-tabs-container')),
+    active('.pc-header-task-activity')
+  ]);
+  let task = '', optional = false, current = key();
+  const update = () => {
+    const next = key();
     const marker = [...document.querySelectorAll('.pc-body-tip-disReuired, .pc-body-tip-reuired')]
       .find(node => node.getClientRects().length);
     if (marker) {
-      task = key();
+      task = next;
       optional = marker.classList.contains('pc-body-tip-disReuired');
     }
-  }).observe(document, {childList: true, subtree: true});
+    if (next === current) return;
+    current = next;
+    try {
+      for (let frame = window; frame !== top; frame = frame.parent) {
+        if (!frame.frameElement?.getClientRects().length) return;
+      }
+      top.flutter_inappwebview?.callHandler('studyAlarmUnipusTaskChanged')?.catch(() => {});
+    } catch {}
+  };
+  new MutationObserver(update).observe(document, {
+    subtree: true, childList: true, characterData: true,
+    attributes: true, attributeFilter: ['class', 'id', 'hidden', 'style']
+  });
+  window.addEventListener('hashchange', update);
+  window.addEventListener('popstate', update);
+  window.studyAlarmUnipusTaskKey = key;
   window.studyAlarmUnipusIsOptional = () => optional && key() === task;
 })();
 ''';
@@ -480,6 +501,7 @@ class UnipusReader {
   }) async {
     final timer = Stopwatch()..start();
     var selected = false;
+    var unmatched = false;
     final arguments = jsonEncode([course, unit]);
     while (timer.elapsed < timeout && cancelled?.call() != true) {
       final current = (await browser.getUrl())?.uriValue;
@@ -511,7 +533,8 @@ class UnipusReader {
             ''',
           ),
         );
-        if (record is Map) {
+        unmatched = record is Map && record['unmatched'] == true;
+        if (record is Map && !unmatched) {
           final status = record['status'];
           if (status == 401 || status == 403) {
             throw const SiteProblem('U校园需要重新登录或验证。', login: true);
@@ -526,6 +549,9 @@ class UnipusReader {
         }
       }
       await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    if (unmatched) {
+      throw const SiteProblem('U校园返回的进度无法与当前教材匹配，已保留上次同步记录。');
     }
     throw const SiteProblem('U校园课程目录未加载完成，请打开原站确认后重试。');
   }

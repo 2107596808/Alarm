@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:study_alarm/answer.dart';
 import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/school_session.dart';
 import 'package:study_alarm/study.dart';
@@ -15,9 +16,10 @@ const _home = 'uai.unipus.cn';
 const _content = 'ucontent.unipus.cn';
 const _directory = '/app/cmgt/resource-detail/2030';
 const _course = 'course-v2:test+textbook+1';
-const _progress =
-    'https://$_content/course/api/v2/course_progress/course-v2:runtime+textbook+1';
+const _runtime = 'course-v2:runtime+textbook+1';
+const _progress = 'https://$_content/course/api/v2/course_progress/$_runtime';
 const _catalog = '/api/cmgt/course/getHomeCourseListByStudent';
+const _detail = '/api/tla/courseStudy/courseDetail';
 const _unitsPage =
     '''
   <div id="course"></div>
@@ -28,6 +30,11 @@ const _unitsPage =
       request.open("GET", url);
       request.send();
     };
+    const bindCourse = new XMLHttpRequest();
+    bindCourse.open("POST", "$_detail");
+    bindCourse.send(JSON.stringify({
+      courseResourceId: 2030, resourceId: "$_course", courseInstanceId: "$_runtime"
+    }));
     for (const [unit, title] of [["u1", "Reading"], ["u2", "Writing"], ["u3", "Extra"]]) {
       const tab = document.createElement("button");
       tab.id = "id-" + unit + "-tab";
@@ -63,6 +70,68 @@ WebResourceResponse _response(
   ),
 );
 
+Future<Object?> _operate(
+  InAppWebViewController browser,
+  String script,
+  String operation, {
+  List<Map<String, Object?>>? answers,
+}) async {
+  final arguments = jsonEncode({
+    'site': 'unipus',
+    'operation': operation,
+    'answers': ?answers,
+  });
+  final result = await browser
+      .callAsyncJavaScript(functionBody: 'return await ($script)($arguments);')
+      .timeout(const Duration(seconds: 15));
+  expect(result?.error, isNull);
+  return parseWebValue(result?.value);
+}
+
+Future<void> _waitForExercise(
+  WidgetTester tester,
+  InAppWebViewController browser, {
+  String? path,
+}) async {
+  for (var attempt = 0; attempt < 100; attempt++) {
+    await tester.pump(const Duration(milliseconds: 100));
+    final result = await browser.evaluateJavascript(
+      source:
+          '${path == null ? '' : 'location.pathname === ${jsonEncode(path)} && '}'
+          'document.readyState !== "loading" && !!document.getElementById("submit")',
+    );
+    if (parseWebValue(result) == true) return;
+  }
+  fail('U校园测试题页未加载完成。');
+}
+
+Future<void> _waitForUi(
+  WidgetTester tester,
+  bool Function() ready,
+  String message,
+) async {
+  for (var attempt = 0; attempt < 100; attempt++) {
+    if (ready()) {
+      await tester.pump(const Duration(milliseconds: 300));
+      return;
+    }
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  fail('未看到$message');
+}
+
+List<Map<String, Object>> _drafts(List<Map> rows) => rows.map((row) {
+  final blank = Blank.fromJson(Map<String, dynamic>.from(row));
+  return DraftAnswer(
+    blank,
+    'A',
+    chosenOptions: [
+      if (blank.isChoice) blank.options.first,
+      if (blank.kind == 'multiple') blank.options.last,
+    ],
+  ).toJson();
+}).toList();
+
 void registerUnipusTests() {
   testWidgets('U校园 WebView 同步必修进度，部分失败保留上次状态', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-unipus-sync-');
@@ -85,10 +154,11 @@ void registerUnipusTests() {
                   教材封面
                 </button><span class="course-name">英语教材</span>
               </div></div>
-              <script>fetch("$_catalog");</script>
+              <script>fetch("$_catalog?fixture=unipus-sync", {cache: "no-store"});</script>
             ''');
           }
           if (url.path == _directory) return _response(_unitsPage);
+          if (url.path == _detail) return _response('{"code":1}', json: true);
           if (url.path == _catalog) {
             return _response('''
               {"code":1,"value":{"courseList":[{"courseResourceList":[
@@ -105,9 +175,11 @@ void registerUnipusTests() {
           }
           final result = unit == null
               ? const {
+                  'tutorialId': _runtime,
                   'units': {'u1': {}, 'u2': {}, 'u3': {}},
                 }
               : {
+                  'tutorialId': _runtime,
                   'unit_id': unit,
                   'leafs': {
                     'g1': {
@@ -170,7 +242,83 @@ void registerUnipusTests() {
     expect(kept.due, deadline);
     expect(kept.stale, isTrue);
     expect(data.work[first.work.first.key]?.stale, isFalse);
-    expect(methods, everyElement('GET'));
+    expect(methods.where((method) => method == 'POST'), hasLength(2));
+    expect(methods, everyElement(isIn(['GET', 'POST'])));
+  });
+
+  testWidgets('U校园进度拒绝无映射、错目录和冲突的教材标识', (tester) async {
+    final profile = await Directory.systemTemp.createTemp(
+      'study-unipus-binding-',
+    );
+    final session = await SchoolSession.open(profile);
+    final found = Completer<InAppWebViewController>();
+    var reportWrongTutorial = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.unipus,
+          entry: Uri.https(_home, _directory),
+          store: StudyStore(supportDirectory: profile),
+          environment: session.environment,
+          onBrowserCreated: found.complete,
+          interceptRequest: (request) async {
+            final url = request.url.uriValue;
+            if (url.path == _detail) return _response('{"code":1}', json: true);
+            if (url.host == _content) {
+              return _response(
+                jsonEncode({
+                  'code': 0,
+                  'rt': {
+                    'tutorialId': reportWrongTutorial ? _course : _runtime,
+                  },
+                }),
+                json: true,
+              );
+            }
+            return _response('<button id="submit">目录</button>');
+          },
+        ),
+      ),
+    );
+    final browser = await found.future;
+    await _waitForExercise(tester, browser);
+    await browser.evaluateJavascript(
+      source: await rootBundle.loadString('assets/unipus_progress.js'),
+    );
+    Future<Object?> record(String operation) async {
+      final result = await browser.callAsyncJavaScript(
+        functionBody:
+            '''
+          await ($operation);
+          await new Promise(resolve => setTimeout(resolve, 100));
+          return window.studyAlarmUnipusProgress("$_course", null);
+        ''',
+      );
+      expect(result?.error, isNull);
+      return parseWebValue(result?.value);
+    }
+
+    const overview = 'fetch("$_progress/student/default/", {cache:"no-store"})';
+    String mapping(int directory, String instance) =>
+        '''
+      fetch(new Request("https://$_home$_detail", {
+        method: "POST", body: JSON.stringify({
+          courseResourceId: $directory, resourceId: "$_course", courseInstanceId: "$instance"
+        })
+      }))
+    ''';
+    expect(await record(overview), {'unmatched': true});
+    expect(await record(mapping(2040, _runtime)), {'unmatched': true});
+    final matched = await record(mapping(2030, _runtime));
+    expect(matched, isA<Map>().having((row) => row['status'], 'status', 200));
+    reportWrongTutorial = true;
+    expect(await record(overview), {'unmatched': true});
+    reportWrongTutorial = false;
+    expect(await record(overview), matched);
+    expect(await record(mapping(2030, 'course-v2:other+textbook+1')), {
+      'unmatched': true,
+    });
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('U校园作业入口打开对应原站单元', (tester) async {
@@ -218,11 +366,17 @@ void registerUnipusTests() {
     const html = '''
       <div class="pc-header-tabs-container">While you listen</div>
       <div class="pc-header-task-activity">Task 3</div>
-      <div class="question-abs-question">
+      <main class="uls-sc question-abs-question">
         <p class="uls-directions">Listen to the conversation.</p>
-        <audio controls src="https://ucontent.cdn.unipus.cn/clip.mp3"></audio>
         <section class="uls-sc__question">
-          <div class="uls-sc__stem-card">What is his plan?</div>
+          <div class="uls-sc__stem-card">
+            <div class="uls-sc__material-audio">
+              <audio style="display:none" src="https://ucontent.cdn.unipus.cn/clip.mp3"></audio>
+              <button type="button">Play</button>
+            </div>
+            <div class="uls-sc__content-label">Plan for the weekend</div>
+            What is his plan?
+          </div>
           <div class="uls-sc__option" role="button" tabindex="0"><span class="uls-sc__option-text">Walk</span></div>
           <div class="uls-sc__option" role="button" tabindex="0"><span class="uls-sc__option-text">Drive</span></div>
         </section>
@@ -231,7 +385,7 @@ void registerUnipusTests() {
           <div class="uls-sc__option uls-judgment__option">True</div>
           <div class="uls-sc__option uls-judgment__option">False</div>
         </section>
-      </div>
+      </main>
       <div class="question-common-abs-choice multipleChoice">
         <p>Choose the two names.</p><div class="option-wrap">
           <div class="option isNotReview"><span class="caption">A</span><span class="content">Pat</span></div>
@@ -243,43 +397,255 @@ void registerUnipusTests() {
         <p>Pick a word.</p>
         <button type="button" class="uls-bc__option">music</button>
         <button type="button" class="uls-bc__option">noise</button>
-        The <span class="uls-bc__blank-slot" data-blank-index="0"><button class="uls-bc__blank">___</button></span> was pleasant.
+        The <span class="uls-bc__blank-slot" data-blank-index="0"><button type="button" class="uls-bc__blank">___</button></span> was pleasant.
       </div>
       <div class="uls-ds">
         <p>Choose a response.</p>
         <div class="uls-ds__candidate"><span class="uls-ds__candidate-label">A</span><span class="uls-ds__candidate-text">Good morning.</span></div>
         <div class="uls-ds__candidate"><span class="uls-ds__candidate-label">B</span><span class="uls-ds__candidate-text">Good night.</span></div>
-        <span class="uls-ds__blank-slot"><button class="uls-ds__select-trigger"><span class="uls-ds__select-value"></span></button></span>
+        <span class="uls-ds__blank-slot" data-blank-index="0"><span class="uls-ds__select-shell is-shared">
+          <button id="shared" type="button" class="uls-ds__select-trigger" aria-expanded="false"><span class="uls-ds__select-value"></span></button>
+        </span></span>
+      </div>
+      <div class="uls-ds">
+        <p>Choose the word for each gap.</p>
+        <span class="uls-ds__blank-slot" data-blank-index="0"><span class="uls-ds__select-shell">
+          <button id="place" type="button" class="uls-ds__select-trigger" aria-expanded="false"><span class="uls-ds__select-value"></span></button>
+        </span></span> was built
+        <span class="uls-ds__blank-slot" data-blank-index="1"><span class="uls-ds__select-shell">
+          <button id="when" type="button" class="uls-ds__select-trigger" aria-expanded="false"><span class="uls-ds__select-value"></span></button>
+        </span></span>.
       </div>
       <div class="question-abs-question">
-        Complete the dialogue with a letter. <input class="input-user-answer" maxlength="1">
-        <input class="input-user-answer" value="K" maxlength="1">
+        <div class="question-common-abs-material"><p>Ella practises after lunch.</p></div>
+        <div class="question-common-abs-textmatch">
+          <div class="input-wrapper">Complete the dialogue with a letter. <input maxlength="1"><input value="K" maxlength="1"></div>
+        </div>
       </div>
       <button id="submit">提交</button>
       <script>
         window.submitted = 0;
         document.getElementById("submit").onclick = () => window.submitted++;
-        document.querySelectorAll(".uls-sc__option,.option").forEach(element => {
+        document.querySelectorAll(".uls-sc__option").forEach(element => {
           element.onclick = () => element.classList.add("selected");
         });
+        const choices = document.querySelector(".option-wrap");
+        choices.addEventListener("click", event => {
+          const row = event.target.closest(".option");
+          if (!row) return;
+          setTimeout(() => {
+            row.classList.add("selected");
+            const replacements = [...choices.children].reverse().map((node, index) => {
+              const replacement = node.cloneNode(true);
+              replacement.querySelector(".caption").textContent = "ABC"[index];
+              return replacement;
+            });
+            choices.replaceChildren(...replacements);
+          }, 120);
+        });
+        const blank = document.querySelector(".uls-bc__blank");
+        blank.onclick = () => setTimeout(() => blank.classList.toggle("is-active"), 100);
         document.querySelectorAll(".uls-bc__option").forEach(element => {
           element.onclick = () => {
-            const blank = document.querySelector(".uls-bc__blank");
-            blank.textContent = element.textContent;
-            blank.classList.add("has-value");
+            if (!blank.classList.contains("is-active")) return;
+            setTimeout(() => {
+              blank.textContent = element.textContent;
+              blank.classList.replace("is-active", "has-value");
+              element.disabled = true;
+              element.classList.add("is-used");
+            }, 100);
           };
         });
-        document.querySelector(".uls-ds__select-trigger").onclick = () => {
-          for (const letter of ["A", "B"]) {
-            const item = document.createElement("button");
-            item.className = "uls-ds__menu-item";
-            item.textContent = letter;
-            item.onclick = () => {
-              document.querySelector(".uls-ds__select-value").textContent = letter;
-              document.querySelectorAll(".uls-ds__menu-item").forEach(row => row.remove());
-            };
-            document.body.append(item);
+        for (const [id, options, mobile] of [
+          ["shared", ["A", "B"], false],
+          ["place", ["The school", "The museum"], true],
+          ["when", ["in 1980", "in 1985"], false]
+        ]) {
+          const trigger = document.getElementById(id);
+          trigger.onclick = () => setTimeout(() => {
+            if (trigger.getAttribute("aria-expanded") === "true") {
+              document.querySelector(".uls-ds__menu--portal, .uls-ds__mobile-menu").remove();
+              trigger.setAttribute("aria-expanded", "false");
+              return;
+            }
+            const menu = document.createElement("div");
+            menu.className = mobile ? "uls-ds__mobile-menu" : "uls-ds__menu uls-ds__menu--portal";
+            for (const [index, value] of options.entries()) {
+              const item = document.createElement("button");
+              item.type = "button";
+              item.className = mobile ? "uls-ds__mobile-menu-item" : "uls-ds__menu-item";
+              if (mobile) {
+                item.innerHTML = '<span class="uls-ds__mobile-menu-label"></span><span class="uls-ds__mobile-menu-text"></span>';
+                item.firstElementChild.textContent = index + 1;
+                item.lastElementChild.textContent = value;
+              } else {
+                item.textContent = value;
+              }
+              item.onclick = () => setTimeout(() => {
+                trigger.firstElementChild.textContent = value;
+                trigger.setAttribute("aria-expanded", "false");
+                menu.remove();
+              }, 105);
+              menu.append(item);
+            }
+            document.body.append(menu);
+            trigger.setAttribute("aria-expanded", "true");
+          }, 95);
+        }
+      </script>
+    ''';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.unipus,
+          entry: Uri.https(_content, '/course/pc.html'),
+          store: StudyStore(supportDirectory: profile),
+          environment: session.environment,
+          onBrowserCreated: found.complete,
+          interceptRequest: (_) async => _response(html),
+        ),
+      ),
+    );
+    final browser = await found.future;
+    final script = await rootBundle.loadString('assets/answer.js');
+    Future<Object?> read(String source) async =>
+        parseWebValue(await browser.evaluateJavascript(source: source));
+    await _waitForExercise(tester, browser);
+    final projected = await _operate(browser, script, 'collect');
+    final rows = (projected as List).cast<Map>();
+    expect(rows.map((row) => row['kind']), [
+      'single',
+      'boolean',
+      'multiple',
+      'single',
+      'single',
+      'single',
+      'single',
+      'blank',
+    ]);
+    expect(rows[1]['clips'], rows[0]['clips']);
+    expect(rows[1]['prompt'], contains('Plan for the weekend'));
+    expect((rows[0]['clips'] as List).single['sources'], [
+      'https://ucontent.cdn.unipus.cn/clip.mp3',
+    ]);
+    expect(rows[2]['clips'], isEmpty);
+    expect(rows[5]['options'].map((option) => option['text']), [
+      'The school',
+      'The museum',
+    ]);
+    expect(rows[6]['options'].map((option) => option['text']), [
+      'in 1980',
+      'in 1985',
+    ]);
+    expect(rows[5]['group'], isNot(rows[6]['group']));
+    expect(rows.last['prompt'], contains('【第 2 空】'));
+    expect(rows.last['prompt'], contains('Ella practises after lunch.'));
+    expect(rows.last['clips'], isEmpty);
+    final filled = await _operate(
+      browser,
+      script,
+      'fill',
+      answers: _drafts(rows),
+    );
+    expect(filled, hasLength(8));
+    expect(
+      (filled as List).map((item) => item['complete']),
+      everyElement(isTrue),
+    );
+    expect(
+      await read(
+        '[...document.querySelectorAll(".option.selected .content")].map(node => node.textContent)',
+      ),
+      unorderedEquals(['Pat', 'Kim']),
+    );
+    expect(
+      await read(
+        '[...document.querySelectorAll(".uls-ds__select-value")].map(node => node.textContent)',
+      ),
+      ['A', 'The school', 'in 1980'],
+    );
+    expect(
+      await read('document.querySelector(".uls-bc__blank").textContent'),
+      'music',
+    );
+    expect(
+      await read(
+        '[...document.querySelectorAll("input")].map(input => input.value)',
+      ),
+      ['A', 'K'],
+    );
+    expect(await read('submitted'), 0);
+    expect(await _operate(browser, script, 'collect'), isEmpty);
+    await read('''document.body.insertAdjacentHTML('beforeend',
+      '<span class="pc-body-tip-disReuired">非必修</span>')''');
+    await tester.pump(const Duration(milliseconds: 100));
+    await read('document.querySelector(".pc-body-tip-disReuired").remove()');
+    expect(
+      (await read('($script)({site:"unipus",operation:"status"})')
+          as Map)['optional'],
+      isTrue,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('U校园同网址切换任务会拒绝旧草稿，部分填入逐项确认', (tester) async {
+    final profile = await Directory.systemTemp.createTemp(
+      'study-unipus-draft-',
+    );
+    final session = await SchoolSession.open(profile);
+    final found = Completer<InAppWebViewController>();
+    const html = '''
+      <div class="pc-header-tabs-container">
+        <span class="pc-header-tab-activity">Reading</span><span>Reading</span>
+      </div>
+      <div class="pc-header-task-activity">Task 1</div>
+      <section class="uls-sc__question">
+        <div class="uls-sc__stem-card">Choose an answer.</div>
+        <button type="button" class="uls-sc__option" onclick="selectAnswer(this)">Yes</button>
+        <button type="button" class="uls-sc__option" onclick="selectAnswer(this)">No</button>
+      </section>
+      <div class="uls-bc">
+        <button type="button" class="uls-bc__option is-used" disabled onclick="bankClicks++">taken</button>
+        <button type="button" class="uls-bc__option">available</button>
+        Add a word <span class="uls-bc__blank-slot"><button type="button" class="uls-bc__blank" onclick="bankClicks++">___</button></span>.
+      </div>
+      <div class="uls-ds">
+        Choose a reply.
+        <div class="uls-ds__candidate"><span class="uls-ds__candidate-label">A</span><span class="uls-ds__candidate-text">Yes.</span></div>
+        <div class="uls-ds__candidate"><span class="uls-ds__candidate-label">B</span><span class="uls-ds__candidate-text">No.</span></div>
+        <span class="uls-ds__blank-slot"><span class="uls-ds__select-shell is-shared">
+          <button id="trigger" type="button" class="uls-ds__select-trigger" aria-expanded="false"><span class="uls-ds__select-value"></span></button>
+        </span></span>
+      </div>
+      <div class="question-common-abs-fill-blank">
+        Write two letters. <input id="manual" maxlength="1"><input id="automatic" maxlength="1">
+      </div>
+      <button id="submit" type="button" onclick="submissions++">提交</button>
+      <script>
+        window.bankClicks = 0;
+        window.submissions = 0;
+        window.switchOnAnswer = false;
+        window.showTab = active => {
+          document.querySelectorAll(".pc-header-tabs-container span").forEach((node, index) => {
+            node.classList.toggle("pc-header-tab-activity", active === index);
+          });
+        };
+        window.selectAnswer = row => {
+          if (window.switchOnAnswer) {
+            showTab(1);
+          } else {
+            row.classList.add("selected");
           }
+        };
+        const trigger = document.getElementById("trigger");
+        trigger.onclick = () => {
+          trigger.setAttribute("aria-expanded", "true");
+          document.body.insertAdjacentHTML("beforeend", '<div class="uls-ds__menu--portal"><button type="button" class="uls-ds__menu-item">A</button></div>');
+          document.querySelector(".uls-ds__menu-item").onclick = event => {
+            trigger.firstElementChild.textContent = "B";
+            trigger.setAttribute("aria-expanded", "false");
+            event.currentTarget.parentElement.remove();
+          };
         };
       </script>
     ''';
@@ -299,68 +665,277 @@ void registerUnipusTests() {
     final script = await rootBundle.loadString('assets/answer.js');
     Future<Object?> read(String source) async =>
         parseWebValue(await browser.evaluateJavascript(source: source));
-    Object? projected;
-    for (var attempt = 0; attempt < 100; attempt++) {
-      await tester.pump(const Duration(milliseconds: 100));
-      projected = await read('($script)({site:"unipus",operation:"collect"})');
-      if (projected is List && projected.isNotEmpty) break;
-    }
-    final rows = (projected as List).cast<Map>();
-    expect(rows.map((row) => row['kind']), [
-      'single',
-      'boolean',
-      'multiple',
-      'single',
-      'single',
-      'blank',
-    ]);
-    expect(rows[1]['clips'], rows[0]['clips']);
-    expect((rows[0]['clips'] as List).single['sources'], [
-      'https://ucontent.cdn.unipus.cn/clip.mp3',
-    ]);
-    expect(rows.last['prompt'], contains('【第 2 空】'));
-    final answers = [
-      for (final row in rows)
-        {
-          'id': row['id'],
-          'prompt': row['prompt'],
-          'mediaKey': row['mediaKey'],
-          if (row['options'] case final List options) ...{
-            'choiceKind': row['kind'],
-            'optionSet': options.map((option) => option['key']).toList(),
-            'optionKeys': [
-              options.first['key'],
-              if (row['kind'] == 'multiple') options.last['key'],
-            ],
-          } else
-            'value': 'A',
-        },
-    ];
-    final filled = await browser.callAsyncJavaScript(
-      functionBody:
-          'return await ($script)({site:"unipus",operation:"fill",answers:${jsonEncode(answers)}});',
+    await _waitForExercise(tester, browser);
+    final rows = (await _operate(browser, script, 'collect') as List)
+        .cast<Map>();
+    expect(rows, hasLength(5));
+    final url = (await browser.getUrl())?.uriValue;
+    final drafts = _drafts(rows);
+    await read('showTab(1)');
+    expect((await browser.getUrl())?.uriValue, url);
+    expect(await _operate(browser, script, 'fill', answers: drafts), isEmpty);
+    expect(await read('document.querySelectorAll(".selected").length'), 0);
+    await read('showTab(0); switchOnAnswer = true;');
+    expect(await _operate(browser, script, 'fill', answers: drafts), isEmpty);
+    expect(await read('document.getElementById("automatic").value'), isEmpty);
+    await read(
+      'showTab(0); switchOnAnswer = false; document.getElementById("manual").value = "M";',
     );
-    expect(parseWebValue(filled?.value), 6);
+    expect(
+      await _operate(browser, script, 'fill', answers: drafts),
+      hasLength(2),
+    );
+    expect(await read('bankClicks'), 0);
     expect(
       await read(
-        '[...document.querySelectorAll("input")].map(input => input.value)',
+        'document.querySelector("#trigger .uls-ds__select-value").textContent',
       ),
-      ['A', 'K'],
+      'B',
     );
-    expect(await read('submitted'), 0);
+    expect(await read('document.getElementById("automatic").value'), 'A');
+    expect(await read('document.getElementById("manual").value'), 'M');
+    expect(await read('submissions'), 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('U校园同网址切题时取消 AI 连接，新任务能立即填答并报告部分选中', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-unipus-ai-');
+    final session = await SchoolSession.open(profile);
+    final store = StudyStore(supportDirectory: profile);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final staleClosed = Completer<void>();
+    final allowResponse = Completer<void>();
+    final prompts = <List>[];
+    Socket? staleSocket;
+    addTearDown(() async {
+      if (!allowResponse.isCompleted) allowResponse.complete();
+      staleSocket?.destroy();
+      await server.close(force: true);
+    });
+    server.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final prompt =
+          jsonDecode(payload['messages'][1]['content'] as String) as List;
+      prompts.add(prompt);
+      if (prompts.length == 1) {
+        staleSocket = await request.response.detachSocket(writeHeaders: false);
+        staleSocket!.listen((_) {}, onDone: staleClosed.complete);
+        return;
+      }
+      await allowResponse.future;
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': '[{"id":1,"optionIds":[1,2]}]'},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    await store.saveAi(
+      AiSettings('http://127.0.0.1:${server.port}', 'fixture', ''),
+    );
+    final found = Completer<InAppWebViewController>();
+    const html = '''
+      <nav class="pc-header-tabs-container">
+        <span class="pc-header-tab-activity">Task 1</span><span>Task 2</span>
+      </nav>
+      <main id="question"></main>
+      <button id="submit" onclick="window.submitted++">提交</button>
+      <script>
+        window.submitted = 0;
+        const question = document.getElementById("question");
+        question.innerHTML = '<div class="question-abs-question">Old prompt <input class="input-user-answer" maxlength="3"></div>';
+        window.nextTask = () => {
+          const tabs = document.querySelectorAll("nav span");
+          tabs[0].classList.remove("pc-header-tab-activity");
+          tabs[1].classList.add("pc-header-tab-activity");
+          question.innerHTML = `<div class="question-common-abs-choice multipleChoice">
+            <p>Choose the two names.</p>
+            <div class="option-wrap">
+              <div class="option isNotReview"><span class="content">Pat</span></div>
+              <div class="option isNotReview"><span class="content">Kim</span></div>
+            </div>
+          </div>`;
+          const [first, next] = question.querySelectorAll(".option");
+          first.onclick = () => {
+            first.classList.add("selected");
+            next.setAttribute("aria-disabled", "true");
+          };
+          next.onclick = () => next.classList.add("selected");
+        };
+      </script>
+    ''';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.unipus,
+          entry: Uri.https(_content, '/course/pc.html'),
+          store: store,
+          environment: session.environment,
+          onBrowserCreated: found.complete,
+          interceptRequest: (_) async => _response(html),
+        ),
+      ),
+    );
+    final browser = await found.future;
+    await _waitForExercise(tester, browser);
+    final url = await browser.getUrl();
+    final compact = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'AI 填答',
+    );
+    final wide = find.widgetWithText(FilledButton, 'AI 填答');
+    Finder generate() => compact.evaluate().isNotEmpty ? compact : wide;
+    bool enabled() => switch (generate().evaluate().firstOrNull?.widget) {
+      final FilledButton button => button.onPressed != null,
+      final IconButton button => button.onPressed != null,
+      _ => false,
+    };
+    await _waitForUi(tester, enabled, '可用的 AI 填答');
+    await tester.tap(generate());
+    await _waitForUi(tester, () => staleSocket != null, '待取消的模型连接');
+    expect((prompts.single.single['fields'] as List).single['maxLength'], 3);
+    await browser.evaluateJavascript(source: 'nextTask()');
+    expect(await browser.getUrl(), url);
+    await _waitForUi(tester, enabled, '切题后可用的 AI 填答');
+    await tester.tap(generate());
+    await _waitForUi(
+      tester,
+      () => prompts.length == 2 && staleClosed.isCompleted,
+      '新请求及旧连接关闭',
+    );
+    expect(prompts.last.single['question'], contains('Choose the two names.'));
+    expect((prompts.last.single['fields'] as List).single['maxLength'], isNull);
+    expect(enabled(), isFalse);
+    allowResponse.complete();
+    final preview = find.text('核对 1 项答案');
+    await _waitForUi(tester, () => preview.evaluate().isNotEmpty, '新题的答案核对');
+    await tester.tap(find.text('填入原站'));
+    final report = find.text('多选题部分填入');
+    await _waitForUi(tester, () => report.evaluate().isNotEmpty, '多选填入报告');
+    expect(find.text('原站已确认选中'), findsOneWidget);
+    expect(find.text('Pat'), findsOneWidget);
+    expect(find.text('待核对选项'), findsOneWidget);
+    expect(find.text('Kim'), findsOneWidget);
     expect(
-      await read('($script)({site:"unipus",operation:"collect"})'),
-      isEmpty,
+      parseWebValue(
+        await browser.evaluateJavascript(
+          source: '[...document.querySelectorAll(".selected .content")].map(node => node.textContent)',
+        ),
+      ),
+      ['Pat'],
     );
-    await read('''document.body.insertAdjacentHTML('beforeend',
-      '<span class="pc-body-tip-disReuired">非必修</span>')''');
-    await tester.pump(const Duration(milliseconds: 100));
-    await read('document.querySelector(".pc-body-tip-disReuired").remove()');
     expect(
-      (await read('($script)({site:"unipus",operation:"status"})')
-          as Map)['optional'],
-      isTrue,
+      parseWebValue(
+        await browser.evaluateJavascript(source: 'window.submitted'),
+      ),
+      0,
     );
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('U校园麦克风请求需要确认，切题会取消待授权请求', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-unipus-mic-');
+    final environment = Platform.isWindows
+        ? await WebViewEnvironment.create(
+            settings: WebViewEnvironmentSettings(
+              userDataFolder: profile.path,
+              additionalBrowserArguments: '--use-fake-device-for-media-stream',
+            ),
+          )
+        : null;
+    final found = Completer<InAppWebViewController>();
+    const html = '''
+      <nav><span class="pc-header-tab-activity">Task 1</span></nav>
+      <div class="oral-study-sentence">Read the sentence aloud.</div>
+      <button id="submit">提交</button>
+      <script>
+        window.record = () => {
+          document.body.dataset.record = "pending";
+          navigator.mediaDevices.getUserMedia({audio: true}).then(stream => {
+            document.body.dataset.record = stream.getAudioTracks().length ? "granted" : "empty";
+            stream.getTracks().forEach(track => track.stop());
+          }, error => document.body.dataset.record = error.name);
+        };
+      </script>
+    ''';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.unipus,
+          entry: Uri.https(_content, '/course/pc.html'),
+          store: StudyStore(supportDirectory: profile),
+          environment: environment,
+          onBrowserCreated: found.complete,
+          interceptRequest: (_) async => _response(html),
+        ),
+      ),
+    );
+    final browser = await found.future;
+    final prompt = find.text('允许 U校园使用麦克风？');
+    Future<void> expectRecording(String expected, {int attempts = 100}) async {
+      Object? status;
+      for (var attempt = 0; attempt < attempts; attempt++) {
+        status = parseWebValue(
+          await browser.evaluateJavascript(
+            source: 'document.body.dataset.record',
+          ),
+        );
+        if (status == expected) return;
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(status, expected);
+    }
+
+    Future<void> requestMicrophone() async {
+      await _waitForExercise(tester, browser);
+      await tester.pump(const Duration(milliseconds: 300));
+      await browser.evaluateJavascript(source: 'window.record()');
+      try {
+        await _waitForUi(tester, () => prompt.evaluate().isNotEmpty, '麦克风许可提示');
+      } catch (_) {
+        final state = await browser.evaluateJavascript(
+          source: 'JSON.stringify({state: document.body.dataset.record, secure: isSecureContext, visible: document.visibilityState, focused: document.hasFocus(), media: !!navigator.mediaDevices})',
+        );
+        fail('未收到麦克风许可提示，原生页面状态 $state');
+      }
+    }
+
+    Future<void> loadPage(String path) async {
+      final url = WebUri('https://$_content$path');
+      await browser.loadUrl(urlRequest: URLRequest(url: url));
+      await _waitForExercise(tester, browser, path: path);
+    }
+
+    await requestMicrophone();
+    await tester.tap(find.text('拒绝'));
+    await expectRecording('NotAllowedError');
+    await loadPage('/course/second/pc.html');
+    await requestMicrophone();
+    await browser.evaluateJavascript(
+      source: 'document.querySelector("nav span").textContent = "Task 2"',
+    );
+    await _waitForUi(tester, () => prompt.evaluate().isEmpty, '切题后关闭的授权提示');
+    await expectRecording('NotAllowedError');
+    if (Platform.isWindows ||
+        const bool.fromEnvironment('ALARM_TEST_MICROPHONE')) {
+      await loadPage('/course/third/pc.html');
+      await requestMicrophone();
+      await tester.tap(find.text('允许麦克风'));
+      await expectRecording(
+        'granted',
+        attempts: Platform.isAndroid ? 350 : 100,
+      );
+    }
+    await loadPage('/course/catalog.html');
+    await browser.evaluateJavascript(source: 'window.record()');
+    await expectRecording('NotAllowedError');
+    expect(prompt, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

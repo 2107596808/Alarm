@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io' show Platform;
@@ -118,6 +119,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   bool requestedAnswers = false;
   String? chapterStatus;
   int pageGeneration = 0;
+  Completer<Object?>? _unipusPageOperation;
+  AnswerCancellation? _answerRequest;
+  DialogRoute<Object>? _answerReview;
+  Object? _microphoneRequest;
+  DialogRoute<bool>? _microphonePrompt;
   bool transcribing = false;
   VoidCallback? resumeAnswerReview;
   String? playbackStatus;
@@ -133,6 +139,56 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       );
   late final _answerScript = rootBundle.loadString('assets/answer.js');
 
+  void _cancelUnipusPageOperation() {
+    _unipusPageOperation?.complete(null);
+    _unipusPageOperation = null;
+  }
+
+  AnswerCancellation _beginAnswer() {
+    final request = AnswerCancellation();
+    setState(() {
+      _answerRequest = request;
+      busy = true;
+      resumeAnswerReview = null;
+    });
+    return request;
+  }
+
+  void _finishAnswer(AnswerCancellation request) {
+    if (!mounted || _answerRequest != request) return;
+    setState(() {
+      _answerRequest = null;
+      busy = false;
+    });
+  }
+
+  void _invalidateAnswerPage() {
+    _cancelUnipusPageOperation();
+    if (_answerReview case final route? when route.isActive) {
+      route.navigator?.removeRoute(route);
+    }
+    _cancelMicrophoneRequest();
+    setState(() {
+      pageGeneration++;
+      if (_answerRequest case final request?) {
+        request.cancel();
+        _answerRequest = null;
+        busy = false;
+      }
+      questionTranscripts.clear();
+      transcribing = false;
+      resumeAnswerReview = null;
+      playbackStatus = null;
+    });
+  }
+
+  @override
+  void dispose() {
+    _cancelUnipusPageOperation();
+    _answerRequest?.cancel();
+    super.dispose();
+  }
+
   void feedback(String message) {
     if (mounted) {
       ScaffoldMessenger.of(context)
@@ -145,6 +201,108 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       widget.site == Site.classviva &&
       page.host == classvivaHost &&
       widget.site.permits(page);
+
+  bool _isUnipusExercise(Uri? page) =>
+      page != null &&
+      widget.site == Site.unipus &&
+      widget.site.permits(page) &&
+      page.host == 'ucontent.unipus.cn' &&
+      page.path.endsWith('/pc.html');
+
+  bool _isUnipusMicrophone(PermissionRequest request) =>
+      Site.unipus.permits(request.origin) &&
+      request.origin.host == 'ucontent.unipus.cn' &&
+      request.resources.length == 1 &&
+      request.resources.single == PermissionResourceType.MICROPHONE;
+
+  void _cancelMicrophoneRequest() {
+    _microphoneRequest = null;
+    final prompt = _microphonePrompt;
+    _microphonePrompt = null;
+    if (prompt != null && prompt.isActive) {
+      prompt.navigator?.removeRoute(prompt);
+    }
+  }
+
+  Future<PermissionResponse> _requestPermission(
+    InAppWebViewController browser,
+    PermissionRequest request,
+  ) async {
+    final denied = PermissionResponse(
+      resources: request.resources,
+      action: PermissionResponseAction.DENY,
+    );
+    bool visibleExercise() =>
+        mounted &&
+        identical(controller?.platform, browser.platform) &&
+        !loading &&
+        _isUnipusExercise(currentPage) &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        switch (WidgetsBinding.instance.lifecycleState) {
+          AppLifecycleState.hidden ||
+          AppLifecycleState.paused ||
+          AppLifecycleState.detached => false,
+          _ => true,
+        };
+    if (!_isUnipusMicrophone(request) ||
+        !visibleExercise() ||
+        _microphoneRequest != null) {
+      return denied;
+    }
+    final token = Object();
+    final page = currentPage;
+    Future<bool> stillCurrent() async =>
+        _microphoneRequest == token &&
+        visibleExercise() &&
+        (await browser.getUrl())?.uriValue == page &&
+        _microphoneRequest == token &&
+        visibleExercise();
+    _microphoneRequest = token;
+    try {
+      if (!await stillCurrent() || !mounted) return denied;
+      final prompt = DialogRoute<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('允许 U校园使用麦克风？'),
+          content: const Text('录音由当前原站练习处理，用于跟读作答。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('拒绝'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('允许麦克风'),
+            ),
+          ],
+        ),
+      );
+      _microphonePrompt = prompt;
+      final accepted = await Navigator.of(context).push(prompt);
+      if (accepted != true || !await stillCurrent()) return denied;
+      if (Platform.isAndroid) {
+        final granted = await _webViewChannel.invokeMethod<bool>(
+          'requestMicrophonePermission',
+        );
+        if (granted != true) {
+          if (await stillCurrent()) feedback('请在系统设置中允许学习台使用麦克风，再回到原站跟读。');
+          return denied;
+        }
+        if (!await stillCurrent()) return denied;
+      }
+      return PermissionResponse(
+        resources: [PermissionResourceType.MICROPHONE],
+        action: PermissionResponseAction.GRANT,
+      );
+    } catch (_) {
+      return denied;
+    } finally {
+      if (_microphoneRequest == token) {
+        _microphoneRequest = null;
+        _microphonePrompt = null;
+      }
+    }
+  }
 
   bool _keepsClassvivaDrafts(Uri? page) {
     final draftPage = classvivaDraftPage;
@@ -469,6 +627,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     Map<String, Object?> arguments, {
     bool currentPage = false,
   }) async {
+    final generation = pageGeneration;
     final script = await _answerScript;
     final payload = jsonEncode({
       ...arguments,
@@ -476,11 +635,24 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       if (!currentPage && widget.targetQuizKey != null)
         'targetQuizKey': widget.targetQuizKey,
     });
-    if (widget.site == Site.unipus && arguments['operation'] == 'fill') {
-      final result = await browser.callAsyncJavaScript(
-        functionBody: 'return await ($script)($payload);',
-      );
-      return parseWebValue(result?.value);
+    if (widget.site == Site.unipus &&
+        (arguments['operation'] == 'collect' ||
+            arguments['operation'] == 'fill')) {
+      if (!mounted || loading || generation != pageGeneration) return null;
+      final cancelled = Completer<Object?>();
+      _unipusPageOperation = cancelled;
+      try {
+        return await Future.any([
+          browser
+              .callAsyncJavaScript(
+                functionBody: 'return await ($script)($payload);',
+              )
+              .then((result) => parseWebValue(result?.value)),
+          cancelled.future,
+        ]);
+      } finally {
+        if (_unipusPageOperation == cancelled) _unipusPageOperation = null;
+      }
     }
     return parseWebValue(
       await browser.evaluateJavascript(source: '($script)($payload)'),
@@ -579,11 +751,14 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       feedback('页面已切换，请在当前题页重新生成答案。');
       return;
     }
-    final accepted = await showDialog<Object>(
+    final dialog = DialogRoute<Object>(
       context: context,
       builder: (_) => _AnswerReview(preview),
     );
-    if (!mounted) return;
+    _answerReview = dialog;
+    final accepted = await Navigator.of(context).push(dialog);
+    if (_answerReview == dialog) _answerReview = null;
+    if (!mounted || generation != pageGeneration) return;
     if (accepted is _EvidencePlayback) {
       if (generation == pageGeneration) {
         final status = await _playEvidence(browser, accepted, generation);
@@ -592,10 +767,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           playbackStatus = status;
           resumeAnswerReview = () async {
             if (busy || generation != pageGeneration) return;
-            setState(() {
-              resumeAnswerReview = null;
-              busy = true;
-            });
+            final request = _beginAnswer();
             try {
               await _applyPreview(
                 browser,
@@ -604,7 +776,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 currentPage: currentPage,
               );
             } finally {
-              if (mounted) setState(() => busy = false);
+              _finishAnswer(request);
             }
           };
         });
@@ -627,13 +799,17 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       'answers': preview.answers.map((draft) => draft.toJson()).toList(),
       if (classviva) 'reportFilled': true,
     }, currentPage: currentPage);
+    if (!mounted || generation != pageGeneration) return;
+    if (widget.site == Site.unipus) {
+      await _reportUnipusFill(preview, result);
+      return;
+    }
     final changes = <String, String>{
       if (result is List)
         for (final row in result.whereType<Map>())
           if (row['id'] case final String id)
             if (row['previous'] case final String previous) id: previous,
     };
-    if (!mounted || generation != pageGeneration) return;
     if (classviva &&
         changes.isNotEmpty &&
         _isClassvivaPage(page) &&
@@ -672,6 +848,74 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           ? '已填入 $filled 项答案。${filled < preview.answers.length ? '其余题目或作答状态已变化。' : ''}请在原站检查并提交。'
           : '已填入 $filled 个空。请在原站检查并提交。',
     );
+  }
+
+  Future<void> _reportUnipusFill(AnswerPreview preview, Object? result) async {
+    final rows = <String, Map>{
+      if (result is List)
+        for (final row in result.whereType<Map>())
+          if (row['id'] case final String id) id: row,
+    };
+    final filled = rows.values.where((row) => row['complete'] == true).length;
+    final remaining = preview.answers.length - filled;
+    final partial = [
+      for (final draft in preview.answers)
+        if (rows[draft.blank.id] case final Map row
+            when row['complete'] == false)
+          (draft, row),
+    ];
+    if (partial.isEmpty) {
+      feedback(
+        filled == 0
+            ? '原站未确认填入答案。请检查当前任务、已有答案和可用选项。'
+            : '已确认填入 $filled 项。${remaining > 0 ? '另有 $remaining 项待核对。' : ''}请在原站核对并提交。',
+      );
+      return;
+    }
+    final dialog = DialogRoute<Object>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('多选题部分填入'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('已完整填入 $filled 项，另有 $remaining 项待核对。请在原站检查后提交。'),
+              for (final (draft, row) in partial)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(draft.blank.label),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('原站已确认选中'),
+                      for (final option in draft.chosenOptions)
+                        if ((row['confirmed'] as List).contains(option.key))
+                          Text(option.text),
+                      if ((row['pending'] as List).isNotEmpty) ...[
+                        const Text('待核对选项'),
+                        for (final option in draft.chosenOptions)
+                          if ((row['pending'] as List).contains(option.key))
+                            Text(option.text),
+                      ],
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+    _answerReview = dialog;
+    await Navigator.of(context).push(dialog);
+    if (_answerReview == dialog) _answerReview = null;
   }
 
   Future<void> _undoClassvivaEdits() async {
@@ -1000,7 +1244,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         }
       }
     } finally {
-      if (mounted) setState(() => transcribing = false);
+      if (mounted && generation == pageGeneration) {
+        setState(() => transcribing = false);
+      }
     }
     return errors;
   }
@@ -1082,12 +1328,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     final browser = controller;
     if (browser == null || busy) return;
     final generation = pageGeneration;
-    setState(() {
-      busy = true;
-      resumeAnswerReview = null;
-    });
+    final request = _beginAnswer();
+    bool active() => mounted && generation == pageGeneration;
     try {
       final settings = await widget.store.aiSettings();
+      if (!active()) return;
       if (settings == null) {
         feedback('请先在应用的 AI 配置页保存服务地址和模型。');
         return;
@@ -1095,7 +1340,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       Future<Object?> operate(Map<String, Object?> arguments) =>
           _operate(browser, arguments, currentPage: true);
       await _prepareQuestionMedia(browser);
-      if (!mounted || generation != pageGeneration) return;
+      if (!active()) return;
       final values = await operate({
         'operation': 'collect',
         if (repairs.isNotEmpty) ...{
@@ -1103,6 +1348,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           'fieldIds': repairs.keys.toList(),
         },
       });
+      if (!active()) return;
       final collected = values is List
           ? values
                 .whereType<Map>()
@@ -1125,6 +1371,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           return;
         }
         final pageStatus = await operate({'operation': 'status'});
+        if (!active()) return;
         final status = switch (pageStatus) {
           final List rows when rows.isNotEmpty => rows.first,
           final Map row => row,
@@ -1153,6 +1400,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             blanks.any((blank) => blank.courseId == courseId))
           courseId: await widget.store.materials.load(courseId),
       };
+      if (!active()) return;
       final images = settings.vision
           ? await readQuestionImages(
               blanks,
@@ -1163,17 +1411,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                   : null,
             )
           : const <String, String>{};
-      if (!mounted) return;
-      if (generation != pageGeneration) {
-        feedback('页面已切换，请在当前题页重新生成答案。');
-        return;
-      }
+      if (!active()) return;
       final mediaErrors = await _collectTranscripts(
         blanks.expand((blank) => blank.clips),
         settings,
         generation,
       );
-      if (!mounted || generation != pageGeneration) return;
+      if (!active()) return;
       final preview = await draftAnswers(
         settings,
         widget.site,
@@ -1182,33 +1426,27 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         materials: materials,
         transcripts: questionTranscripts,
         mediaErrors: mediaErrors,
+        cancellation: request,
         expressionErrors: {
           for (final blank in blanks)
             if (repairs[blank.id] case final repair?) blank.id: repair.detail,
         },
       );
-      if (!mounted) return;
-      if (generation != pageGeneration) {
-        feedback('页面已切换，请在当前题页重新生成答案。');
-        return;
-      }
+      if (!active()) return;
       await _applyPreview(browser, preview, generation, currentPage: true);
     } on AiProblem catch (problem) {
-      feedback(problem.message);
+      if (active()) feedback(problem.message);
     } catch (_) {
-      feedback('无法生成答案，请检查当前题目或 AI 服务连接。');
+      if (active()) feedback('无法生成答案，请检查当前题目或 AI 服务连接。');
     } finally {
-      if (mounted) setState(() => busy = false);
+      _finishAnswer(request);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final compact = MediaQuery.sizeOf(context).width < 540;
-    final unipusExercise =
-        widget.site == Site.unipus &&
-        currentPage?.host == 'ucontent.unipus.cn' &&
-        currentPage?.path.endsWith('/pc.html') == true;
+    final unipusExercise = _isUnipusExercise(currentPage);
     final supportsAi =
         widget.site == Site.classviva ||
         widget.site == Site.chaoxing ||
@@ -1438,15 +1676,33 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                     : (_, request) => widget.interceptRequest!(request),
                 onWebViewCreated: (created) {
                   controller = created;
+                  if (widget.site == Site.unipus) {
+                    created.addJavaScriptHandler(
+                      handlerName: 'studyAlarmUnipusTaskChanged',
+                      callback: (_) {
+                        if (mounted &&
+                            !loading &&
+                            _isUnipusExercise(currentPage)) {
+                          _invalidateAnswerPage();
+                        }
+                      },
+                    );
+                  }
                   widget.onBrowserCreated?.call(created);
                 },
-                onPermissionRequest: (_, request) async => PermissionResponse(
-                  resources: request.resources,
-                  action: PermissionResponseAction.DENY,
-                ),
+                onPermissionRequest: _requestPermission,
+                onPermissionRequestCanceled: (_, request) {
+                  if (_isUnipusMicrophone(request)) _cancelMicrophoneRequest();
+                },
                 onUpdateVisitedHistory: (_, url, _) {
                   final page = url?.uriValue;
-                  if (!mounted || !_isClassvivaPage(page)) return;
+                  if (!mounted) return;
+                  if (widget.site == Site.unipus && page != currentPage) {
+                    if (!loading) _invalidateAnswerPage();
+                    setState(() => currentPage = page);
+                    return;
+                  }
+                  if (!_isClassvivaPage(page)) return;
                   setState(() {
                     currentPage = page;
                     _forgetClassvivaDraftsOutside(page);
@@ -1454,6 +1710,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 },
                 onLoadStart: (_, url) {
                   if (mounted) {
+                    _invalidateAnswerPage();
                     if (RegExp(
                       r'logout|signout',
                       caseSensitive: false,
@@ -1461,9 +1718,6 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                       automaticLoginStopped = true;
                     }
                     setState(() {
-                      pageGeneration++;
-                      questionTranscripts.clear();
-                      resumeAnswerReview = null;
                       currentPage = url?.uriValue;
                       loading = true;
                       error = null;

@@ -123,16 +123,85 @@ void main() {
     expect(data.work, isEmpty);
   });
 
+  test('本地截止时间随作业恢复，修改和清除时更新提醒', () {
+    final work = _unit({'g1': _leaf()})!;
+    final local = _now.add(const Duration(hours: 6));
+    final data = StudyData()..mergeWork([work]);
+    data.setLocalDeadline(work, local, _now);
+    expect(data.deadlineLabel(work, _now), '本地截止 ${formatChina(local)}');
+    expect(data.unread.single.workKey, work.key);
+    final previous = data.notices.single.id;
+    data.read.add(previous);
+
+    final restored = StudyData.fromJson(data.toJson());
+    final cached = restored.work[work.key]!;
+    expect(restored.localDeadline(cached), local);
+    expect(restored.reminderDeadline(cached, _now), local);
+    expect(restored.unread, isEmpty);
+
+    final later = local.add(const Duration(hours: 1));
+    restored.setLocalDeadline(cached, later, _now);
+    expect(restored.unread.single.id, isNot(previous));
+    expect(restored.read, isEmpty);
+    restored.setLocalDeadline(cached, null, _now);
+    expect(restored.reminderDeadline(cached, _now), isNull);
+    expect(restored.notices, isEmpty);
+    expect(StudyData.fromJson(restored.toJson()).localDeadline(cached), isNull);
+  });
+
+  test('原站截止时间优先，作业完成后撤下本地截止提醒', () {
+    final pending = _unit({'g1': _leaf()})!;
+    final local = _now.add(const Duration(hours: 4));
+    final official = _now.add(const Duration(hours: 10));
+    final done = _unit({'g1': _leaf(pass: 1)})!;
+    final data = StudyData()..mergeWork([pending]);
+    data.setLocalDeadline(pending, local, _now);
+    expect(data.notices.single.detail, contains('本地截止'));
+    data.mergeWork([done]);
+    expect(data.notices, isEmpty);
+
+    final scheduled = _unit({
+      'g1': _leaf(due: official.millisecondsSinceEpoch),
+    })!;
+    data.mergeWork([scheduled]);
+    data.checkDeadlines(_now, site: Site.unipus);
+    expect(data.localDeadline(scheduled), local);
+    expect(data.reminderDeadline(scheduled, _now), official);
+    expect(data.notices.single.detail, contains(formatChina(official)));
+    expect(data.notices.single.detail, isNot(contains('本地截止')));
+
+    data.mergeWork([done]);
+    expect(data.notices, isEmpty);
+    data.updateWork(Site.unipus, [], complete: true);
+    expect(data.localDeadline(pending), isNull);
+  });
+
   final harDirectory = Platform.environment['ALARM_HAR_DIR'];
   test('U校园 HAR 回放统计六个单元的 129 个必修任务点', () {
     final capture = jsonDecode(
       File('$harDirectory/ucontent.unipus.cn.har').readAsStringSync(),
     ) as Map;
     final latest = <String, Map>{};
+    final detailBindings = <String>{};
+    final tutorialIds = <String>{};
     Map? overview;
     for (final entry in (capture['log']['entries'] as List).cast<Map>()) {
       final request = entry['request'] as Map;
       final url = Uri.parse(request['url'] as String);
+      if (url.host == 'uai.unipus.cn' &&
+          url.path == '/api/tla/courseStudy/courseDetail' &&
+          request['method'] == 'POST' &&
+          entry['response']['status'] == 200) {
+        final referer = (request['headers'] as List).cast<Map>().firstWhere(
+          (header) => (header['name'] as String).toLowerCase() == 'referer',
+        );
+        final directory = Uri.parse(referer['value'] as String);
+        final body = jsonDecode(request['postData']['text'] as String) as Map;
+        expect(directory.path, startsWith('/app/cmgt/resource-detail/'));
+        expect(directory.pathSegments.last, '${body['courseResourceId']}');
+        expect(body['resourceId'] == body['courseInstanceId'], isFalse);
+        detailBindings.add(body['courseInstanceId'] as String);
+      }
       if (request['method'] != 'GET' ||
           url.host != 'ucontent.unipus.cn' ||
           !url.path.startsWith('/course/api/v2/course_progress/')) {
@@ -145,12 +214,19 @@ void main() {
           ? utf8.decode(base64Decode(text))
           : text;
       final result = unipusProgress(jsonDecode(payload) as Map);
+      final tutorial = result['tutorialId'] as String;
+      expect(tutorial == url.pathSegments[4], isTrue);
+      tutorialIds.add(tutorial);
       if (result['unit_id'] case final String unit) {
         latest[unit] = result;
       } else {
         overview = result['units'] as Map;
       }
     }
+    expect(
+      detailBindings.isNotEmpty && detailBindings.containsAll(tutorialIds),
+      isTrue,
+    );
     expect(overview?.keys, ['u1', 'u2', 'u3', 'u4', 'u5', 'u6']);
     expect(latest, hasLength(6));
     final works = [

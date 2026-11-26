@@ -36,7 +36,13 @@
   const imageExclusions = `${excluded}, .blankItemDiv, button, .questionflagimage`;
 
   function questionText(fields, nodes, images, hasClips, optionRows) {
+    function imageText(image) {
+      const number = images.indexOf(image) + 1;
+      const alt = (image.getAttribute("alt") || "").trim().slice(0, 160);
+      return number ? ` [题图 ${number}${alt ? `：${alt}` : ""}] ` : "";
+    }
     const parts = nodes.filter(Boolean).map(node => {
+      if (node.matches("img")) return imageText(node).trim();
       const clone = node.cloneNode(true);
       const rows = optionRows.filter(row => node.contains(row));
       const copiedRows = [];
@@ -56,13 +62,7 @@
         .forEach(math => math.replaceWith(doc.createTextNode(` $${math.textContent.trim()}$ `)));
       const originals = [...node.querySelectorAll("img")];
       clone.querySelectorAll("img").forEach((image, index) => {
-        const number = images.indexOf(originals[index]) + 1;
-        if (!number) {
-          image.remove();
-          return;
-        }
-        const alt = (image.getAttribute("alt") || "").trim().slice(0, 160);
-        image.replaceWith(doc.createTextNode(` [题图 ${number}${alt ? `：${alt}` : ""}] `));
+        image.replaceWith(doc.createTextNode(imageText(originals[index])));
       });
       for (const row of copiedRows) row?.remove();
       clone.querySelectorAll(`input, textarea, button, script, style, ${excluded}`)
@@ -132,7 +132,7 @@
     const selector = 'audio, video, a[href], embed[src], object[data]';
     return [...(node.matches?.(selector) ? [node] : []), ...node.querySelectorAll(selector)].filter(element =>
       !element.closest(mediaExclusions) && (visible(element) || (element.tagName === 'AUDIO' &&
-        visible(element.parentElement?.closest('.u-ls-audio-bar, .uls-directions__audio, .question-pc-audio') ?? element.parentElement))) &&
+        visible(element.parentElement?.closest('.u-ls-audio-bar, .uls-directions__audio, .question-pc-audio, .uls-sc__material-audio') ?? element.parentElement))) &&
       (element.matches('audio, video') || fileSuffix.test(element.getAttribute('href') || element.getAttribute('src') || element.getAttribute('data') || '')));
   }
   function questionClipTargets(question, shared = false) {
@@ -258,7 +258,7 @@
       .flatMap(option => option.images);
     const images = [...new Set([
       ...nodes.filter(Boolean).flatMap(node =>
-        [...node.querySelectorAll("img")].filter(image => !image.closest(imageExclusions) &&
+        [...(node.matches("img") ? [node] : []), ...node.querySelectorAll("img")].filter(image => !image.closest(imageExclusions) &&
           !optionRows.some(row => row.contains(image)))),
       ...optionImages
     ])];
@@ -611,15 +611,15 @@
     return { type, label: question.querySelector(".newZy_TItle")?.textContent?.trim() || "" };
   }
 
-  function choiceOption(row, fallbackLabel = '') {
+  function choiceOption(row, fallbackLabel = '', labelSelector = '.answerBg, .answerLabel, .option-label') {
     const copy = row.cloneNode(true);
     copy.querySelectorAll('input, button, script, style, .answerScore, .correctAnswer, .myAnswer, [aria-hidden=true]').forEach(node => node.remove());
-    const mark = copy.querySelector('.answerBg, .answerLabel, .option-label');
-    const labelText = mark?.textContent?.trim().toUpperCase() || '';
-    if (mark && /^[A-Z][.)、．:]?$/.test(labelText)) mark.remove();
+    const mark = copy.querySelector(labelSelector);
+    const markedLabel = mark?.textContent.trim().toUpperCase().match(/^([A-Z])[.)、．:：）]?$/)?.[1];
+    if (markedLabel) mark.remove();
     const raw = copy.textContent.replace(/\s+/g, ' ').trim();
-    const prefix = raw.match(/^([A-Z])[.．、:：)）]\s*/i);
-    const label = prefix?.[1]?.toUpperCase() || (/^[A-Z][.)、．:]?$/.test(labelText) ? labelText[0] : fallbackLabel);
+    const prefix = markedLabel ? null : raw.match(/^([A-Z])[.．、:：)）]\s*/i);
+    const label = markedLabel || prefix?.[1]?.toUpperCase() || fallbackLabel;
     const text = (prefix ? raw.slice(prefix[0].length) : raw).trim();
     const images = [...row.querySelectorAll('img')].filter(image => !image.closest(imageExclusions));
     // Source identity ignores a relabeled/reordered option but includes its images.
@@ -683,6 +683,77 @@
         (!option.text && !option.images.length) || option.text.length > 2000 || option.key.length > 8192) ||
         new Set(options.map(option => option.key)).size !== options.length) return null;
     return {options, kind, editor};
+  }
+
+  function matchingChoice(select, candidates, form) {
+    const sibling = select.nextElementSibling;
+    const widget = sibling?.matches('.chosen-container-single') ? sibling : null;
+    const editable = () => select.form === form && !select.multiple &&
+      !select.matches(':disabled, [aria-disabled=true]') &&
+      (widget ? widget === select.nextElementSibling && visible(widget) &&
+        !widget.matches('.chosen-disabled, [aria-disabled=true]') : visible(select));
+    if (!editable()) return null;
+    const choices = [...select.options].filter(option => /^[A-Z]$/i.test(option.value.trim()));
+    const byCode = new Map(choices.map(option => [option.value.trim().toUpperCase(), option]));
+    if (choices.length !== candidates.length || byCode.size !== choices.length) return null;
+    const options = candidates.map(candidate => {
+      const control = byCode.get(candidate.label);
+      return control && !control.matches(':disabled') ? {...candidate, control} : null;
+    });
+    const empty = () => {
+      const current = select.selectedOptions[0];
+      return !current?.value.trim() || !byCode.has(current.value.trim().toUpperCase()) &&
+        /^(?:[-–—\s]*|[-–—\s]*(?:请选择|select\b|choose\b).*)$/i.test(textOf(current));
+    };
+    return checkedChoices(options, 'single', {
+      empty,
+      apply([option]) {
+        const control = option.control;
+        if (!editable() || !empty() || !select.contains(control) || control.matches(':disabled')) return false;
+        const win = select.ownerDocument.defaultView;
+        if (widget) {
+          const button = widget.querySelector('.chosen-single');
+          if (!visible(button)) return false;
+          const mouse = (node, type) =>
+            node.dispatchEvent(new win.MouseEvent(type, {bubbles: true, cancelable: true, view: win}));
+          const open = () => widget.classList.contains('chosen-with-drop');
+          const alreadyOpen = open();
+          if (!alreadyOpen) mouse(button, 'mousedown');
+          const index = [...select.querySelectorAll('option, optgroup')].indexOf(control);
+          const result = widget.querySelector(
+            `.chosen-results .active-result[data-option-array-index="${index}"]:not([aria-disabled=true])`);
+          if (open() && editable() && empty() && index >= 0 && visible(result)) mouse(result, 'mouseup');
+          if (!alreadyOpen && open() && editable()) mouse(button, 'mousedown');
+        } else {
+          select.selectedIndex = control.index;
+          select.dispatchEvent(new win.Event('input', {bubbles: true}));
+          select.dispatchEvent(new win.Event('change', {bubbles: true}));
+        }
+        return select.isConnected && select.selectedOptions[0] === control;
+      }
+    });
+  }
+
+  function matchingQuestion(question, form) {
+    const owned = selector => [...question.querySelectorAll(selector)]
+      .filter(node => node.closest('.TiMu') === question);
+    const left = owned('.firstUlList > li:not(.groupTitile)').filter(visible);
+    const right = owned('.secondUlList > li:not(.groupTitile)').filter(visible);
+    const controls = owned('.thirdUlList .lineOption select.dept_select');
+    if (!left.length || left.length !== controls.length || right.length < 2 || right.length > 26 ||
+        new Set(controls.map(select => select.closest('.lineOption'))).size !== controls.length) return null;
+    const candidates = right.map((row, index) =>
+      choiceOption(row, String.fromCharCode(65 + index), ':scope > i, .answerBg, .answerLabel, .option-label'));
+    if (new Set(candidates.map(option => option.label)).size !== candidates.length) return null;
+    const choices = controls.map(select => matchingChoice(select, candidates, form));
+    return choices.some(Boolean) ? {left, candidates, choices} : null;
+  }
+
+  function choiceItems(options, images) {
+    return options.map(({key, reviewKey, text, label, images: pictures}) => ({
+      key, label, ...(reviewKey ? {reviewKey} : {}),
+      text: [text, ...pictures.map(image => `[题图 ${images.indexOf(image) + 1}]`)].filter(Boolean).join(' ')
+    }));
   }
 
   const essayTypes = new Set([4, 5, 6, 7, 8, 18, 26]);
@@ -761,37 +832,58 @@
 
   const unipusOral = '.oral-study-sentence, .oral-study-retell, .p-oral-aloud, .pure-record-fill-icon, .practice-recorder';
   const unipusSelected = '[aria-pressed=true], .selected, .uls-sc__option--selected';
-  const unipusSection = '.question-abs-question, .question-common-abs-choice, .uls-bc, .uls-ds';
+  const unipusChoices = '.uls-sc__question, .question-common-abs-choice';
+  const unipusTextBlocks = '.question-common-abs-fill-blank, .question-common-abs-textmatch, .question-inputbox';
+  const unipusQuestion = '.question-abs-question';
+  const unipusParts = `${unipusChoices}, ${unipusTextBlocks}, .uls-bc, .uls-ds`;
+  const unipusSharedStem = '.uls-sc__material-audio, .uls-sc__material-video, .uls-sc__material-image, .uls-sc__content-label';
+  const unipusMenus = '.uls-ds__menu--portal, .uls-ds__mobile-menu';
+  const unipusTrigger = '.uls-ds__select-trigger';
+  const unipusBankActive = '.uls-bc__blank.is-active, .uls-bc__blank[aria-pressed=true]';
   const textOf = element => (element?.textContent || '').replace(/\s+/g, ' ').trim();
+  const unipusClickable = element => visible(element) &&
+    !element.matches(':disabled, [aria-disabled=true], .is-disabled') &&
+    !(element.form && element.type === 'submit');
+  const unipusOptional = doc => [...doc.querySelectorAll('.pc-body-tip-disReuired')].some(visible) ||
+    doc.defaultView?.studyAlarmUnipusIsOptional?.() === true;
   function unipusStatus(doc) {
     if (!doc.location.pathname.endsWith('/pc.html')) return null;
     const submit = [...doc.querySelectorAll('button, [role=button]')].some(button =>
       visible(button) && /^提\s*交\s*(?:答\s*案)?$/.test(textOf(button)));
-    const optional = doc.querySelector('.pc-body-tip-disReuired');
-    return {submit, optional: visible(optional) || doc.defaultView.studyAlarmUnipusIsOptional?.() === true,
+    return {submit, optional: unipusOptional(doc),
       oral: [...doc.querySelectorAll(unipusOral)].some(visible)};
   }
 
-  function unipusDetails(fields, nodes, group, root, scope, options) {
-    const specific = clipElements(scope);
-    const clips = specific.length ? specific : clipElements(root).filter(element =>
-      !element.closest('.uls-sc__question, .question-common-abs-choice') ||
-      scope.contains(element));
-    const targets = clips.filter(element => !element.closest(unipusOral))
-      .map(element => ({clip: clip(element), element}));
-    if (!targets.length && (root.querySelector('.u-ls-audio-bar') ||
-        nodes.some(node => mediaInstruction.test(textOf(node))))) {
+  function unipusDetails(fields, nodes, group, scope, options) {
+    const listenSpeak = scope.closest('.uls-sc');
+    const root = listenSpeak ?? scope.closest(unipusQuestion) ?? scope;
+    const inGroup = element => {
+      if (listenSpeak && element.closest('.uls-sc') !== listenSpeak) return false;
+      if (!listenSpeak && element.closest(unipusQuestion) !== root.closest(unipusQuestion)) return false;
+      if (scope.contains(element) || element.closest(unipusSharedStem)) return true;
+      const part = element.closest(unipusParts);
+      return !part || part.contains(scope);
+    };
+    const shared = [...root.querySelectorAll(`.uls-directions, .question-common-abs-material, ${unipusSharedStem}`)]
+      .filter(node => visible(node) && inGroup(node) && !nodes.some(stem => stem?.contains(node)));
+    const context = [...nodes, ...shared];
+    const clips = clipElements(root).filter(element => inGroup(element) && !element.closest(unipusOral));
+    const targets = [...new Map(clips.map(element => {
+      const descriptor = clip(element);
+      return [JSON.stringify(descriptor), {clip: descriptor, element}];
+    })).values()].slice(0, 8);
+    if (!targets.length && context.some(node => node && (node.querySelector('.u-ls-audio-bar') ||
+        mediaInstruction.test(textOf(node))))) {
       targets.push({clip: {kind: 'audio', sources: [], captions: []}});
     }
-    const descriptors = [...new Map(targets.map(target => [JSON.stringify(target.clip), target.clip])).values()];
-    return {...questionDetails(fields, nodes, group, descriptors, options), targets};
+    return {...questionDetails(fields, context, group, targets.map(target => target.clip), options), targets};
   }
 
   function unipusOptions(rows, labelSelector, textSelector) {
     if (rows.length < 2 || rows.length > 26) return [];
     const options = rows.map((row, index) => {
-      const label = textOf(row.querySelector(labelSelector)) || String.fromCharCode(65 + index);
-      const body = row.querySelector(textSelector) || row;
+      const label = (labelSelector && textOf(row.querySelector(labelSelector))) || String.fromCharCode(65 + index);
+      const body = (textSelector && row.querySelector(textSelector)) || row;
       const text = textOf(body);
       const images = [...body.querySelectorAll('img')].filter(visible);
       return {row, text, label, images,
@@ -802,88 +894,67 @@
     return options;
   }
 
-  const nextRender = view => new Promise(resolve => view.setTimeout(resolve, 30));
-
-  function unipusProjection(doc, trail) {
+  function unipusProjection(doc, prefix, targetGroup) {
     const status = unipusStatus(doc);
     if (!status?.submit || status.optional) return [];
     const fields = [];
-    const address = fingerprint(doc.location.pathname + doc.location.hash);
-    const view = doc.defaultView;
     let groupNumber = 0;
     function nextGroup() {
-      return `${trail}:${address}:u${++groupNumber}`;
+      return `${prefix}:u${++groupNumber}`;
     }
-    function addChoice(details, options, kind, editor, group, index, count = 1) {
-      if (!details.prompt || !options.length) return;
-      const items = options.map(({key, text, label, images}) => ({key, label,
-        text: [text, ...images.map(image => `[题图 ${details.images.indexOf(image) + 1}]`)].filter(Boolean).join(' ')}));
-      fields.push({...details, id: `${group}:${index}`, label: count > 1
+    function addChoice(details, options, kind, editor, index, count = 1, slotKey = index) {
+      if (!details.prompt || (!options.length && editor.mode !== 'inline')) return;
+      fields.push({...details, id: `${details.group}:${slotKey}`, label: count > 1
         ? `第 ${index} 空 · 选填` : `第 ${groupNumber} 题`, number: index, total: count,
-        kind, options: items, editor, choice: {options, kind, editor}});
+        kind, options: choiceItems(options, details.images), editor, choice: {options, kind, editor}});
     }
 
-    for (const question of doc.querySelectorAll('.uls-sc__question, .question-common-abs-choice')) {
+    for (const question of doc.querySelectorAll(unipusChoices)) {
       if (!visible(question)) continue;
       const group = nextGroup();
+      if (targetGroup && targetGroup !== group) continue;
       const custom = question.matches('.uls-sc__question');
-      const root = question.closest('.question-abs-question') ?? question;
       const rows = [...question.querySelectorAll(custom
         ? '.uls-sc__option:not([tabindex="-1"])' : '.option-wrap:not(.option-wrap-review) > .option.isNotReview')]
-        .filter(visible);
+        .filter(row => visible(row) && row.closest(unipusChoices) === question);
       const options = unipusOptions(rows, '.uls-sc__option-badge, .caption', '.uls-sc__option-text, .content');
       if (!options.length) continue;
-      const kind = question.matches('.multipleChoice') || root.matches('.multipleChoice') ? 'multiple'
+      const kind = question.matches('.multipleChoice') || question.closest(unipusQuestion)?.matches('.multipleChoice') ? 'multiple'
         : rows.every(row => row.matches('.uls-judgment__option')) ? 'boolean' : 'single';
       const stem = question.querySelector('.uls-sc__stem-card') ?? question;
-      const details = unipusDetails([], [root.querySelector('.uls-directions'), stem], group, root, question, options);
+      const details = unipusDetails([], [stem], group, question, options);
+      const selected = () => options.filter(option => option.row.matches(unipusSelected)).map(option => option.key);
       addChoice(details, options, kind, {
-        empty: () => rows.every(row => !row.matches(unipusSelected)),
-        apply: async picked => {
-          for (const {row} of picked) {
-            if (!visible(row) || row.matches(':disabled,[aria-disabled=true]')) return false;
-            if (!row.matches(unipusSelected)) row.click();
-            await nextRender(view);
-          }
-          return picked.every(({row}) => row.matches(unipusSelected));
-        }
-      }, group, 1);
+        mode: 'choice',
+        selected,
+        empty: () => !selected().length,
+      }, 1);
     }
 
     for (const section of doc.querySelectorAll('.uls-bc, .uls-ds')) {
       if (!visible(section)) continue;
       const group = nextGroup();
+      if (targetGroup && targetGroup !== group) continue;
       const bank = section.matches('.uls-bc');
       const slots = [...section.querySelectorAll(bank ? '.uls-bc__blank-slot' : '.uls-ds__blank-slot')].filter(visible);
+      const keys = slots.map((slot, index) => slot.dataset.blankIndex ?? String(index));
       const rows = [...section.querySelectorAll(bank ? '.uls-bc__option' : '.uls-ds__candidate')].filter(visible);
       const options = unipusOptions(rows, '.uls-ds__candidate-label', '.uls-ds__candidate-text');
-      if (!options.length) continue;
-      const details = unipusDetails(slots, [section], group, section, section, options);
+      const details = unipusDetails(slots, [section], group, section, options);
       slots.forEach((slot, index) => {
-        const selector = bank ? '.uls-bc__blank' : '.uls-ds__select-trigger';
-        const trigger = slot.querySelector(selector);
-        if (!trigger || trigger.disabled) return;
-        const empty = () => {
-          const control = slot.querySelector(selector);
-          return visible(control) && !control.disabled && (bank
-            ? !control.matches('.has-value') : !textOf(control.querySelector('.uls-ds__select-value')));
-        };
-        addChoice(details, options, 'single', {
-          empty,
-          apply: async ([option]) => {
-            if (!empty() || !visible(option.row)) return false;
-            slot.querySelector(selector).click();
-            await nextRender(view);
-            const candidates = bank ? [option.row] : [...doc.querySelectorAll(
-              '.uls-ds__menu-item, .uls-ds__mobile-menu-item'
-            )].filter(row => visible(row) && (textOf(row) === option.label ||
-              textOf(row.querySelector('.uls-ds__mobile-menu-label')) === option.label));
-            if (candidates.length !== 1 || candidates[0].disabled) return false;
-            candidates[0].click();
-            await nextRender(view);
-            return !empty();
-          }
-        }, group, index + 1, slots.length);
+        const trigger = slot.querySelector(bank ? '.uls-bc__blank' : unipusTrigger);
+        const key = keys[index];
+        if (!unipusClickable(trigger) || !/^\d{1,4}$/.test(key) ||
+            keys.indexOf(key) !== keys.lastIndexOf(key)) return;
+        const shell = trigger.closest('.uls-ds__select-shell');
+        const mode = bank ? 'bank' : (shell ? shell.matches('.is-shared') : options.length > 0)
+          ? 'shared' : 'inline';
+        const read = () => bank ? textOf(trigger) : textOf(trigger.querySelector('.uls-ds__select-value'));
+        const empty = () => bank ? !trigger.matches('.has-value') :
+          !shell?.matches('.has-value') && !read();
+        addChoice(details, mode === 'inline' ? [] : options, 'single', {
+          mode, trigger, section, empty, read,
+        }, index + 1, slots.length, `blank-${key}`);
       });
     }
 
@@ -892,19 +963,20 @@
       'input.input-user-answer, textarea.input-user-answer, .question-common-abs-fill-blank input, ' +
       '.question-common-abs-textmatch .input-wrapper input, textarea.question-inputbox-input'
     )) {
-      const root = input.closest(unipusSection) ?? input.closest('.question-common-abs-fill-blank, .question-common-abs-textmatch');
-      if (!root || !visible(input) || input.closest(`${unipusOral}, .option-wrap-review`)) continue;
+      const root = input.closest(unipusTextBlocks) ?? input.closest(unipusQuestion);
+      if (!root || !unipusClickable(input) || input.closest(`${unipusOral}, .option-wrap-review`)) continue;
       if (!byRoot.has(root)) byRoot.set(root, []);
       byRoot.get(root).push(input);
     }
     for (const [root, controls] of byRoot) {
       const group = nextGroup();
-      const details = unipusDetails(controls, [root], group, root, root);
+      if (targetGroup && targetGroup !== group) continue;
+      const details = unipusDetails(controls, [root], group, root);
       controls.forEach((input, index) => {
         const editor = editorValue(input);
         if (!editor || !details.prompt) return;
         const essay = input.matches('textarea.question-inputbox-input');
-        fields.push({...details, id: `${group}:${index + 1}`,
+        fields.push({...details, id: `${group}:text-${index + 1}`,
           label: `第 ${groupNumber} 题 · 第 ${index + 1} 空`,
           number: index + 1, total: controls.length, kind: essay ? 'essay' : 'blank',
           maxLength: answerLimit(input, essay), editor});
@@ -913,11 +985,190 @@
     return fields;
   }
 
+  function unipusContext(doc, trail) {
+    const task = () => doc.defaultView?.studyAlarmUnipusTaskKey?.() ?? doc.location.href;
+    const initial = task();
+    const prefix = `${trail}:${fingerprint(initial)}`;
+    const active = () => {
+      for (let owner = doc; owner !== document;) {
+        const frame = owner.defaultView?.frameElement;
+        if (!visible(frame) || frame.contentDocument !== owner) return false;
+        owner = frame.ownerDocument;
+      }
+      return task() === initial && !unipusOptional(doc);
+    };
+    return {
+      doc, active,
+      fields: () => unipusProjection(doc, prefix),
+      current: field => active() ? unipusProjection(doc, prefix, field.group)
+        .find(row => sameField(row, field) && row.kind === field.kind && row.editor.mode === field.editor.mode) : null,
+    };
+  }
+
+  async function unipusWait(context, read) {
+    const deadline = performance.now() + 1000;
+    do {
+      await new Promise(resolve => window.setTimeout(resolve, 40));
+      if (!context.active()) break;
+      const result = read();
+      if (result) return result;
+    } while (performance.now() < deadline);
+    return null;
+  }
+
+  async function unipusMenu(context, current) {
+    const menus = () => [...context.doc.querySelectorAll(unipusMenus)].filter(visible);
+    const isOpen = field => field?.editor.trigger.getAttribute('aria-expanded') === 'true';
+    const start = current();
+    if (!start?.editor.empty()) return {};
+    const opened = !isOpen(start);
+    if (opened) {
+      if (menus().length || context.doc.querySelector(`${unipusTrigger}[aria-expanded=true]`)) return {};
+      start.editor.trigger.click();
+    }
+    const close = async () => {
+      if (!opened || !context.active()) return;
+      const live = current();
+      if (isOpen(live)) live.editor.trigger.click();
+      if (isOpen(live) || menus().length) {
+        await unipusWait(context, () => !isOpen(current()) && !menus().length);
+      }
+    };
+    const menu = await unipusWait(context, () => {
+      const live = current();
+      if (!live?.editor.empty() || !isOpen(live)) return null;
+      const open = menus();
+      if (open.length !== 1 ||
+          [...context.doc.querySelectorAll(`${unipusTrigger}[aria-expanded=true]`)].filter(visible).length !== 1) return null;
+      const rows = [...open[0].querySelectorAll('.uls-ds__menu-item, .uls-ds__mobile-menu-item')].filter(visible);
+      return rows.length ? {live, rows} : null;
+    });
+    return {menu, close};
+  }
+
+  function unipusInlineOptions(rows) {
+    const options = unipusOptions(rows, null, '.uls-ds__mobile-menu-text');
+    return options.every(option => !option.images.length) ? options : [];
+  }
+
+  async function fillUnipusChoices(context, current, answer, initial) {
+    const picks = selectedOptions(initial, answer);
+    if (!picks.length || picks.some(option => !unipusClickable(option.row))) return false;
+    const selected = new Set();
+    const matches = live => {
+      const actual = live?.editor.selected();
+      return actual?.length === selected.size && actual.every(key => selected.has(key)) &&
+        selectedOptions(live, answer).length === picks.length;
+    };
+    for (const {key} of picks) {
+      const live = current();
+      if (!matches(live)) break;
+      const pick = selectedOptions(live, answer).find(option => option.key === key);
+      if (!unipusClickable(pick?.row)) break;
+      pick.row.click();
+      selected.add(key);
+      if (!await unipusWait(context, () => matches(current()))) break;
+    }
+    const live = current();
+    if (selected.size === picks.length && matches(live)) return true;
+    if (answer.choiceKind !== 'multiple') return false;
+    const actual = new Set(live?.editor.selected() ?? []);
+    const confirmed = picks.filter(({key}) => selected.has(key) && actual.has(key)).map(({key}) => key);
+    if (!confirmed.length) return false;
+    return {confirmed, pending: picks.filter(({key}) => !confirmed.includes(key)).map(({key}) => key)};
+  }
+
+  async function fillUnipusBank(context, current, answer, initial) {
+    const pendingWord = section => section.querySelector('.uls-bc__option.is-active, .uls-bc__option[aria-pressed=true]');
+    const pickWord = field => {
+      if (!field?.editor.empty()) return null;
+      const [pick] = selectedOptions(field, answer);
+      if (!pick?.text || !unipusClickable(pick.row) || pick.row.matches('.is-used') ||
+          field.choice.options.filter(option => option.text === pick.text).length !== 1 ||
+          pendingWord(field.editor.section)) return null;
+      return pick;
+    };
+    const pick = pickWord(initial);
+    if (!pick) return false;
+    const {section, trigger} = initial.editor;
+    const active = section.querySelector(unipusBankActive);
+    if (active && active !== trigger) return false;
+    if (!active) trigger.click();
+    try {
+      const word = await unipusWait(context, () => {
+        const live = current();
+        return live?.editor.trigger.matches(unipusBankActive) ? pickWord(live) : null;
+      });
+      if (!word) return false;
+      word.row.click();
+      return !!await unipusWait(context, () => {
+        const live = current();
+        return live && !live.editor.empty() && live.editor.read() === pick.text;
+      });
+    } finally {
+      const live = current();
+      if (!active && live?.editor.empty() && live.editor.trigger.matches(unipusBankActive) &&
+          !pendingWord(live.editor.section)) live.editor.trigger.click();
+    }
+  }
+
+  async function fillUnipusDropdown(context, current, answer, initial) {
+    const inline = initial.editor.mode === 'inline';
+    if (!inline && !selectedOptions(initial, answer).length) return false;
+    const {menu, close} = await unipusMenu(context, current);
+    try {
+      if (!menu) return false;
+      const {live, rows} = menu;
+      const [pick] = selectedOptions(inline ? {...live, choice: {
+        ...live.choice, options: unipusInlineOptions(rows),
+      }} : live, answer);
+      if (!pick) return false;
+      const candidates = inline ? [pick.row] : rows.filter(row => {
+        const label = textOf(row.querySelector('.uls-ds__mobile-menu-label')) || textOf(row);
+        const description = row.querySelector('.uls-ds__mobile-menu-text');
+        return label === pick.label && (!description || textOf(description) === pick.text);
+      });
+      if (candidates.length !== 1 || !unipusClickable(candidates[0])) return false;
+      candidates[0].click();
+      return !!await unipusWait(context, () => {
+        const field = current();
+        if (!field || field.editor.empty() || field.editor.trigger.getAttribute('aria-expanded') === 'true') return false;
+        const expected = inline ? pick.text : selectedOptions(field, answer)[0]?.label;
+        return field.editor.read() === expected;
+      });
+    } finally {
+      await close?.();
+    }
+  }
+
+  async function fillUnipus(context, field, answer) {
+    const current = () => context.current(field);
+    const live = current();
+    if (!live?.editor.empty()) return false;
+    switch (live.editor.mode) {
+      case 'choice': return fillUnipusChoices(context, current, answer, live);
+      case 'bank': return fillUnipusBank(context, current, answer, live);
+      case 'shared':
+      case 'inline': return fillUnipusDropdown(context, current, answer, live);
+      default:
+        if (typeof answer.value !== 'string' || !answer.value.trim() || answer.value.length > live.maxLength) return false;
+        live.editor.write(answer.value);
+        return !!await unipusWait(context, () => current()?.editor.read() === answer.value);
+    }
+  }
+
   const projected = [];
   const previewGroups = new Map();
+  const unipusGroups = new Map();
   const questionDocuments = site === 'chaoxing' ? visibleQuizDocuments() : documents;
   for (const { doc, trail } of questionDocuments) {
-    if (site === 'unipus') projected.push(...unipusProjection(doc, trail));
+    if (site === 'unipus') {
+      const context = unipusContext(doc, trail);
+      for (const field of context.fields()) {
+        projected.push(field);
+        unipusGroups.set(field.group, context);
+      }
+    }
     if (site === "classviva" && doc.location.pathname === "/mod/quiz/attempt.php") {
       const attempt = new URLSearchParams(doc.location.search).get("attempt") || "";
       [...doc.querySelectorAll("#responseform .que")].forEach((question, index) => {
@@ -966,6 +1217,9 @@
       const workId = params.get("workId");
       const attemptId = params.get("workAnswerId") || "";
       const workTitle = doc.querySelector(".ceyan_name h3")?.textContent.trim().slice(0, 180) || "";
+      const quiz = quizKey(doc);
+      const taskId = params.get("jobid")?.trim() || "";
+      const chapterTask = quiz && taskId && !/^(?:0|null|undefined)$/i.test(taskId);
       const form = doc.querySelector("#RightCon form#form1");
       const questions = [...(form?.querySelectorAll(".TiMu") ?? [])].filter(visible);
       const sharedTargets = sharedQuestionTargets(form, questions);
@@ -973,11 +1227,12 @@
       questions.forEach((question, index) => {
         const { type, label: typeLabel } = chaoxingQuestionType(question);
         const essay = essayTypes.has(type);
-        const fields = essay
+        const matching = type === 11 && chapterTask ? matchingQuestion(question, form) : null;
+        const fields = type === 11 ? [] : essay
           ? [...question.querySelectorAll('textarea[id^="answer"]')]
           : [...question.querySelectorAll('.blankItemDiv textarea[id^="answerEditor"]')];
-        const choice = fields.length ? null : choicesFor(question, type, typeLabel);
-        if (!fields.length && !choice) return;
+        const choice = fields.length || type === 11 ? null : choicesFor(question, type, typeLabel);
+        if (!fields.length && !choice && !matching) return;
         const stem = question.querySelector(".Zy_TItle") ?? question;
         const group = `${trail}:${courseId || ""}:${chapterId || ""}:${workId || ""}:${attemptId}:${index}`;
         const clips = questionClipTargets(question);
@@ -988,18 +1243,40 @@
         const localTargets = clips.length ? clips : sharedTargets.get(question) ?? [];
         const useChapterMedia = !localTargets.length && needsMedia;
         const targets = useChapterMedia ? material.targets : localTargets;
+        if (matching) {
+          const matchingGroup = `${group}:matching:${fingerprint(taskId)}`;
+          const common = [stem === question ? null : stem, useChapterMedia ? material.script : null];
+          const details = questionDetails([], [...common, ...matching.left], matchingGroup,
+            targets.map(target => target.clip), matching.candidates);
+          const items = matching.left.map(item => questionText([], [item], details.images, false, []));
+          if (items.some(item => !item)) return;
+          const prompt = [
+            questionText([], common, details.images, targets.length > 0, []),
+            '连线题。按左栏序号为每项选择一个右栏选项。',
+            ...items.map((item, ordinal) => `左栏第 ${ordinal + 1} 项：${item}`)
+          ].filter(Boolean).join('\n');
+          if (prompt.length > 7200) return;
+          const options = choiceItems(matching.candidates, details.images);
+          matching.choices.forEach((row, ordinal) => {
+            if (row) projected.push({
+              ...details, prompt, id: `${matchingGroup}:${ordinal + 1}`,
+              label: `第 ${index + 1} 题 · 连线第 ${ordinal + 1} 项`,
+              courseId, chapterId, workTitle, quizKey: quiz,
+              number: ordinal + 1, total: matching.left.length, kind: 'single', options,
+              editor: row.editor, choice: row, targets
+            });
+          });
+          return;
+        }
         const details = questionDetails(fields, [stem, useChapterMedia ? material.script : null], group, targets.map(target => target.clip), choice?.options);
         const identity = questionIdentity(question);
         if (choice) {
           const kindLabels = {single: '单选题', multiple: '多选题', boolean: '判断题'};
-          const options = choice.options.map(({key, reviewKey, text, label, images}) => ({
-            key, reviewKey, label, text: [text, ...images.map(image => '[题图 ' + (details.images.indexOf(image) + 1) + ']')].filter(Boolean).join(' ')
-          }));
           projected.push({
             ...details, prompt: details.prompt || '[选择题]', id: group + ':choice:' + (identity.questionId || ''),
             label: '第 ' + (index + 1) + ' 题 · ' + kindLabels[choice.kind],
-            courseId, chapterId, workTitle, quizKey: quizKey(doc), ...identity,
-            number: 1, total: 1, kind: choice.kind, options,
+            courseId, chapterId, workTitle, quizKey: quiz, ...identity,
+            number: 1, total: 1, kind: choice.kind, options: choiceItems(choice.options, details.images),
             editor: choice.editor, choice, targets
           });
           return;
@@ -1014,7 +1291,7 @@
             label: essay
               ? `第 ${index + 1} 题${typeLabel ? ` · ${typeLabel}` : ""}`
               : `第 ${index + 1} 题 · 第 ${fieldIndex + 1} 空`,
-            courseId, chapterId, workTitle, quizKey: quizKey(doc), ...identity,
+            courseId, chapterId, workTitle, quizKey: quiz, ...identity,
             number: essay ? 1 : fieldIndex + 1,
             total: essay ? 1 : fields.length,
             kind: essay ? "essay" : "blank", maxLength: answerLimit(field, essay),
@@ -1072,11 +1349,31 @@
   }
   if (operation === "collect") {
     const wanted = Array.isArray(fieldIds) ? new Set(fieldIds) : null;
-    return projected.filter(field => (!wanted || wanted.has(field.id)) && (includeFilled || field.editor.empty()))
-      .map(({ editor, images, choice, targets, ...field }) => ({
-        ...field,
-        ...(includeFilled ? choice ? { choiceFilled: !editor.empty() } : { existing: editor.read() } : {})
-      }));
+    const available = projected.filter(field => (!wanted || wanted.has(field.id)) && (includeFilled || field.editor.empty()));
+    const serialize = ({editor, images, choice, targets, ...field}) => ({
+      ...field,
+      ...(includeFilled ? choice ? {choiceFilled: !editor.empty()} : {existing: editor.read()} : {})
+    });
+    if (site !== 'unipus') return available.map(serialize);
+    return (async () => {
+      const collected = [];
+      for (const field of available) {
+        const context = unipusGroups.get(field.group);
+        if (!context.active()) continue;
+        if (field.editor.mode !== 'inline') {
+          collected.push(field);
+          continue;
+        }
+        const {menu, close} = await unipusMenu(context, () => context.current(field));
+        const options = menu ? unipusInlineOptions(menu.rows) : [];
+        await close?.();
+        if (options.length && context.active()) {
+          collected.push({...field, options: choiceItems(options, [])});
+        }
+      }
+      return collected.filter(field => unipusGroups.get(field.group).active())
+        .map(field => field.editor.mode === 'inline' ? {...serialize(field), group: field.id} : serialize(field));
+    })();
   }
   if (operation === "nativePreview") {
     return Promise.all([...previewGroups.values()].map(group => checkMathGroup(group.button, group)))
@@ -1117,14 +1414,16 @@
       target.frame.contentWindow?.postMessage({studyAlarmMediaSeek: nonce, clip: JSON.stringify(target.clip), start: playback.start, end: playback.end}, origin);
     });
   }
+  function sameField(field, candidate) {
+    return candidate?.id === field.id && candidate.prompt === field.prompt && candidate.mediaKey === field.mediaKey;
+  }
   function matchingAnswer(field) {
-    return answers.find(candidate => candidate.id === field.id &&
-      candidate.prompt === field.prompt && candidate.mediaKey === field.mediaKey);
+    return answers.find(candidate => sameField(field, candidate));
   }
   function selectedOptions(field, answer) {
-      const {options, kind, editor} = field.choice;
+      const {options, kind} = field.choice;
       const currentKeys = new Set(options.map(option => option.key));
-      if (answer.choiceKind !== kind || !editor.empty() || !Array.isArray(answer.optionSet) || answer.optionSet.length !== currentKeys.size ||
+      if (answer.choiceKind !== kind || !Array.isArray(answer.optionSet) || answer.optionSet.length !== currentKeys.size ||
           new Set(answer.optionSet).size !== currentKeys.size || answer.optionSet.some(key => !currentKeys.has(key)) ||
           !Array.isArray(answer.optionKeys) || !answer.optionKeys.length ||
           (kind !== 'multiple' && answer.optionKeys.length !== 1) || new Set(answer.optionKeys).size !== answer.optionKeys.length ||
@@ -1135,18 +1434,14 @@
   const undo = operation === "undoFill" && site === "classviva";
   if (operation !== "fill" && !undo) return 0;
   if (site === 'unipus') return (async () => {
-    let filled = 0;
+    const filled = [];
+    const drafts = new Map(answers.map(answer => [answer.id, answer]));
     for (const field of projected) {
-      const answer = matchingAnswer(field);
-      if (!answer) continue;
-      if (field.choice) {
-        const picked = selectedOptions(field, answer);
-        if (picked.length && await field.editor.apply(picked)) filled++;
-      } else if (typeof answer.value === 'string' && answer.value.trim() && answer.value.length <= field.maxLength && field.editor.empty()) {
-        field.editor.write(answer.value);
-        await nextRender(document.defaultView);
-        if (field.editor.read() === answer.value) filled++;
-      }
+      const answer = drafts.get(field.id);
+      if (!sameField(field, answer)) continue;
+      const result = await fillUnipus(unipusGroups.get(field.group), field, answer);
+      if (result === true) filled.push({id: field.id, complete: true});
+      else if (result) filled.push({id: field.id, complete: false, ...result});
     }
     return filled;
   })();
@@ -1156,7 +1451,7 @@
     if (!answer) continue;
     if (field.choice) {
       const picked = selectedOptions(field, answer);
-      if (picked.length && field.editor.apply(picked)) filled.push({id: field.id});
+      if (field.editor.empty() && picked.length && field.editor.apply(picked)) filled.push({id: field.id});
       continue;
     }
     if (typeof answer.value !== "string" || (!undo && !answer.value.trim())) continue;
