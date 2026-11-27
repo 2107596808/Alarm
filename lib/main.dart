@@ -59,6 +59,7 @@ enum Shelf {
   home('工作台', Icons.space_dashboard_outlined),
   timetable('课表', Icons.calendar_view_week_outlined),
   work('作业', Icons.fact_check_outlined),
+  catalog('目录', Icons.folder_open_outlined),
   platforms('平台', Icons.hub_outlined),
   ai('AI 配置', Icons.auto_awesome_outlined);
 
@@ -131,6 +132,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   Shelf shelf = Shelf.home;
   WorkFilter filter = WorkFilter.all;
   Site? selectedSite;
+  Site? _catalogSite;
+  String _catalogQuery = '';
+  ({String directory, String unit, String title})? _catalogUnit;
   int? selectedWeek;
   bool ready = false;
   final syncPaused = <Site>{};
@@ -336,6 +340,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             excluded: result.excludedWork,
             scope: target == null ? null : inScope,
           );
+          if (site == Site.unipus) {
+            data.updateCatalog(
+              result.catalog,
+              complete: target == null && result.failures == 0,
+            );
+          }
         }
         added += data.notices.length - before;
         if (target == null && (result.failures == 0 || result.workCount > 0)) {
@@ -431,6 +441,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     String? chapterTitle,
     String? targetQuizKey,
     bool readPublishedAnswers = false,
+    bool preferWorksheet = false,
     Work? refreshTarget,
   }) async {
     if (!ready || !mounted || ModalRoute.of(context)?.isCurrent != true) return;
@@ -455,6 +466,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             chapterTitle: chapterTitle,
             targetQuizKey: targetQuizKey,
             readPublishedAnswers: readPublishedAnswers,
+            preferWorksheet: preferWorksheet,
           ),
         ),
       );
@@ -467,11 +479,44 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _showPlatformLogin(Site site) async {
+    final authenticated = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => PlatformLoginPage(
+          site: site,
+          store: store,
+          login: login!,
+          session: session,
+        ),
+      ),
+    );
+    if (authenticated == true && mounted) {
+      syncPaused.remove(site);
+      await sync(site);
+    }
+  }
+
   Future<void> openWork(Work work, {bool readPublishedAnswers = false}) async {
     if (chaoxingChapterKey(work) case final chapter?) {
       lastOpenedChapter = chapter;
     }
     final resolved = data.work[work.key]?.url ?? work.url;
+    if (work.site == Site.unipus && resolved != null) {
+      final unit = unipusTargetUnit(resolved);
+      if (unit != null) {
+        setState(() {
+          shelf = Shelf.catalog;
+          _catalogSite = Site.unipus;
+          _catalogQuery = '';
+          _catalogUnit = (
+            directory: resolved.path,
+            unit: unit,
+            title: work.title.split(' · 必修').first,
+          );
+        });
+        return;
+      }
+    }
     final titles = work.course.split(' · ');
     final identity = work.id.split(':');
     final courseId = resolved?.queryParameters['courseId'];
@@ -485,7 +530,33 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           ? '$courseId:${identity[0]}:${identity[1]}:${identity[2]}'
           : null,
       readPublishedAnswers: readPublishedAnswers && resolved != null,
+      preferWorksheet: !readPublishedAnswers && resolved != null,
       refreshTarget: resolved == null ? null : data.work[work.key] ?? work,
+    );
+  }
+
+  Future<void> openCatalogWork(Work work) async {
+    if (work.site != Site.unipus) {
+      await openWork(work);
+      return;
+    }
+    final current = data.catalog[work.key] ?? work;
+    final page = current.url;
+    if (page == null) return;
+    final titles = current.course.split(' · ');
+    final unit = unipusTaskUnit(page);
+    final task = unipusTargetTask(page);
+    final unitKey =
+        task == null || unit == null || !current.id.endsWith(':$task')
+        ? null
+        : '${current.key.substring(0, current.key.length - task.length)}$unit';
+    await openSite(
+      Site.unipus,
+      page: page,
+      courseTitle: titles.first,
+      chapterTitle: current.title,
+      refreshTarget: data.work[unitKey],
+      preferWorksheet: true,
     );
   }
 
@@ -675,6 +746,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                   Shelf.home => overview(wideContent),
                                   Shelf.timetable => timetable(wideContent),
                                   Shelf.work => workList(),
+                                  Shelf.catalog => unifiedCatalog(),
                                   Shelf.platforms => PlatformsPage(
                                     store: store,
                                     messages: messages,
@@ -682,6 +754,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                     running: running,
                                     ready: ready,
                                     onOpen: openSite,
+                                    onLogin: _showPlatformLogin,
                                     onSync: sync,
                                   ),
                                   Shelf.ai => AiPage(store: store),
@@ -953,8 +1026,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                   contentPadding: EdgeInsets.zero,
                   title: Text(site.title),
                   subtitle: Text(messages[site] ?? '等待首次同步'),
-                  trailing: const Icon(Icons.open_in_new, size: 18),
-                  onTap: ready ? () => openSite(site) : null,
+                  trailing: const Icon(Icons.chevron_right, size: 18),
+                  onTap: ready
+                      ? () => messages[site]?.contains('登录') == true
+                            ? _showPlatformLogin(site)
+                            : sync(site)
+                      : null,
                 ),
             ],
           ),
@@ -1128,6 +1205,113 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           null,
           tasks.isEmpty ? [empty('当前筛选下没有作业。')] : tasks.map(workTile).toList(),
         ),
+      ],
+    );
+  }
+
+  Widget unifiedCatalog() {
+    final query = _catalogQuery.trim().toLowerCase();
+    final unit = _catalogUnit;
+    final courses = <Site, Map<String, List<Work>>>{};
+    for (final item in [
+      ...data.work.values.where((item) => item.site != Site.unipus),
+      ...data.catalog.values,
+    ]) {
+      if ((_catalogSite != null && item.site != _catalogSite) ||
+          !'${item.site.title} ${item.course} ${item.title}'
+              .toLowerCase()
+              .contains(query)) {
+        continue;
+      }
+      if (unit != null) {
+        final url = item.url;
+        if (url == null ||
+            url.path != unit.directory ||
+            unipusTaskUnit(url) != unit.unit) {
+          continue;
+        }
+      }
+      (courses[item.site] ??= {}).putIfAbsent(item.course, () => []).add(item);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('统一目录', style: Theme.of(context).textTheme.headlineMedium),
+        const SizedBox(height: 6),
+        TextFormField(
+          key: ValueKey(unit),
+          initialValue: _catalogQuery,
+          onChanged: (value) => setState(() => _catalogQuery = value),
+          decoration: const InputDecoration(
+            prefixIcon: Icon(Icons.search),
+            hintText: '搜索课程、章节或作业',
+          ),
+        ),
+        const SizedBox(height: 14),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final site in <Site?>[
+              null,
+              ...Site.values.where((site) => site != Site.gdut),
+            ])
+              ChoiceChip(
+                label: Text(site?.title ?? '全部作业'),
+                selected: site == _catalogSite,
+                onSelected: (_) => setState(() {
+                  _catalogSite = site;
+                  _catalogUnit = null;
+                }),
+              ),
+            if (unit != null)
+              InputChip(
+                label: Text(unit.title),
+                onDeleted: () => setState(() => _catalogUnit = null),
+              ),
+            ActionChip(
+              avatar: const Icon(Icons.calendar_view_week_outlined, size: 17),
+              label: const Text('广工课表'),
+              onPressed: () => setState(() => shelf = Shelf.timetable),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        if (courses.isEmpty)
+          empty(
+            query.isNotEmpty
+                ? '没有匹配的课程或作业。'
+                : unit != null
+                ? '尚未同步到本单元的必修任务。'
+                : '平台同步后，作业和必修任务会出现在这里。',
+          ),
+        for (final site in Site.values)
+          if (courses[site] case final groups?)
+            section(site.title, Icons.folder_open_outlined, null, [
+              for (final entry in groups.entries)
+                ExpansionTile(
+                  key: PageStorageKey((site, entry.key, query.isNotEmpty)),
+                  tilePadding: EdgeInsets.zero,
+                  initiallyExpanded: groups.length == 1 || query.isNotEmpty,
+                  title: Text(entry.key),
+                  subtitle: Text(
+                    '${entry.value.length} 项${site == Site.unipus ? '必修任务' : '作业'}',
+                  ),
+                  children: [
+                    for (final task in entry.value)
+                      ListTile(
+                        title: Text(task.title),
+                        subtitle: Text(
+                          '${task.status} · ${data.deadlineLabel(task, DateTime.now())}',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: ready && task.url != null
+                            ? () => openCatalogWork(task)
+                            : null,
+                      ),
+                  ],
+                ),
+            ]),
       ],
     );
   }

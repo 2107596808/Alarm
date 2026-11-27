@@ -237,6 +237,36 @@ void main() {
     );
   });
 
+  test('同一题分次公布的答案可并发保存并合并', () async {
+    final directory = await Directory.systemTemp.createTemp('review-partial-');
+    addTearDown(() => directory.delete(recursive: true));
+    final library = PublishedReviewLibrary(directory);
+    const key = '11:22:33:aabbccddaabbccddaabbccddaabbccdd';
+    final first = recordedReview();
+    final question = first.questions.single;
+    PublishedReview partial(int number) => PublishedReview(
+      quizKey: key,
+      title: first.title,
+      captured: first.captured,
+      questions: [
+        PublishedQuestion(question.id, question.signature, {
+          number: question.answers[number]!,
+        }),
+      ],
+    );
+
+    final firstWrite = library.remember([partial(1)]);
+    final secondWrite = PublishedReviewLibrary(directory)
+        .remember([partial(2)]);
+    final restored = await library.load();
+    await Future.wait([firstWrite, secondWrite]);
+    expect(restored[key]!.questions.single.answers, question.answers);
+    expect(
+      publishedAnswers([field(quiz: key)], restored).answers,
+      hasLength(1),
+    );
+  });
+
   test('不接受无测验身份、重复空号或异常结构的批阅数据', () {
     final json = recordedReview().toJson();
     expect(

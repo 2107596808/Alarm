@@ -8,18 +8,23 @@ import 'package:image/image.dart' as raster;
 import 'answer.dart';
 
 Future<Map<String, String>> readQuestionImages(
-  List<Blank> blanks, {
+  Iterable<QuestionImage> figures, {
   required Future<Object?> Function(Map<String, Object?>) operate,
   required Future<Uint8List?> Function() screenshot,
   Future<Uint8List?> Function(String source)? readResource,
+  Future<Uint8List?> Function(String source)? readDocumentPage,
+  bool Function()? isCurrent,
+  bool allowScreenshot = true,
 }) async {
   final images = <String, String>{};
   final candidates = {
-    for (final blank in blanks)
-      if (blank.images.every((image) => image.ready))
-        for (final image in blank.images) image.key,
+    for (final image in figures)
+      if (image.ready) image.key,
   };
+  var consumed = 0;
   for (final key in candidates) {
+    if (isCurrent?.call() == false) break;
+    if (consumed >= 32 * 1024 * 1024) break;
     final marker = Random.secure().nextInt(1 << 24);
     try {
       final arguments = <String, Object?>{
@@ -29,13 +34,17 @@ Future<Map<String, String>> readQuestionImages(
       };
       var image = await operate({
         ...arguments,
-        if (readResource != null) 'preferResource': true,
+        if (readResource != null || !allowScreenshot) 'preferResource': true,
+        if (!allowScreenshot) 'skipImageOverlay': true,
       });
       String? data;
-      if (image is Map && image['source'] is String && readResource != null) {
+      final isDocumentPage = image is Map && image['documentPage'] == true;
+      final read = isDocumentPage ? readDocumentPage : readResource;
+      if (image is Map && image['source'] is String && read != null) {
+        if (isCurrent?.call() == false) break;
         try {
-          final bytes = await readResource(image['source'] as String)
-              .timeout(const Duration(seconds: 4));
+          final bytes = await read(image['source'] as String)
+              .timeout(Duration(seconds: isDocumentPage ? 12 : 4));
           if (bytes != null) {
             data = await Isolate.run(() {
               final original = raster.decodeImage(bytes);
@@ -46,21 +55,27 @@ Future<Map<String, String>> readQuestionImages(
         } catch (_) {
           data = null;
         }
-        if (data == null) image = await operate(arguments);
+        if (data == null && !isDocumentPage && allowScreenshot) {
+          image = await operate(arguments);
+        }
       }
       if (data != null) {
         images[key] = data;
+        consumed += data.length;
         continue;
       }
       if (image is! Map) continue;
       if (image['data'] case final String inline) {
         data = inline;
-      } else if (image['outer'] is List && image['inner'] is List) {
+      } else if (allowScreenshot &&
+          image['outer'] is List &&
+          image['inner'] is List) {
         final outer = (image['outer'] as List).whereType<num>().toList();
         final inner = (image['inner'] as List).whereType<num>().toList();
         try {
           for (final delay in [80, 180, 350, 650, 900]) {
             await Future<void>.delayed(Duration(milliseconds: delay));
+            if (isCurrent?.call() == false) break;
             final bytes = await screenshot().timeout(
               const Duration(seconds: 2),
               onTimeout: () => null,
@@ -79,6 +94,7 @@ Future<Map<String, String>> readQuestionImages(
           (data.startsWith('data:image/png;base64,') ||
               data.startsWith('data:image/jpeg;base64,'))) {
         images[key] = data;
+        consumed += data.length;
       }
     } catch (_) {
       continue;

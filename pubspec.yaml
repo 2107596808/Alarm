@@ -1,7 +1,7 @@
 name: study_alarm
 description: "个人课表、作业和临期提醒"
 publish_to: 'none'
-version: 0.1.19+20
+version: 0.1.21+22
 
 environment:
   sdk: ^3.13.0
@@ -20,6 +20,8 @@ dependencies:
   path_provider_android: 2.2.23
   pdfium_flutter: 0.4.1
   pdfrx_engine: 0.9.1
+  archive: ^4.6.0
+  xml: ^7.0.1
 
 dev_dependencies:
   flutter_test:
@@ -32,6 +34,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/answer.js
+    - assets/worksheet_flow.js
     - assets/login.js
     - assets/unipus_progress.js
     - assets/install_update.ps1

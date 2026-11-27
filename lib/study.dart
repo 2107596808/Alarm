@@ -282,6 +282,7 @@ final _chapterDate = RegExp(
 class StudyData {
   Timetable? timetable;
   final Map<String, Work> work = {};
+  final Map<String, Work> catalog = {};
   final Map<Site, DateTime> synced = {};
   final Map<String, DateTime> _localDeadlines = {};
   final List<Notice> notices = [];
@@ -366,6 +367,31 @@ class StudyData {
           _removeDeadlineNotice(item.key, previousDue);
         }
       }
+    }
+  }
+
+  void updateCatalog(Iterable<Work> incoming, {required bool complete}) {
+    if (complete) {
+      catalog.removeWhere((key, value) => value.site == Site.unipus);
+    }
+    mergeCatalog(incoming);
+  }
+
+  void mergeCatalog(Iterable<Work> incoming) {
+    for (final item in incoming) {
+      if (item.site != Site.unipus) continue;
+      final previous = catalog[item.key];
+      catalog[item.key] = Work(
+        id: item.id,
+        site: item.site,
+        title: item.title,
+        course: item.course,
+        state: previous?.state ?? item.state,
+        due: item.due ?? previous?.due,
+        score: item.score ?? previous?.score,
+        maximum: item.maximum ?? previous?.maximum,
+        url: item.url ?? previous?.url,
+      );
     }
   }
 
@@ -493,6 +519,8 @@ class StudyData {
   Map<String, dynamic> toJson() => {
     'timetable': timetable?.toJson(),
     'work': work.values.map((item) => item.toJson()).toList(),
+    if (catalog.isNotEmpty)
+      'catalog': catalog.values.map((item) => item.toJson()).toList(),
     'synced': synced.map(
       (site, date) => MapEntry(site.name, date.toIso8601String()),
     ),
@@ -521,6 +549,13 @@ class StudyData {
             : null,
       );
       model.work[item.key] = item;
+    }
+    for (final row
+        in (data['catalog'] as List? ?? []).cast<Map<String, dynamic>>()) {
+      final item = Work.fromJson(row);
+      if (item.site == Site.unipus && Site.unipus.permits(item.url ?? Uri())) {
+        model.catalog[item.key] = item;
+      }
     }
     if (data['localDeadlines'] case final Map deadlines) {
       for (final MapEntry(:key, :value) in deadlines.entries) {
@@ -685,16 +720,59 @@ enum ReasoningLevel {
       values.where((level) => level.value == value).firstOrNull;
 }
 
+enum TranscriptionFormat {
+  json('json'),
+  text('text'),
+  verboseJson('verbose_json'),
+  diarizedJson('diarized_json');
+
+  const TranscriptionFormat(this.value);
+  final String value;
+
+  static TranscriptionFormat? fromValue(Object? value) =>
+      values.where((format) => format.value == value).firstOrNull;
+}
+
+enum TranscriptionProvider {
+  compatible('兼容 /audio/transcriptions'),
+  mimo('Xiaomi MiMo');
+
+  const TranscriptionProvider(this.label);
+  final String label;
+}
+
+enum MimoAsrLanguage {
+  auto('自动识别'),
+  zh('中文'),
+  en('英文');
+
+  const MimoAsrLanguage(this.label);
+  final String label;
+}
+
 class TranscriptionSettings {
   const TranscriptionSettings(
     this.model, {
     this.baseUrl = '',
     this.apiKey = '',
-  });
+    this.format = TranscriptionFormat.json,
+    this.provider = TranscriptionProvider.compatible,
+    this.mimoLanguage = MimoAsrLanguage.auto,
+    bool? autoChunking,
+  }) : autoChunking =
+           autoChunking ?? (format == TranscriptionFormat.diarizedJson);
 
   final String model;
   final String baseUrl;
   final String apiKey;
+  final TranscriptionFormat format;
+  final bool autoChunking;
+  final TranscriptionProvider provider;
+  final MimoAsrLanguage mimoLanguage;
+
+  bool get wantsSpeakers =>
+      provider == TranscriptionProvider.compatible &&
+      format == TranscriptionFormat.diarizedJson;
 }
 
 class AiSettings {
@@ -862,6 +940,20 @@ class StudyStore {
               audio['model'] as String,
               baseUrl: audio['url'] as String? ?? '',
               apiKey: audio['key'] as String? ?? '',
+              format:
+                  TranscriptionFormat.fromValue(audio['format']) ??
+                  TranscriptionFormat.diarizedJson,
+              autoChunking: audio['autoChunking'] as bool?,
+              provider:
+                  TranscriptionProvider.values
+                      .where((provider) => provider.name == audio['provider'])
+                      .firstOrNull ??
+                  TranscriptionProvider.compatible,
+              mimoLanguage:
+                  MimoAsrLanguage.values
+                      .where((language) => language.name == audio['language'])
+                      .firstOrNull ??
+                  MimoAsrLanguage.auto,
             )
           : null,
     );
@@ -884,6 +976,11 @@ class StudyStore {
                   'model': audio.model,
                   'url': audio.baseUrl,
                   'key': audio.apiKey,
+                  'format': audio.format.value,
+                  'autoChunking': audio.autoChunking,
+                  'provider': audio.provider.name,
+                  if (audio.provider == TranscriptionProvider.mimo)
+                    'language': audio.mimoLanguage.name,
                 },
             ]),
     );

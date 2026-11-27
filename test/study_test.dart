@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -79,6 +80,79 @@ void main() {
     );
     expect(result.answers, isEmpty);
     expect(result.skipped.values.single, contains('课文'));
+  });
+
+  test('AI 缓慢分段回包达到整批时限后关闭连接，后续批次仍可生成', () async {
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final closed = Completer<void>();
+    Socket? slow;
+    Timer? trickle;
+    var requests = 0;
+    addTearDown(() async {
+      trickle?.cancel();
+      slow?.destroy();
+      await api.close(force: true);
+    });
+    final reply = jsonEncode({
+      'choices': [
+        {
+          'message': {'content': '[{"id":1,"answer":"ready"}]'},
+        },
+      ],
+    });
+    api.listen((request) async {
+      await request.drain<void>();
+      if (++requests > 1) {
+        request.response.write(reply);
+        await request.response.close();
+        return;
+      }
+      const chunks = 20;
+      final socket = await request.response.detachSocket(writeHeaders: false);
+      slow = socket;
+      socket.listen(
+        (_) {},
+        onDone: () {
+          trickle?.cancel();
+          closed.complete();
+        },
+      );
+      socket.write(
+        'HTTP/1.1 200 OK\r\nContent-Length: ${reply.length + chunks}\r\n\r\n',
+      );
+      trickle = Timer.periodic(const Duration(milliseconds: 40), (timer) {
+        socket.write(' ');
+        if (timer.tick == chunks) {
+          timer.cancel();
+          socket.write(reply);
+        }
+      });
+    });
+    final preview = await runZoned(
+      () => draftAnswers(
+        AiSettings('http://127.0.0.1:${api.port}', 'test', ''),
+        Site.chaoxing,
+        [
+          for (var index = 1; index <= 11; index++)
+            Blank('$index', '第 $index 空', 'Fill in the word.', 1, 1),
+        ],
+      ),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) =>
+            parent.createTimer(
+              zone,
+              duration == const Duration(seconds: 65)
+                  ? const Duration(milliseconds: 300)
+                  : duration,
+              callback,
+            ),
+      ),
+    );
+    await closed.future.timeout(const Duration(seconds: 2));
+    expect(preview.skipped, hasLength(10));
+    expect(preview.skipped.values, everyElement('等待 AI 服务响应超时。'));
+    expect(preview.answers.single.blank.id, '11');
+    expect(preview.answers.single.value, 'ready');
   });
 
   test('首次同步建立基准，失败时保留旧周，只提醒实际的教室变化', () {
@@ -755,6 +829,69 @@ void main() {
     expect(missing.answers, isEmpty);
     expect(missing.skipped[incomplete], contains('课文依据'));
     expect(requests, hasLength(1));
+  });
+
+  test('构词示例中的 Text A 不影响独立题，缺少引用材料时仍提示', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <Map>[];
+    server.listen((request) async {
+      requests.add(jsonDecode(await utf8.decoder.bind(request).join()) as Map);
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': '[{"id":1,"answer":"historical"}]'},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    const wordBuilding = Blank(
+      'word-form',
+      '第 1 空',
+      'Complete the following table. [题图 1]\n'
+          '题组配套材料：Study the example. In Text A, the adjective is historical.',
+      1,
+      1,
+      workTitle: 'U4 word building',
+      images: [QuestionImage('word-table', true)],
+    );
+    const passage = Blank(
+      'text-a',
+      '根据课文作答',
+      'In Text A, how does the author describe the event?',
+      1,
+      1,
+    );
+    const missingTable = Blank(
+      'table-missing',
+      '根据表格作答',
+      'Use the words from the above table.',
+      1,
+      1,
+      missingReferencedTable: true,
+    );
+    final result = await draftAnswers(
+      AiSettings(
+        'http://127.0.0.1:${server.port}',
+        'test-model',
+        '',
+        vision: true,
+      ),
+      Site.chaoxing,
+      [wordBuilding, passage, missingTable],
+      images: {'word-table': 'data:image/png;base64,dGVzdA=='},
+    );
+    expect(result.answers.single.value, 'historical');
+    expect(result.skipped[passage], contains('课文依据'));
+    expect(result.skipped[missingTable], contains('上方表格'));
+    final content = requests.single['messages'][1]['content'] as List;
+    final question =
+        (jsonDecode(content.first['text'] as String) as List).single;
+    expect(question, isNot(contains('needsSource')));
+    expect(content.last['image_url']['url'], startsWith('data:image/png'));
   });
 
   test('教材检索识别单元别名并保留相关片段的原段落位置', () {

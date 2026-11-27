@@ -12,6 +12,7 @@ import 'web_value.dart';
 const _home = 'uai.unipus.cn';
 const _directory = '/app/cmgt/resource-detail/';
 const _destination = 'study-unit-';
+const _taskDestination = 'study-task-';
 final _unitId = RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$');
 final _resourceId = RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$');
 final _courseId = RegExp(r'^course-v[23]:[\w+.-]{1,200}$');
@@ -81,6 +82,26 @@ String? unipusTargetUnit(Uri page) {
   }
   final unit = page.fragment.substring(_destination.length);
   return _unitId.hasMatch(unit) ? unit : null;
+}
+
+String? unipusTargetTask(Uri page) {
+  if (_directoryId(page) == null ||
+      !page.fragment.startsWith(_taskDestination)) {
+    return null;
+  }
+  final task = page.fragment
+      .substring(_taskDestination.length)
+      .split('/')
+      .first;
+  return _unitId.hasMatch(task) ? task : null;
+}
+
+String? unipusTaskUnit(Uri page) {
+  final task = unipusTargetTask(page);
+  if (task == null) return null;
+  final parts = page.fragment.split('/');
+  if (parts.length == 2 && _unitId.hasMatch(parts.last)) return parts.last;
+  return RegExp(r'^(u\d+)g\d+$').firstMatch(task)?.group(1);
 }
 
 List<UnipusBook> parseUnipusBooks(Map data) {
@@ -223,6 +244,92 @@ Work? parseUnipusUnit({
   );
 }
 
+List<Work> parseUnipusTasks({
+  required UnipusBook book,
+  required String unit,
+  required String label,
+  required Map overview,
+  required Map progress,
+  required Map course,
+}) {
+  final leafs = progress['leafs'];
+  if (!_unitId.hasMatch(unit) || leafs is! Map) {
+    throw const SiteProblem('U校园必修任务明细格式已变化。');
+  }
+  final required = leafs.entries.where(
+    (entry) =>
+        entry.value is Map &&
+        _map(entry.value['strategies'])['required'] == true &&
+        entry.key is String &&
+        _unitId.hasMatch(entry.key as String),
+  );
+  final paths = <String, List<String>>{};
+  void walk(Object? value, List<String> path, {bool includeName = true}) {
+    if (value is! Map) return;
+    final id = value['url'];
+    final name = clean(value['name'] is String ? value['name'] : null);
+    final next = [...path, if (includeName && name.isNotEmpty) name];
+    if (id is String && _unitId.hasMatch(id)) {
+      paths[id] = next;
+    }
+    final children = value['children'];
+    if (children is List) {
+      for (final child in children) {
+        walk(child, next);
+      }
+    }
+  }
+
+  final units = course['units'];
+  final unitTitle = clean(label);
+  if (units is List) {
+    for (final value in units) {
+      if (value is Map && value['url'] == unit) {
+        walk(value, [
+          if (unitTitle.isNotEmpty) unitTitle,
+        ], includeName: unitTitle.isEmpty);
+      }
+    }
+  }
+  final tasks = <Work>[];
+  final unitDeadline = _deadline(_map(overview['strategies'])['end_time']);
+  for (final entry in required) {
+    final leaf = entry.value as Map;
+    final key = entry.key as String;
+    final id = !paths.containsKey(key) && paths.containsKey('$unit$key')
+        ? '$unit$key'
+        : key;
+    final path = paths[id] ?? [if (unitTitle.isNotEmpty) unitTitle, id];
+    var titles = [...path];
+    while (titles.length > 1 &&
+        titles[titles.length - 1] == titles[titles.length - 2]) {
+      titles.removeLast();
+    }
+    if (titles.length > 4) {
+      titles = [titles.first, ...titles.sublist(titles.length - 3)];
+    }
+    final completed = _passed(leaf);
+    final started = completed || (num.tryParse('${leaf['duration']}') ?? 0) > 0;
+    final due = _deadline(_map(leaf['strategies'])['end_time']) ?? unitDeadline;
+    tasks.add(
+      Work(
+        id: '${book.id}:${book.courseId}:$id',
+        site: Site.unipus,
+        title: titles.lastWhere((title) => title.isNotEmpty, orElse: () => id),
+        course: [book.title, ...titles.take(titles.length - 1)].join(' · '),
+        state: completed
+            ? WorkState.submitted
+            : started
+            ? WorkState.inProgress
+            : WorkState.pending,
+        due: due,
+        url: _bookPage(book).replace(fragment: '$_taskDestination$id/$unit'),
+      ),
+    );
+  }
+  return tasks;
+}
+
 const _findTab = '''
 ({unit, select}) => {
   if (location.origin !== "https://uai.unipus.cn" ||
@@ -249,6 +356,50 @@ const _findTab = '''
 }
 ''';
 
+const _findTask = r'''
+({task, select}) => {
+  if (location.origin !== "https://uai.unipus.cn" ||
+      !location.pathname.startsWith("/app/cmgt/resource-detail/")) return null;
+  const roots = [document];
+  for (let index = 0; index < roots.length && index < 160; index++) {
+    const root = roots[index];
+    const matches = [...root.querySelectorAll(
+      '[class*="_taskItemContainer"], a[href], [data-task-id], [data-id], [data-key]'
+    )].filter(node => {
+      if (!node.getClientRects().length || node.closest('[aria-hidden=true]')) return false;
+      const markers = [node.id, node.getAttribute('data-task-id'),
+        node.getAttribute('data-id'), node.getAttribute('data-key'), node.getAttribute('href')];
+      if (node.matches('[class*="_taskItemContainer"]')) {
+        let fiber = node[Object.keys(node).find(key => key.startsWith('__reactFiber$'))];
+        for (let level = 0; fiber && level < 3; level++, fiber = fiber.return) {
+          if (typeof fiber.key === 'string') markers.push(fiber.key);
+        }
+      }
+      return markers.some(value => typeof value === 'string' &&
+        (value === task || value.endsWith('/' + task)));
+    });
+    if (matches.length === 1) {
+      const [node] = matches;
+      if (select) {
+        const props = node[Object.keys(node).find(key => key.startsWith('__reactProps$'))];
+        if (node.matches('[class*="_taskItemContainer"]') && typeof props?.onClick === 'function') {
+          props.onClick(new MouseEvent('click', {bubbles: true, cancelable: true, view: window}));
+        } else {
+          node.click();
+        }
+      }
+      return node.textContent.trim().replace(/\s+/g, ' ').slice(0, 160) || task;
+    }
+    for (const element of root.querySelectorAll('*')) {
+      if (element.shadowRoot && element.getClientRects().length) roots.push(element.shadowRoot);
+      if (element.tagName === 'IFRAME' && element.contentDocument &&
+          element.getClientRects().length) roots.push(element.contentDocument);
+    }
+  }
+  return null;
+}
+''';
+
 Future<String?> unipusTab(
   InAppWebViewController browser,
   String unit, {
@@ -257,6 +408,18 @@ Future<String?> unipusTab(
   final arguments = jsonEncode({'unit': unit, 'select': select});
   final result = parseWebValue(
     await browser.evaluateJavascript(source: '($_findTab)($arguments)'),
+  );
+  return result is String ? result : null;
+}
+
+Future<String?> unipusOpenTask(
+  InAppWebViewController browser,
+  String task, {
+  required bool select,
+}) async {
+  final arguments = jsonEncode({'task': task, 'select': select});
+  final result = parseWebValue(
+    await browser.evaluateJavascript(source: '($_findTask)($arguments)'),
   );
   return result is String ? result : null;
 }
@@ -276,24 +439,31 @@ class UnipusReader {
     final created = Completer<InAppWebViewController>();
     final home = Uri.parse(Site.unipus.entry);
     final targetPage = target?.url;
-    final targetUnit = targetPage == null ? null : unipusTargetUnit(targetPage);
+    final targetUnit = targetPage == null
+        ? null
+        : unipusTargetUnit(targetPage) ?? unipusTaskUnit(targetPage);
+    final targetTask = targetPage == null ? null : unipusTargetTask(targetPage);
     UnipusBook? targetBook;
     if (target != null) {
       final id = targetPage == null ? null : _directoryId(targetPage);
       if (id == null ||
           targetUnit == null ||
           !target.id.startsWith('$id:') ||
-          !target.id.endsWith(':$targetUnit')) {
+          !target.id.endsWith(':${targetTask ?? targetUnit}')) {
         throw const SiteProblem('请先同步 U校园的教材目录，再刷新本单元。');
       }
       final courseId = target.id.substring(
         id.length + 1,
-        target.id.length - targetUnit.length - 1,
+        target.id.length - (targetTask ?? targetUnit).length - 1,
       );
       if (!_courseId.hasMatch(courseId)) {
         throw const SiteProblem('U校园的教材类型暂不支持同步。');
       }
-      targetBook = (id: id, courseId: courseId, title: target.course);
+      targetBook = (
+        id: id,
+        courseId: courseId,
+        title: target.course.split(' · ').first,
+      );
     }
     final entry = targetBook == null ? home : _bookPage(targetBook);
     final script = await rootBundle.loadString('assets/unipus_progress.js');
@@ -342,13 +512,14 @@ class UnipusReader {
               await _waitFor(
                 browser,
                 entry,
-                null,
+                'catalog',
                 cancelled: cancelled,
                 timeout: const Duration(seconds: 20),
               ),
             )
           : [targetBook];
       final work = <Work>[];
+      final catalog = <Work>[];
       final excluded = <String>{};
       var failures = 0;
       for (final listed in books) {
@@ -371,7 +542,8 @@ class UnipusReader {
             await _waitFor(
               browser,
               directory,
-              book.courseId,
+              'overview',
+              course: book.courseId,
               cancelled: cancelled,
               timeout: const Duration(seconds: 18),
             ),
@@ -389,26 +561,56 @@ class UnipusReader {
           if (targetUnit != null && !units.containsKey(targetUnit)) {
             throw const SiteProblem('U校园目录暂未返回该单元。');
           }
+          Map? course;
+          try {
+            final tree = await _waitFor(
+              browser,
+              directory,
+              'tree',
+              course: book.courseId,
+              cancelled: cancelled,
+              timeout: const Duration(seconds: 8),
+            );
+            final value = tree['course'];
+            final decoded = value is String ? jsonDecode(value) : value;
+            if (tree['code'] == 0 &&
+                decoded is Map &&
+                decoded['units'] is List) {
+              course = decoded;
+            } else {
+              failures++;
+            }
+          } on SiteProblem catch (error) {
+            if (error.login) rethrow;
+            failures++;
+          } on FormatException {
+            failures++;
+          }
           for (final unit
               in targetUnit == null
                   ? units.keys.cast<String>()
                   : [targetUnit]) {
             if (cancelled?.call() == true) break;
             try {
-              final detail = await _waitFor(
-                browser,
-                directory,
-                book.courseId,
-                unit: unit,
-                cancelled: cancelled,
-                timeout: const Duration(seconds: 8),
+              final progress = unipusProgress(
+                await _waitFor(
+                  browser,
+                  directory,
+                  'unit',
+                  course: book.courseId,
+                  unit: unit,
+                  cancelled: cancelled,
+                  timeout: const Duration(seconds: 8),
+                ),
               );
+              final label = await unipusTab(browser, unit, select: false) ?? '';
+              final overview = units[unit] as Map;
               final item = parseUnipusUnit(
                 book: book,
                 unit: unit,
-                label: await unipusTab(browser, unit, select: false) ?? '',
-                overview: units[unit] as Map,
-                progress: unipusProgress(detail),
+                label: label,
+                overview: overview,
+                progress: progress,
                 now: now,
               );
               if (item != null) {
@@ -416,6 +618,18 @@ class UnipusReader {
               } else {
                 excluded.add(
                   '${Site.unipus.name}:${book.id}:${book.courseId}:$unit',
+                );
+              }
+              if (course != null) {
+                catalog.addAll(
+                  parseUnipusTasks(
+                    book: book,
+                    unit: unit,
+                    label: label,
+                    overview: overview,
+                    progress: progress,
+                    course: course,
+                  ),
                 );
               }
             } on SiteProblem catch (error) {
@@ -430,6 +644,7 @@ class UnipusReader {
       }
       return SiteSync(
         work: work,
+        catalog: catalog,
         workCount: work.length,
         failures: failures,
         excludedWork: excluded,
@@ -494,7 +709,8 @@ class UnipusReader {
   Future<Map> _waitFor(
     InAppWebViewController browser,
     Uri page,
-    String? course, {
+    String kind, {
+    String? course,
     String? unit,
     bool Function()? cancelled,
     required Duration timeout,
@@ -502,7 +718,7 @@ class UnipusReader {
     final timer = Stopwatch()..start();
     var selected = false;
     var unmatched = false;
-    final arguments = jsonEncode([course, unit]);
+    final arguments = jsonEncode([kind, course, unit]);
     while (timer.elapsed < timeout && cancelled?.call() != true) {
       final current = (await browser.getUrl())?.uriValue;
       if (current != null && isLoginUrl(Site.unipus, current)) {
@@ -516,20 +732,18 @@ class UnipusReader {
           await browser.evaluateJavascript(
             source:
                 '''
-              ((args) => {
+              JSON.stringify(((args) => {
                 const frames = [window];
                 for (let index = 0; index < frames.length && index < 40; index++) {
                   const frame = frames[index];
                   try {
                     const data = frame.studyAlarmUnipusProgress?.(...args);
                     if (data) return data;
-                    for (let child = 0; child < frame.frames.length; child++) {
-                      frames.push(frame.frames[child]);
-                    }
                   } catch {}
+                  for (let child = 0; child < frame.frames.length; child++) frames.push(frame.frames[child]);
                 }
                 return null;
-              })($arguments)
+              })($arguments))
             ''',
           ),
         );
@@ -553,6 +767,6 @@ class UnipusReader {
     if (unmatched) {
       throw const SiteProblem('U校园返回的进度无法与当前教材匹配，已保留上次同步记录。');
     }
-    throw const SiteProblem('U校园课程目录未加载完成，请打开原站确认后重试。');
+    throw const SiteProblem('U校园课程目录未加载完成，请稍后重试。');
   }
 }

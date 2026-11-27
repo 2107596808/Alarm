@@ -6,14 +6,7 @@ import 'package:study_alarm/answer.dart';
 import 'package:study_alarm/question_images.dart';
 
 void main() {
-  const blank = Blank(
-    'one',
-    '第 1 空',
-    '选择 [题图 1] 中的单词',
-    1,
-    1,
-    images: [QuestionImage('word-bank', true)],
-  );
+  const figure = QuestionImage('word-bank', true);
   const source = 'https://p.ananas.chaoxing.com/word-bank.png';
   final original = raster.Image(width: 240, height: 120);
   raster.fill(original, color: raster.ColorRgb8(38, 139, 210));
@@ -22,7 +15,7 @@ void main() {
 
   test('已加载原图无需截图，保留受屏幕色彩转换影响的颜色', () async {
     final result = await readQuestionImages(
-      [blank, blank],
+      [figure, figure],
       operate: (arguments) async {
         expect(arguments['preferResource'], isTrue);
         return {'source': source};
@@ -44,7 +37,7 @@ void main() {
   test('原图不可读时回退到现有页面读取，失败不冒充图片内容', () async {
     for (final unavailable in [false, true]) {
       final result = await readQuestionImages(
-        [blank],
+        [figure],
         operate: (arguments) async => arguments['preferResource'] == true
             ? {'source': source}
             : {'data': inline},

@@ -1,0 +1,281 @@
+(request, {
+  site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
+  editPath, reviewPath, unipusStatus, unipusParts, visible, fingerprint, verify
+}) => {
+  function nodes(root, selector) {
+    return [...(root?.querySelectorAll(selector) ?? [])].filter(visible);
+  }
+  function one(root, selector, accepts = () => true) {
+    const matches = nodes(root, selector).filter(accepts);
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function text(node, limit = 1200) {
+    if (!visible(node)) return '';
+    return (node.innerText ?? node.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
+  }
+  const label = node => text(node, 120) || node.value || node.getAttribute('aria-label') || '';
+  const available = node => visible(node) &&
+    !node.matches(':disabled, [aria-disabled=true], .disabled, .is-disabled, ._dis, .ant-btn-loading');
+  const button = 'button, input[type=submit], a[role=button], [role=button]';
+  const result = (number, outcome, score = '', prompt = '', feedback = '') =>
+    ({number, outcome, score, prompt, feedback});
+  const sameUrl = (doc, address, path) => {
+    try {
+      const url = new URL(address, doc.location.href);
+      return url.origin === doc.location.origin && url.pathname === path ? url : null;
+    } catch (_) {
+      return null;
+    }
+  };
+  function formValue(form, name) {
+    const input = form?.elements.namedItem(name);
+    return input?.form === form ? input.value : '';
+  }
+  function post(form, doc, path) {
+    return form?.method === 'post' && (!form.target || form.target === '_self') &&
+      sameUrl(doc, form.action, path);
+  }
+  function owns(button, form) {
+    return button.form === form && button.type === 'submit' &&
+      !button.hasAttribute('formaction') && !button.hasAttribute('formtarget') &&
+      !button.hasAttribute('formmethod');
+  }
+  function moodle(doc) {
+    if (doc !== document) return null;
+    const path = doc.location.pathname;
+    const attempt = new URLSearchParams(doc.location.search).get('attempt');
+    if (!/^\d{1,20}$/.test(attempt ?? '')) return null;
+    const main = doc.querySelector('[role=main], #region-main') ?? doc.body;
+    const page = {key: `moodle:${attempt}`, attempt, title: text(main.querySelector('h1'), 180) ||
+      text(doc.querySelector('#page-header .page-header-headings h1, #page-header h1'), 180)};
+    const endpoint = '/mod/quiz/processattempt.php';
+    const finishForm = doc.querySelector('form#frm-finishattempt, form[id="finishattempt"]');
+    const isForAttempt = form => post(form, doc, endpoint) &&
+      formValue(form, 'attempt') === attempt && formValue(form, 'sesskey');
+    if (path === '/mod/quiz/attempt.php') {
+      const form = doc.querySelector('form#responseform');
+      if (!visible(form)) return null;
+      const actions = {};
+      if (isForAttempt(form)) {
+        const next = one(form, '[name=next], #mod_quiz-next-nav', node => owns(node, form));
+        const previous = one(form, '[name=previous], #mod_quiz-prev-nav', node => owns(node, form));
+        if (next) {
+          const nextPage = formValue(form, 'nextpage');
+          if (nextPage === '-1' || /finish attempt|保存答题|结束作答/i.test(label(next))) actions.submit = next;
+          else if (/^\d+$/.test(nextPage)) actions.next = next;
+        }
+        if (previous) actions.previous = previous;
+      }
+      return {...page, phase: 'editor', scope: form, actions};
+    }
+    if (path === '/mod/quiz/summary.php') {
+      const summary = one(main, 'table.quizsummaryofattempt');
+      const finishValid = isForAttempt(finishForm) && formValue(finishForm, 'finishattempt') === '1';
+      if (!summary && !finishValid) return null;
+      const rows = nodes(summary, 'tbody tr').flatMap(row => {
+        const [number, state] = row.cells;
+        const id = text(number, 30);
+        return id && visible(state) ? [result(id, '', '', '', text(state, 200))] : [];
+      });
+      const resume = one(main, 'a[href], form[action] button, form[action] input[type=submit]', node => {
+        const target = sameUrl(doc, node.tagName === 'A' ? node.href : node.form?.action, '/mod/quiz/attempt.php');
+        if (!target) return false;
+        return node.tagName === 'A' ? target.searchParams.get('attempt') === attempt :
+          owns(node, node.form) && formValue(node.form, 'attempt') === attempt &&
+            (node.form.method === 'get' || post(node.form, doc, target.pathname) && formValue(node.form, 'sesskey'));
+      });
+      const modal = finishValid ? one(doc, '.modal.show, .modal.in', node =>
+        /submit all|finish attempt|提交.*(?:答案|作答|结束)|结束.*作答/i.test(text(node))) : null;
+      if (modal) {
+        return {...page, phase: 'confirm', scope: modal, rows, message: text(modal.querySelector('.modal-body')),
+          actions: {confirm: one(modal, 'button[data-action=save], button[data-action=yes]'),
+            cancel: one(modal, '.modal-footer button[data-action=cancel], .modal-footer button[data-dismiss=modal]')}};
+      }
+      return {...page, phase: 'summary', scope: summary ?? finishForm, rows, actions: {
+        finish: finishValid ? one(finishForm, button, node => owns(node, finishForm)) : null,
+        resume
+      }};
+    }
+    if (path !== '/mod/quiz/review.php') return null;
+    const table = one(main, 'table.quizreviewsummary, table.attemptsummary, table.quizattemptsummary, table[data-region=attempt-summary]');
+    const questions = nodes(main, '.que').filter(node => !node.matches('.information, .description'));
+    if (!table && !questions.length) return null;
+    if (nodes(main, '.alert-danger, #notice').some(node => /error|cannot|错误|无法|不能/i.test(text(node)))) return null;
+    const summary = nodes(table, 'tr').map(row => ({
+      label: text(row.cells[0], 80), value: text(row.cells[1], 300)
+    })).filter(row => row.label && row.value);
+    const score = summary.find(row => /^(?:grade|成绩|得分|总分|评分)\s*[:：]?$/i.test(row.label))?.value ||
+      summary.find(row => /^(?:marks|分数)\s*[:：]?$/i.test(row.label))?.value || '';
+    const rows = questions.map((question, index) => {
+      const state = text(question.querySelector('.info .state'), 160);
+      const outcome = question.matches('.partiallycorrect') ? 'partial' :
+        question.matches('.incorrect') ? 'wrong' :
+        question.matches('.correct') ? 'right' :
+        question.matches('.requiresgrading, .needsgrading') ? 'pending' :
+        question.matches('.gaveup, .notanswered') ? 'unanswered' : '';
+      return result(text(question.querySelector('.info .qno'), 30) || String(index + 1), outcome,
+        text(question.querySelector('.info .grade'), 160), text(question.querySelector('.qtext'), 450),
+        [state, ...nodes(question, '.outcome .feedback, .rightanswer, .comment').map(node => text(node, 600))]
+          .filter(Boolean).join('\n'));
+    });
+    return {...page, phase: 'review', scope: main, summary: summary.filter(row => row.value !== score), rows, score,
+      actions: {allResults: one(main, 'a[href]', node => {
+        const target = sameUrl(doc, node.href, path);
+        return target?.searchParams.get('attempt') === attempt &&
+          target.searchParams.get('showall') === '1' && target.href !== doc.location.href;
+      })}};
+  }
+
+  function scoreNumber(value) {
+    const match = value.match(/^(?:本次成绩\s*|本次得分\s*|得分\s*)?(\d+(?:\.\d+)?)\s*(?:分)?$/);
+    return match?.[1] ?? '';
+  }
+  function chaoxing(doc) {
+    const params = new URLSearchParams(doc.location.search);
+    const quiz = quizPage(doc);
+    const task = params.get('jobid')?.trim();
+    const panel = doc.querySelector('#RightCon');
+    if (!quiz || !visible(panel)) return null;
+    const form = panel.querySelector('form#form1');
+    const attempt = params.get('workAnswerId') || formValue(form, 'workAnswerId');
+    if (!/^\d{1,20}$/.test(attempt ?? '')) return null;
+    const page = {key: `chaoxing:${quiz.quizKey}:${quiz.slot}`, attempt,
+      title: text(panel.querySelector('.ceyan_name h3'), 180)};
+    if (doc.location.pathname === editPath) {
+      if (!task || /^(?:0|null|undefined)$/i.test(task) || !visible(form)) return null;
+      if (one(doc, '#verifyCodeWin, #verifyCodeTipWin')) {
+        return {...page, phase: 'blocked', scope: form, message: '超星要求完成验证码验证。'};
+      }
+      const confirm = one(doc, '#confirmSubWin');
+      if (confirm) {
+        return {...page, phase: 'confirm', scope: confirm, message: text(confirm.querySelector('#tipContent')),
+          actions: {confirm: one(confirm, 'a[onclick^="submitCheckTimes("]'),
+            cancel: one(confirm, '#nextFocusButton, .btnGray_1[onclick^="hideWindow("]')}};
+      }
+      const popup = one(doc, '#workpop') ?? one(document, '#workpop');
+      const notice = text(popup?.querySelector('#popcontent'));
+      if (notice && /任务点|未达|返回章节/.test(notice) && !/确认提交/.test(notice)) {
+        return {...page, phase: 'receipt', scope: popup, message: notice,
+          actions: {review: one(popup, '#popno')}};
+      }
+      const submit = post(form, doc, '/mooc-ans/work/addStudentWorkNewWeb') ||
+          post(form, doc, '/mooc-ans/work/addStudentWorkNewWebV2')
+        ? one(panel, 'a.btnSubmit[onclick^="btnBlueSubmit("], form#form1 button.btnSubmit',
+          node => node.tagName === 'A' || owns(node, form)) : null;
+      return {...page, phase: 'editor', scope: form, actions: {submit}};
+    }
+    if (doc.location.pathname !== reviewPath) return null;
+    const published = readPublishedReview(doc);
+    const rawScore = text(panel.querySelector('.DividerBox .achievement, .ceyan_name .achievement'), 120);
+    const score = scoreNumber(rawScore);
+    const maxScore = text(panel.querySelector('.ceyan_name')).match(/满分\s*[:：]?\s*(\d+(?:\.\d+)?)/)?.[1];
+    const mark = node => node.matches('.marking_dui') ? '正确' :
+      node.matches('.marking_cuo') ? '错误' : '部分正确';
+    const marker = '.marking_dui, .marking_cuo, .marking_bandui';
+    const rows = nodes(panel, '.TiMu').map((question, index) => {
+      const stem = question.querySelector('.Zy_TItle');
+      const prompt = text(stem ?? question.querySelector(':scope > p'), 450);
+      const maximum = prompt.match(/[（(]\s*(\d+(?:\.\d+)?)\s*分\s*[）)]\s*$/)?.[1];
+      const marks = scoreNumber(text(question.querySelector('.newAnswerScore .scoreNum, .answerScore .scoreNum')));
+      const right = nodes(question, '.CorrectOrNot .marking_dui').length;
+      const wrong = nodes(question, '.CorrectOrNot .marking_cuo').length;
+      const partial = nodes(question, '.CorrectOrNot .marking_bandui').length;
+      const answers = nodes(question, '.myAllAnswerBx .myAnswerBx').flatMap(box => {
+        const value = text(box.querySelector('.myAnswer'), 300);
+        const marks = nodes(box, marker).map(mark).join('、');
+        return value ? [marks ? `${value} · ${marks}` : value] : [];
+      });
+      const feedbackNodes = nodes(question, '.correctAnswerBx .correctAnswer, .analysisBx, .teacherComment');
+      const pending = !marks && /待批阅|未批阅|批阅中/.test(text(question, 1200));
+      const outcome = pending ? 'pending' : maximum && marks && Number(maximum) > 0
+        ? Number(marks) === Number(maximum) ? 'right' : Number(marks) === 0 ? 'wrong' : 'partial'
+        : partial || wrong && right ? 'partial' : wrong ? 'wrong' : right ? 'right' : '';
+      const feedback = [...answers, ...feedbackNodes.map(node => text(node, 320))]
+        .filter(Boolean).join('\n');
+      return result(text(stem?.querySelector('i.fl'), 30) || String(index + 1), outcome,
+        marks ? maximum ? `${marks} / ${maximum}` : `${marks} 分` : '', prompt, feedback);
+    });
+    const message = nodes(panel, '.ceyan_name, .DividerBox')
+      .map(node => text(node)).join(' ').match(/待批阅|未批阅|批阅中/)?.[0] || '';
+    if (!published?.attempt && !rawScore && !rows.length && !message) return null;
+    return {...page, phase: 'review', scope: panel,
+      score: score ? maxScore ? `${score} / ${maxScore}` : `${score} 分` : rawScore,
+      message, rows, published,
+      summary: published?.attempt ? [{label: '作答次数', value: `第 ${published.attempt} 次`}] : []};
+  }
+
+  function unipus(doc) {
+    const status = unipusStatus(doc);
+    if (!status || status.optional || status.oral) return null;
+    const task = doc.defaultView?.studyAlarmUnipusTaskKey?.() ?? doc.location.href;
+    const page = {key: `unipus:${fingerprint(task)}`, attempt: '',
+      title: text(doc.querySelector('.pc-header-task-activity'), 180)};
+    const summary = one(doc, '.summary', node => text(node.querySelector('.summary-title .title')) === '答题小结');
+    if (summary) {
+      const score = scoreNumber(text(summary.querySelector('.info-wrap .grap-info .grade')));
+      const rows = nodes(summary, '.question-number-wrapper .item-wrap > span').flatMap(node => {
+        const number = text(node, 30);
+        if (!/^\d+$/.test(number)) return [];
+        const outcome = node.matches('.item-right') ? 'right' :
+          node.matches('.item-half_right') ? 'partial' :
+          node.matches('.item-wrong') ? 'wrong' : node.matches('.item-undone') ? 'unanswered' : '';
+        return [result(number, outcome, '', '', node.matches('.item-done') ? '已作答' : '')];
+      });
+      const message = text(summary.querySelector('.note-msg'));
+      return {...page, phase: 'review', scope: summary,
+        score: score ? `${score} 分` : '', rows, message,
+        summary: [{label: '答题情况', value: text(summary.querySelector('.answer-info .subtitle-wrap'), 400)}]};
+    }
+    const modal = one(doc, '.system-info-cloud-modal, .ant-modal-confirm');
+    const notice = text(modal?.querySelector('.ant-modal-confirm-content'));
+    if (notice) {
+      if (/确定提交|确认要提交|确认提交|确定.*提交吗/.test(notice) && !/不能|无法|暂不/.test(notice)) {
+        return {...page, phase: 'confirm', scope: modal, message: notice, actions: {
+          confirm: one(modal, '.ant-modal-confirm-btns button.ant-btn-primary'),
+          cancel: one(modal, '.ant-modal-confirm-btns button:not(.ant-btn-primary)')
+        }};
+      }
+      if (/提交|网络/.test(notice)) {
+        return {...page, phase: 'blocked', scope: modal, message: notice, actions: {
+          cancel: one(modal, '.ant-modal-confirm-btns button', node => /^(我知道了|确定|关闭)$/.test(label(node)))
+        }};
+      }
+    }
+    if (!nodes(doc, `.question-abs-question, ${unipusParts}`).length) return null;
+    const courseControls = '.question-common-course-page > a.btn';
+    const action = (pattern, selector) => one(doc, selector, node =>
+      !node.closest('.ant-modal, .ant-popover, .footer-view') && pattern.test(label(node).trim()));
+    const submit = /^(?:提交\s*(?:作答|答案|练习)?|submit(?:\s+answers?)?)$/i;
+    return {...page, phase: 'editor', scope: doc, actions: {
+      submit: action(submit, courseControls) ?? action(submit, button),
+      next: action(/^(?:下一[题页]|next(?:\s+(?:question|page))?)$/i, `${courseControls}, ${button}`),
+      previous: action(/^(?:上一[题页]|previous(?:\s+(?:question|page))?)$/i, `${courseControls}, ${button}`),
+      step: one(doc, '.btn-view > button.submit-btn', node => /^(?:确定|确认|OK)$/i.test(label(node)))
+    }};
+  }
+
+  const candidates = (site === 'chaoxing' ? visibleQuizDocuments() : documents).flatMap(({doc}) => {
+    const page = site === 'chaoxing' ? chaoxing(doc) : site === 'classviva' ? moodle(doc) : unipus(doc);
+    if (!page || request?.key && page.key !== request.key ||
+        request?.attempt && page.attempt !== request.attempt) return [];
+    const source = worksheetBinding(doc, page.scope).worksheetInstance;
+    if (request?.source && (page.phase !== 'editor' || request.source !== source)) return [];
+    const editorText = site === 'unipus' && page.phase === 'editor'
+      ? nodes(doc, '.question-abs-question, .uls-sc__stem-card').map(node => text(node, 180)).join('|') : '';
+    const version = `${source}:${fingerprint(JSON.stringify([page.phase, page.message ?? '', editorText]))}`;
+    return [{...page, source, version, doc}];
+  });
+  if (candidates.length !== 1) return request?.action ? false : null;
+  const {doc, scope, actions = {}, rows, summary, ...page} = candidates[0];
+  const tickets = Object.fromEntries(Object.entries(actions).filter(([, node]) =>
+    page.phase === 'editor' ? visible(node) : available(node))
+    .map(([name, node]) => [name, worksheetBinding(doc, node).worksheetInstance]));
+  if (request?.action) {
+    if (!request.key || !request.ticket || tickets[request.action] !== request.ticket ||
+        page.version !== request.version || !available(actions[request.action])) return false;
+    if (verify && (page.phase !== 'editor' || !verify(page.source))) return false;
+    actions[request.action].click();
+    return true;
+  }
+  return {...page, tickets, rows: rows?.slice(0, 400), summary};
+}

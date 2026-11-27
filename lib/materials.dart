@@ -1,9 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
+import 'package:image/image.dart' as raster;
 import 'package:pdfrx_engine/pdfrx_engine.dart';
+import 'package:xml/xml.dart';
 
 const materialFileLimit = 32 * 1024 * 1024;
 const _textLimit = 1500000;
@@ -70,6 +74,35 @@ class MaterialReference {
   final MaterialExcerpt excerpt;
 }
 
+class MaterialPageImage {
+  const MaterialPageImage(this.location, this.data);
+  final String location;
+  final String data;
+}
+
+class MaterialContent {
+  const MaterialContent(this.excerpts, this.images, {this.notice});
+
+  final List<MaterialExcerpt> excerpts;
+  final List<MaterialPageImage> images;
+  final String? notice;
+}
+
+class QuestionDocument {
+  const QuestionDocument(this.title, this.source, this.referrer);
+  final String title;
+  final String source;
+  final String referrer;
+
+  String get key => '$referrer\n$source';
+
+  factory QuestionDocument.fromJson(Map row) => QuestionDocument(
+    row['title'] as String,
+    row['source'] as String,
+    row['referrer'] as String,
+  );
+}
+
 class MaterialLibrary {
   const MaterialLibrary(this.directory);
   final Directory directory;
@@ -110,7 +143,7 @@ class MaterialLibrary {
       throw const MaterialProblem('请填写资料名称。');
     }
     if (excerpts.isEmpty) {
-      throw const MaterialProblem('没有可检索的文字。扫描版 PDF 可先转为文字，再粘贴或导入。');
+      throw const MaterialProblem('资料里没有识别到可检索的文字。');
     }
     final id =
         '${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 31)}';
@@ -151,28 +184,288 @@ List<MaterialExcerpt> textExcerpts(String text) {
   return excerpts;
 }
 
-Future<List<MaterialExcerpt>> pdfExcerpts(Uint8List bytes) async {
+Future<List<MaterialExcerpt>> pdfExcerpts(Uint8List bytes) async =>
+    (await _pdfMaterial(bytes, maxPages: 500)).excerpts;
+
+Future<MaterialContent> readMaterialFile(
+  Uint8List bytes,
+  String extension, {
+  int imageLimit = 0,
+  bool pageBounded = false,
+  bool Function()? isCurrent,
+}) async {
+  if (bytes.length > materialFileLimit) {
+    throw const MaterialProblem('文件超过 32 MB，请按章节分开导入。');
+  }
+  return switch (extension) {
+    'pdf' => _pdfMaterial(
+      bytes,
+      maxPages: pageBounded ? 40 : 500,
+      imageLimit: imageLimit,
+      pageBounded: pageBounded,
+      isCurrent: isCurrent,
+    ),
+    'docx' ||
+    'pptx' => Isolate.run(() => _officeMaterial(bytes, extension, imageLimit)),
+    'txt' || 'md' => MaterialContent(textExcerpts(utf8.decode(bytes)), []),
+    _ => throw const MaterialProblem(
+      '支持 PDF、DOCX、PPTX、UTF-8 TXT 和 Markdown 文件。',
+    ),
+  };
+}
+
+Future<MaterialContent> _pdfMaterial(
+  Uint8List bytes, {
+  required int maxPages,
+  int imageLimit = 0,
+  bool pageBounded = false,
+  bool Function()? isCurrent,
+}) async {
   await PdfrxEntryFunctions.instance.init();
   final document = await PdfDocument.openData(bytes);
   try {
-    if (document.pages.length > 500) {
+    if (!pageBounded && document.pages.length > maxPages) {
       throw const MaterialProblem('PDF 超过 500 页，请按章节分开导入。');
     }
     final excerpts = <MaterialExcerpt>[];
+    final images = <MaterialPageImage>[];
     var length = 0;
-    for (final page in document.pages) {
+    var unread = 0;
+    for (final page in document.pages.take(maxPages)) {
+      if (isCurrent?.call() == false) break;
+      final location = 'PDF 第 ${page.pageNumber} 页';
       final text = (await page.loadText())?.fullText ?? '';
       length += text.length;
       if (length > _textLimit) {
         throw const MaterialProblem('资料文字过长，请按章节分开导入。');
       }
-      excerpts.addAll(_splitExcerpt('PDF 第 ${page.pageNumber} 页', text));
+      excerpts.addAll(_splitExcerpt(location, text));
+      if (text.replaceAll(RegExp(r'\s'), '').length >= 12) continue;
+      if (images.length >= imageLimit) {
+        if (text.trim().length < 4) unread++;
+        continue;
+      }
+      final longest = max(page.width, page.height);
+      if (longest <= 0 || !longest.isFinite) {
+        unread++;
+        continue;
+      }
+      final width = max(1, (page.width / longest * 1750).round());
+      final height = max(1, (page.height / longest * 1750).round());
+      final rendered = await page.render(
+        width: width,
+        height: height,
+        fullWidth: width.toDouble(),
+        fullHeight: height.toDouble(),
+        annotationRenderingMode: PdfAnnotationRenderingMode.none,
+      );
+      if (rendered == null) {
+        unread++;
+        continue;
+      }
+      final Uint8List pixels;
+      try {
+        pixels = Uint8List.fromList(rendered.pixels);
+      } finally {
+        rendered.dispose();
+      }
+      final image = await Isolate.run(
+        () => _dataImage(
+          raster.Image.fromBytes(
+            width: width,
+            height: height,
+            bytes: pixels.buffer,
+            order: raster.ChannelOrder.bgra,
+          ),
+        ),
+      );
+      if (image == null) {
+        unread++;
+      } else {
+        images.add(MaterialPageImage(location, image));
+      }
     }
-    return excerpts;
+    final notices = [
+      if (document.pages.length > maxPages)
+        'PDF 读取了前 $maxPages/${document.pages.length} 页',
+      if (unread > 0) '$unread 页扫描内容未能读取',
+    ];
+    return MaterialContent(
+      excerpts,
+      images,
+      notice: notices.isEmpty ? null : notices.join('，'),
+    );
   } finally {
     await document.dispose();
   }
 }
+
+String? _dataImage(raster.Image original) {
+  final scale = 1750 / max(original.width, original.height);
+  final picture = scale >= 1
+      ? original
+      : raster.copyResize(
+          original,
+          width: max(1, (original.width * scale).round()),
+          height: max(1, (original.height * scale).round()),
+          interpolation: raster.Interpolation.average,
+        );
+  final jpeg = raster.encodeJpg(picture, quality: 88);
+  return jpeg.length > 1180000
+      ? null
+      : 'data:image/jpeg;base64,${base64Encode(jpeg)}';
+}
+
+MaterialContent _officeMaterial(
+  Uint8List bytes,
+  String extension,
+  int imageLimit,
+) {
+  final archive = ZipDecoder().decodeBytes(bytes, verify: true);
+  final excerpts = <MaterialExcerpt>[];
+  final images = <MaterialPageImage>[];
+  var missedImages = 0;
+  var length = 0;
+  XmlElement? read(String path) {
+    final entry = archive.findFile(path);
+    if (entry == null) return null;
+    if (entry.size < 0 || entry.size > 6 * 1024 * 1024) {
+      throw const MaterialProblem('文档内容过大，请按章节分开导入。');
+    }
+    return XmlDocument.parse(utf8.decode(entry.content)).rootElement;
+  }
+
+  Map<String, String> relations(String path) {
+    final offset = path.lastIndexOf('/');
+    final relationships = read(
+      '${path.substring(0, offset)}/_rels/${path.substring(offset + 1)}.rels',
+    );
+    if (relationships == null) return const {};
+    return {
+      for (final relation in relationships.childElements)
+        if (relation.name.local == 'Relationship' &&
+            relation.getAttribute('TargetMode') != 'External' &&
+            relation.getAttribute('Id') != null)
+          if (relation.getAttribute('Target') case final String target
+              when !target.contains('\\') &&
+                  !target.contains(':') &&
+                  !target.startsWith('//'))
+            relation.getAttribute('Id')!: Uri(path: '/$path')
+                .resolve(target)
+                .path
+                .substring(1),
+    };
+  }
+
+  void addPart(String path, String label, {required bool word}) {
+    final xml = read(path);
+    if (xml == null) return;
+    for (final paragraph in xml.descendantElements.where(
+      (element) => element.name.local == 'p',
+    )) {
+      final text = paragraph.descendantElements
+          .where((element) => element.name.local == 't')
+          .map((element) => element.innerText)
+          .join();
+      length += text.length;
+      if (length > _textLimit) throw const MaterialProblem('资料文字过长，请按章节分开导入。');
+      excerpts.addAll(
+        _splitExcerpt(
+          word ? '$label · 第 ${excerpts.length + 1} 段' : label,
+          text,
+        ),
+      );
+    }
+    final embeds = <String>{
+      for (final node in xml.descendantElements)
+        if (node.name.local == 'blip')
+          if (node.attributes
+                  .where((attr) => attr.name.local == 'embed')
+                  .firstOrNull
+                  ?.value
+              case final String id)
+            id,
+    };
+    if (embeds.isEmpty) return;
+    final links = relations(path);
+    for (final id in embeds) {
+      final target = links[id];
+      if (target == null || !RegExp(r'^(word|ppt)/media/').hasMatch(target)) {
+        continue;
+      }
+      final file = archive.findFile(target);
+      if (images.length >= imageLimit ||
+          file == null ||
+          file.size <= 0 ||
+          file.size > 8 * 1024 * 1024 ||
+          !RegExp(
+            r'\.(?:png|jpe?g|gif|webp|bmp)$',
+            caseSensitive: false,
+          ).hasMatch(target)) {
+        missedImages++;
+        continue;
+      }
+      final bitmap = raster.decodeImage(file.content);
+      final data = bitmap == null ? null : _dataImage(bitmap);
+      if (data == null) {
+        missedImages++;
+      } else {
+        images.add(MaterialPageImage('$label · 插图 ${images.length + 1}', data));
+      }
+    }
+  }
+
+  if (extension == 'docx') {
+    addPart('word/document.xml', 'Word 正文', word: true);
+    addPart('word/footnotes.xml', 'Word 脚注', word: true);
+    addPart('word/endnotes.xml', 'Word 尾注', word: true);
+  } else {
+    const path = 'ppt/presentation.xml';
+    final xml = read(path);
+    final links = relations(path);
+    final order = [
+      if (xml != null)
+        for (final node in xml.descendantElements.where(
+          (node) => node.name.local == 'sldId',
+        ))
+          if (links[node.getAttribute('r:id')] case final String slide) slide,
+    ];
+    final names = order.isNotEmpty
+        ? order
+        : (archive.files
+              .map((file) => file.name)
+              .where(
+                (name) => RegExp(r'^ppt/slides/slide\d+\.xml$').hasMatch(name),
+              )
+              .toList()
+            ..sort(
+              (left, right) =>
+                  _slideNumber(left).compareTo(_slideNumber(right)),
+            ));
+    if (names.length > 500) throw const MaterialProblem('PPT 超过 500 页，请分开导入。');
+    for (final (index, slide) in names.indexed) {
+      if (!slide.startsWith('ppt/slides/')) continue;
+      final label = 'PPT 第 ${index + 1} 页';
+      addPart(slide, label, word: false);
+      for (final notes in relations(
+        slide,
+      ).values.where((path) => path.startsWith('ppt/notesSlides/'))) {
+        addPart(notes, '$label 讲者备注', word: false);
+      }
+    }
+  }
+  return MaterialContent(
+    excerpts,
+    images,
+    notice: missedImages == 0 ? null : '$missedImages 张 Office 插图未能读取',
+  );
+}
+
+int _slideNumber(String name) =>
+    int.tryParse(RegExp(r'(\d+)\.xml$').firstMatch(name)?[1] ?? '') ?? 0;
+
+List<MaterialExcerpt> recognizedMaterialText(String location, String text) =>
+    _splitExcerpt(location, text).toList();
 
 Iterable<MaterialExcerpt> _splitExcerpt(String location, String text) sync* {
   final normalized = text.replaceAll(RegExp(r'\s+'), ' ').trim();

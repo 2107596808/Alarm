@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data' show Endian;
 
+import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -11,9 +12,12 @@ import 'package:image/image.dart' as raster;
 import 'package:study_alarm/answer.dart';
 import 'package:study_alarm/chaoxing_review.dart';
 import 'package:study_alarm/materials.dart';
+import 'package:study_alarm/question_media.dart';
 import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/school_session.dart';
 import 'package:study_alarm/study.dart';
+
+import 'question_video_fixture.dart';
 
 const classvivaPage = '''
 <form id="responseform">
@@ -299,9 +303,10 @@ Uint8List _questionPng() {
   return raster.encodePng(image);
 }
 
-Uint8List _textPdf() {
-  const stream =
-      'BT /F1 16 Tf 20 60 Td (Dragon Boat Festival and river legends.) Tj ET';
+Uint8List _textPdf({bool scan = false}) {
+  final stream = scan
+      ? '0.1 0.3 0.8 rg 20 40 300 45 re f'
+      : 'BT /F1 16 Tf 20 60 Td (Dragon Boat Festival and river legends.) Tj ET';
   final objects = [
     '<</Type/Catalog/Pages 2 0 R>>',
     '<</Type/Pages/Kids[3 0 R]/Count 1>>',
@@ -379,6 +384,928 @@ Uint8List _silentWav() {
 }
 
 void registerAnswerWebViewTests() {
+  for (final site in [Site.chaoxing, Site.classviva, Site.unipus]) {
+    testWidgets('${site.title}导出当前作业与附件，保留原站作答', (tester) async {
+      final profile = await Directory.systemTemp.createTemp('study-export-');
+      addTearDown(() => profile.delete(recursive: true));
+      final entry = switch (site) {
+        Site.chaoxing => Uri.https(
+          'mooc1.chaoxing.com',
+          '/mooc-ans/work/selectWorkQuestionYiPiYue',
+        ),
+        Site.classviva => Uri.https(
+          'classviva.hkust-gz.edu.cn',
+          '/mod/quiz/review.php',
+        ),
+        Site.unipus => Uri.https('ucontent.unipus.cn', '/fixture/pc.html'),
+        Site.gdut => throw StateError(
+          'No assignment pages on the timetable site',
+        ),
+      };
+      final png = base64Encode(_questionPng());
+      final question =
+          '''
+        <p>Inspect this unsupported exercise layout.</p>
+        <select><option value="private-choice-value">Visible option</option></select>
+        <img src="data:image/png;base64,$png">
+        <audio controls src="/fixture.wav?token=fixture-media-secret"></audio>
+        <a href="/fixture.pdf?token=fixture-document-secret">Worksheet</a>
+        <p hidden>Hidden response</p>
+        <input type="hidden" name="sesskey" value="fixture-session-secret">
+        <button type="submit">提交</button>
+      ''';
+      final html = switch (site) {
+        Site.chaoxing =>
+          '<div id="RightCon"><div class="TiMu">$question</div></div>',
+        Site.classviva =>
+          '<main id="region-main"><div class="que">$question</div></main>',
+        Site.unipus => '<div class="question-abs-question">$question</div>',
+        Site.gdut => throw StateError(
+          'No assignment pages on the timetable site',
+        ),
+      };
+      const channel = MethodChannel('study_alarm/assignment_export');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      Uint8List? savedOnAndroid;
+      if (Platform.isAndroid) {
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'save');
+          savedOnAndroid = await File(call.arguments['path'] as String)
+              .readAsBytes();
+          return true;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      }
+      var postRequests = 0;
+      final browser = Completer<InAppWebViewController>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SchoolBrowser(
+            site: site,
+            entry: entry,
+            store: StudyStore(supportDirectory: profile),
+            onBrowserCreated: browser.complete,
+            interceptRequest: (request) async {
+              if (request.method == 'POST') postRequests++;
+              final path = request.url.uriValue.path;
+              final (bytes, mime) = switch (path) {
+                '/fixture.wav' => (_silentWav(), 'audio/wav'),
+                '/fixture.pdf' => (_textPdf(), 'application/pdf'),
+                _ => (
+                  Uint8List.fromList(
+                    utf8.encode(
+                      '<!doctype html><meta charset=utf-8><meta name=viewport '
+                      'content="width=device-width, initial-scale=1">'
+                      '<title>Assignment export fixture</title>$html',
+                    ),
+                  ),
+                  'text/html',
+                ),
+              };
+              return WebResourceResponse(
+                contentType: mime,
+                contentEncoding: 'utf-8',
+                statusCode: 200,
+                reasonPhrase: 'OK',
+                data: bytes,
+              );
+            },
+          ),
+        ),
+      );
+      await _waitUntil(
+        tester,
+        () async =>
+            browser.isCompleted &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+            await (await browser.future).evaluateJavascript(
+                  source: '!!document.querySelector("select") && document.images[0].complete',
+                ) ==
+                true,
+        '导出题页已加载',
+      );
+      final toolbar = find.byTooltip('导出当前作业');
+      if (toolbar.evaluate().isEmpty) {
+        final menu = find.byTooltip('网页操作');
+        await _waitFor(tester, menu);
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('导出当前作业'));
+      } else {
+        await tester.tap(toolbar);
+      }
+      final directory = Directory(
+        '${profile.path}${Platform.pathSeparator}学习台作业',
+      );
+      File? exported;
+      await _waitUntil(tester, () async {
+        if (Platform.isAndroid) return savedOnAndroid != null;
+        if (!await directory.exists()) return false;
+        final files = await directory
+            .list()
+            .where((file) => file.path.endsWith('.zip'))
+            .toList();
+        exported = files.whereType<File>().firstOrNull;
+        return exported != null;
+      }, '作业导出文件');
+      final contents = ZipDecoder().decodeBytes(
+        savedOnAndroid ?? await exported!.readAsBytes(),
+      );
+      final json = utf8.decode(contents.findFile('assignment.json')!.content);
+      expect(json, contains('Inspect this unsupported exercise layout.'));
+      expect(json, contains('Visible option'));
+      expect(json, contains('"type": "select"'));
+      expect(json, isNot(contains('private-choice-value')));
+      expect(json, isNot(contains('Hidden response')));
+      expect(json, isNot(contains('fixture-session-secret')));
+      expect(json, isNot(contains('fixture-media-secret')));
+      expect(json, isNot(contains('fixture-document-secret')));
+      expect(
+        contents.files.map((file) => file.name),
+        containsAll(['page-1/clip-1.wav', 'page-1/document-1.pdf']),
+      );
+      expect(
+        contents.files.any((file) => file.name.startsWith('page-1/image-1.')),
+        isTrue,
+      );
+      expect(postRequests, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('超星嵌套测验导出同标签视频和讲稿，题目转写走 MiMo', (tester) async {
+    final profile = await Directory.systemTemp.createTemp(
+      'study-chapter-video-',
+    );
+    final session = await SchoolSession.open(profile);
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => api.close(force: true));
+    final requests = <Map>[];
+    api.listen((request) async {
+      requests.add({
+        'path': request.uri.path,
+        'payload': jsonDecode(await utf8.decoder.bind(request).join()),
+      });
+      request.response.write(
+        '{"choices":[{"message":{"content":"Five quick tips for making a poster."}}]}',
+      );
+      await request.response.close();
+    });
+    final store = PreviewStore(api.port, supportDirectory: profile)
+      ..transcription = TranscriptionSettings(
+        mimoAsrDefaultModel,
+        provider: TranscriptionProvider.mimo,
+        baseUrl: 'http://127.0.0.1:${api.port}',
+      );
+    const host = 'mooc1.chaoxing.com';
+    final chapter = Uri.https(host, '/mycourse/studentstudy');
+    final card = Uri.https(host, '/mooc-ans/knowledge/cards', {'num': '2'});
+    final otherCard = card.replace(queryParameters: {'num': '1'});
+    final module = Uri.https(host, '/ananas/modules/work/index.html');
+    final prior = module.replace(queryParameters: {'slot': 'previous'});
+    final quiz = Uri.https(host, '/mooc-ans/work/selectWorkQuestionYiPiYue');
+    final edit = Uri.https(host, '/mooc-ans/work/doHomeWorkNew');
+    final player = Uri.https(host, '/ananas/modules/video/index.html');
+    final viewer = Uri.https(host, '/ananas/modules/pdf/index.html');
+    final screen = Uri.https('pan-yz.chaoxing.com', '/screen/v2/file_fixture');
+    final video = Uri.https('s2.cldisk.com', '/poster.mp4');
+    final document = Uri.https('s3.cldisk.com', '/poster.png');
+    final otherVideo = video.replace(path: '/other.mp4');
+    const question =
+        'The five quick tips for creating effective posters are as follows.';
+    final pages = {
+      chapter:
+          '<iframe hidden src="$otherCard"></iframe>'
+          '<iframe src="$card" style="width:98%;height:560px"></iframe>',
+      otherCard:
+          '<p>Other tab only</p><video src="$otherVideo" controls preload="none"></video>',
+      card:
+          '''
+        <div id="pageDiv" class="ans-cc">
+          <p>Other exercise only</p><video src="$otherVideo" controls preload="none"></video>
+          <div class="ans-attach-ct"><iframe src="$prior"></iframe></div>
+          <div class="ans-attach-ct videoContainer">
+            <div class="ans-job-icon ans-job-video"></div>
+            <iframe src="$player"></iframe><div class="scrollLayer"></div>
+          </div>
+          <p>Poster lesson transcript</p>
+          <div class="ans-attach-ct"><iframe src="$viewer"></iframe></div>
+          <div class="ans-attach-ct"><div class="ans-job-icon"></div>
+            <iframe id="workModule" src="$module" style="width:94%;height:420px"></iframe>
+          </div>
+        </div>''',
+      prior: '',
+      module:
+          '<iframe id="work" src="$quiz" style="width:96%;height:380px"></iframe>',
+      player:
+          '<video controls preload="none" src="$video" width="180" height="120"></video>',
+      viewer:
+          '<iframe id="panView" src="$screen" width="260" height="180"></iframe>',
+      screen: '<img src="$document" width="210" height="230">',
+      for (final uri in [quiz, edit])
+        uri:
+            '''
+          <div id="RightCon"><div class="ceyan_name"><h3>Part 2 Section B Watching</h3></div>
+            <form id="form1"><div class="TiMu">
+              <div class="Zy_TItle">$question</div>
+              ${uri == edit ? '<div class="blankItemDiv"><textarea id="answerEditor1"></textarea></div>' : ''}
+            </div></form>
+          </div>''',
+    };
+    final rawVideo = questionVideoFixture();
+    final rawDocument = raster.encodePng(raster.Image(width: 210, height: 230));
+    const channel = MethodChannel('study_alarm/assignment_export');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    Uint8List? savedOnAndroid;
+    if (Platform.isAndroid) {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'save');
+        savedOnAndroid = await File(call.arguments['path'] as String)
+            .readAsBytes();
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
+    final browser = Completer<InAppWebViewController>();
+    var postRequests = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.chaoxing,
+          entry: chapter,
+          store: store,
+          environment: session.environment,
+          onBrowserCreated: browser.complete,
+          interceptRequest: (request) async {
+            if (request.method == 'POST') postRequests++;
+            final uri = request.url.uriValue;
+            if (uri == video || uri == otherVideo || uri == document) {
+              return WebResourceResponse(
+                statusCode: 200,
+                reasonPhrase: 'OK',
+                contentType: uri == document ? 'image/png' : 'video/mp4',
+                data: uri == document ? rawDocument : rawVideo,
+              );
+            }
+            return localPage(pages[uri]);
+          },
+        ),
+      ),
+    );
+    final controller = await browser.future;
+    final script = await rootBundle.loadString('assets/answer.js');
+    Future<Object?> inspect(String operation) async {
+      const timeout = Duration(seconds: 3);
+      try {
+        final ready = await controller
+            .evaluateJavascript(
+              source:
+                  'location.hostname === "$host" && document.readyState === "complete"',
+            )
+            .timeout(timeout);
+        if (parseWebValue(ready) != true) return null;
+        final result = await controller
+            .callAsyncJavaScript(
+              functionBody:
+                  '''
+                await ($script)({operation:'prepareMedia',site:'chaoxing'});
+                return await ($script)({operation:${jsonEncode(operation)},site:'chaoxing'});
+              ''',
+            )
+            .timeout(timeout);
+        return parseWebValue(result?.value);
+      } on TimeoutException {
+        return null;
+      }
+    }
+
+    await _waitUntil(tester, () async {
+      final data = await inspect('inspectAssignment');
+      return data is List &&
+          data.length == 1 &&
+          data.single['title'] == 'Part 2 Section B Watching' &&
+          data.single['media'].any(
+            (image) => image['ready'] == true && image['documentPage'] == true,
+          );
+    }, '当前标签的测验和讲稿');
+    final export = find.byTooltip('导出当前作业');
+    if (export.evaluate().isEmpty) {
+      await tester.tap(find.byTooltip('网页操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('导出当前作业'));
+    } else {
+      await tester.tap(export);
+    }
+    final directory = Directory('${profile.path}/学习台作业');
+    File? exported;
+    await _waitUntil(tester, () async {
+      if (Platform.isAndroid) return savedOnAndroid != null;
+      if (!await directory.exists()) return false;
+      exported = directory
+          .listSync()
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.zip'))
+          .firstOrNull;
+      return exported != null;
+    }, '海报题导出文件');
+    final archive = ZipDecoder().decodeBytes(
+      savedOnAndroid ?? await exported!.readAsBytes(),
+    );
+    final json = utf8.decode(archive.findFile('assignment.json')!.content);
+    final page = (jsonDecode(json)['pages'] as List).single;
+    expect(page['questions'].single, {'text': question, 'controls': []});
+    expect(page['images'].single['documentPage'], isTrue);
+    expect(archive.findFile(page['images'].single['file']), isNotNull);
+    expect(page['media'].single['file'], 'page-1/clip-1.mp4');
+    expect(archive.findFile('page-1/clip-1.mp4')!.size, rawVideo.length);
+    expect(json, isNot(contains('Other exercise only')));
+    expect(json, isNot(contains('Other tab only')));
+    expect(json, isNot(contains('cldisk.com')));
+    final transcribe = find.byWidgetPredicate(
+      (widget) =>
+          widget is IconButton &&
+          widget.tooltip == '题目转写' &&
+          widget.onPressed != null,
+      description: '可用的题目转写按钮',
+    );
+    await _waitFor(tester, transcribe);
+    await tester.tap(transcribe);
+    final transcript = find.widgetWithText(AlertDialog, '题目转写');
+    await _waitUntil(
+      tester,
+      () async => transcript.evaluate().isNotEmpty,
+      '题目转写弹窗',
+      diagnostic: () async => '本地转写请求数为 ${requests.length}',
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: transcript,
+        matching: find.textContaining('Five quick tips for making a poster.'),
+      ),
+      findsOneWidget,
+      reason: tester
+          .widgetList<Text>(
+            find.descendant(of: transcript, matching: find.byType(Text)),
+          )
+          .map((label) => label.data)
+          .whereType<String>()
+          .join(' · '),
+    );
+    final request = requests.single;
+    expect(request['path'], '/v1/chat/completions');
+    final payload = request['payload'] as Map;
+    expect(payload['model'], mimoAsrDefaultModel);
+    final input =
+        payload['messages'].single['content'].single['input_audio']['data']
+            as String;
+    expect(input, startsWith('data:audio/wav;base64,'));
+    final wav = base64Decode(input.split(',').last);
+    expect(ascii.decode(wav.sublist(0, 4)), 'RIFF');
+    expect(ByteData.sublistView(wav).getUint32(24, Endian.little), 16000);
+    expect(ByteData.sublistView(wav).getUint16(22, Endian.little), 1);
+    await tester.tap(find.widgetWithText(TextButton, '关闭'));
+    await tester.pumpAndSettle();
+    await controller.evaluateJavascript(
+      source:
+          'document.querySelector("iframe:not([hidden])").contentDocument'
+          '.querySelector("#workModule").contentDocument.querySelector("#work").src = ${jsonEncode('$edit')};',
+    );
+    await _waitUntil(tester, () async {
+      final fields = await inspect('collect');
+      if (fields is! List || fields.isEmpty) return false;
+      expect(fields.single['clips'].single['sources'], ['$video']);
+      expect(fields.single['media'].single['documentPage'], isTrue);
+      return true;
+    }, '可作答版本的同组材料');
+    expect(postRequests, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('超星 AI 填答等待时可取消并立即重试', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-cancel-ai-');
+    final session = await SchoolSession.open(profile);
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final firstClosed = Completer<void>();
+    final allowReply = Completer<void>();
+    Socket? firstConnection;
+    var requests = 0;
+    addTearDown(() async {
+      if (!allowReply.isCompleted) allowReply.complete();
+      firstConnection?.destroy();
+      await api.close(force: true);
+    });
+    api.listen((request) async {
+      await request.drain<void>();
+      if (++requests == 1) {
+        final connection = await request.response.detachSocket(
+          writeHeaders: false,
+        );
+        firstConnection = connection;
+        connection.listen((_) {}, onDone: firstClosed.complete);
+        return;
+      }
+      await allowReply.future;
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': '[{"id":1,"answer":"new draft"}]'},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final quiz = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/doHomeWorkNew',
+    );
+    final found = Completer<InAppWebViewController>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.chaoxing,
+          entry: quiz,
+          store: PreviewStore(api.port, supportDirectory: profile),
+          environment: session.environment,
+          onBrowserCreated: found.complete,
+          interceptRequest: (_) async => localPage(chaoxingPage),
+        ),
+      ),
+    );
+    final browser = await found.future;
+    final compact = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'AI 填答',
+    );
+    final wide = find.widgetWithText(FilledButton, 'AI 填答');
+    Finder button() => compact.evaluate().isNotEmpty ? compact : wide;
+    Future<void> waitForAnswerButton() => _waitUntil(
+      tester,
+      () async => switch (button().evaluate().firstOrNull?.widget) {
+        final IconButton control => control.onPressed != null,
+        final FilledButton control => control.onPressed != null,
+        _ => false,
+      },
+      '可用的 AI 填答按钮',
+    );
+    Future<Object?> fieldValues() async => parseWebValue(
+      await browser.evaluateJavascript(
+        source: '[...document.querySelectorAll("textarea")].map(field => field.value)',
+      ),
+    );
+
+    await waitForAnswerButton();
+    await tester.tap(button());
+    await _waitUntil(tester, () async => firstConnection != null, '待取消的 AI 请求');
+    expect(find.text('正在等待 AI 回复'), findsOneWidget);
+    await tester.tap(find.text('取消填答'));
+    await waitForAnswerButton();
+    expect(find.text('正在等待 AI 回复'), findsNothing);
+    expect(await fieldValues(), ['原答案', '']);
+
+    await tester.tap(button());
+    await _waitUntil(
+      tester,
+      () async => requests == 2 && firstClosed.isCompleted,
+      '旧连接关闭且重试请求已发出',
+    );
+    expect(find.text('正在等待 AI 回复'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    allowReply.complete();
+    await _waitFor(tester, find.text('核对 1 个空的答案'));
+    expect(find.text('new draft'), findsOneWidget);
+    expect(await fieldValues(), ['原答案', '']);
+
+    await tester.tap(find.text('填入原站'));
+    await _waitUntil(
+      tester,
+      () async => (await fieldValues() as List).last == 'new draft',
+      '确认后填入新草稿',
+    );
+    expect(await fieldValues(), ['原答案', 'new draft']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('超星七空图题读取词汇图、前置音频和多份配套文档', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-chapter-doc-');
+    final session = await SchoolSession.open(profile);
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => api.close(force: true));
+    final modelInputs = <List>[];
+    var uploads = 0;
+    api.listen((request) async {
+      if (request.uri.path == '/v1/audio/transcriptions') {
+        await request.drain<void>();
+        uploads++;
+        request.response.write(
+          jsonEncode({
+            'segments': [
+              {'speaker': 'A', 'start': 0, 'text': 'Fixture chorus.'},
+            ],
+          }),
+        );
+      } else {
+        final payload =
+            jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+        modelInputs.add(payload['messages'][1]['content'] as List);
+        request.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': jsonEncode([
+                    for (var number = 1; number <= 7; number++)
+                      {'id': number, 'answer': 'word $number'},
+                  ]),
+                },
+              },
+            ],
+          }),
+        );
+      }
+      await request.response.close();
+    });
+    final store = PreviewStore(api.port, supportDirectory: profile)
+      ..vision = true;
+    const host = 'mooc1.chaoxing.com';
+    final chapter = Uri.https(host, '/mycourse/studentstudy');
+    final card = Uri.https(host, '/knowledge/cards');
+    final quiz = Uri.https(host, '/mooc-ans/work/doHomeWorkNew');
+    final viewer = Uri.https(host, '/ananas/modules/pdf/index.html');
+    final screen = Uri.https('mooc12.chaoxing.com', '/mooc-ans/screen/file');
+    final player = Uri.https(
+      'mooc12.chaoxing.com',
+      '/ananas/modules/audio/index_new.html',
+    );
+    final sound = Uri.https(host, '/fixture.wav');
+    final documentPage = Uri.https(
+      'p.ananas.chaoxing.com',
+      '/document-page.png',
+    );
+    final anotherViewer = viewer.replace(query: 'fixture=another');
+    final anotherScreen = screen.replace(query: 'fixture=another');
+    final vocabulary = Uri.https(host, '/vocabulary.png');
+    final document2 = documentPage.replace(path: '/document-second.png');
+    final worksheet = Uri.https(host, '/worksheet.txt');
+    final rasterPage = raster.Image(width: 290, height: 210);
+    raster.fill(rasterPage, color: raster.ColorRgb8(29, 84, 152));
+    final pagePng = raster.encodePng(rasterPage);
+    final stemPng = _questionPng();
+    final wav = _silentWav();
+    final pages = {
+      chapter: '<iframe src="$card" style="width:96%;height:650px"></iframe>',
+      card:
+          '''
+        <figure><img src="$vocabulary" alt="Vocabulary for the chorus"></figure>
+        <div class="ans-attach-ct">
+          <div class="ans-job-icon"></div>
+          <iframe module="insertaudio" src="$player"></iframe>
+        </div>
+        <div class="ans-attach-ct">
+          <iframe class="ans-attach-online insertdoc-online-pdf"
+            objectid="fixture-doc-2" src="$anotherViewer"></iframe>
+        </div>
+        <a href="$worksheet">Worksheet.txt</a>
+        <div class="ans-attach-ct">
+          <iframe class="ans-attach-online insertdoc-online-pdf"
+            objectid="fixture-doc" src="$viewer"></iframe>
+        </div>
+        <div class="ans-attach-ct">
+          <div class="ans-job-icon"></div>
+          <iframe class="ans-work-module" style="width:96%;height:340px"
+            src="$quiz"></iframe>
+        </div>''',
+      player: '<audio controls preload="none"><source src="$sound"></audio>',
+      viewer:
+          '<div id="docContainer"><iframe id="panView" src="$screen"></iframe></div>',
+      screen: '<img src="$documentPage">',
+      anotherViewer:
+          '<div id="docContainer"><iframe id="panView" src="$anotherScreen"></iframe></div>',
+      anotherScreen: '<img data-src="$document2">',
+      quiz:
+          '''
+        <div id="RightCon"><div class="ceyan_name"><h3>U4 starter</h3></div>
+        <form id="form1"><div class="TiMu">
+          <div class="Zy_TItle">1 [填空题] <img src="$_cdnImage"> (14.0分)</div>
+          <div class="blankItemDiv">
+            ${[for (var number = 1; number <= 7; number++) '<textarea id="answerEditor$number"></textarea>'].join()}
+          </div>
+        </div></form></div>''',
+    };
+    final loadedPaths = <String>{};
+    final found = Completer<InAppWebViewController>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.chaoxing,
+          entry: chapter,
+          store: store,
+          environment: session.environment,
+          onBrowserCreated: found.complete,
+          interceptRequest: (request) async {
+            final uri = request.url.uriValue;
+            loadedPaths.add(uri.path);
+            if ('$uri' == _cdnImage ||
+                uri == vocabulary ||
+                uri == documentPage ||
+                uri == document2 ||
+                uri == sound ||
+                uri == worksheet) {
+              return WebResourceResponse(
+                statusCode: 200,
+                reasonPhrase: 'OK',
+                contentType: uri == sound
+                    ? 'audio/wav'
+                    : uri == worksheet
+                    ? 'text/plain'
+                    : 'image/png',
+                data: uri == sound
+                    ? wav
+                    : uri == worksheet
+                    ? utf8.encode(
+                        'The handout includes an exercise called Fixture chorus.',
+                      )
+                    : uri == documentPage || uri == document2
+                    ? pagePng
+                    : stemPng,
+              );
+            }
+            return localPage(pages[uri]);
+          },
+        ),
+      ),
+    );
+    final browser = await found.future;
+    final script = await rootBundle.loadString('assets/answer.js');
+    Future<List?> collect() async {
+      final fields = parseWebValue(
+        await browser.evaluateJavascript(
+          source: '($script)({site:"chaoxing", operation:"collect"})',
+        ),
+      );
+      return fields is List ? fields : null;
+    }
+
+    await _waitUntil(
+      tester,
+      () async => (await collect())?.length == 7,
+      '七个输入框均已读取',
+      diagnostic: () async => '$loadedPaths',
+    );
+    List? fields;
+    String? probeError;
+    await _waitUntil(
+      tester,
+      () async {
+        final probe = await browser.callAsyncJavaScript(
+          functionBody:
+              'return await ($script)({site:"chaoxing", operation:"prepareMedia"});',
+        );
+        probeError = probe?.error;
+        fields = await collect();
+        if (fields?.length != 7) return false;
+        final field = fields!.first as Map;
+        final media = field['media'] as List;
+        final clips = field['clips'] as List;
+        return media.length == 4 &&
+            media.every((image) => image['ready'] == true) &&
+            clips.length == 1 &&
+            (clips.single['sources'] as List).contains('$sound');
+      },
+      '题图、配套文档图片与独立音频均已读取',
+      diagnostic: () async =>
+          '$loadedPaths，采集结果 ${fields?.firstOrNull}，探测错误 $probeError',
+    );
+
+    for (final withTranscript in [false, true]) {
+      store.transcription = withTranscript
+          ? const TranscriptionSettings('local-transcription')
+          : null;
+      final compact = find.byTooltip('AI 填答').hitTestable();
+      final wide = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
+      Finder button() => compact.evaluate().isNotEmpty ? compact : wide;
+      await _waitUntil(
+        tester,
+        () async =>
+            find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+            button().evaluate().isNotEmpty,
+        '题页可填答',
+      );
+      await tester.tap(button());
+      await _waitFor(tester, find.text('核对 7 个空的答案'));
+      expect(find.text('已提供原站配套文档 2 页'), findsOneWidget);
+      expect(find.text('已提供题组配套图片 1 张'), findsOneWidget);
+      final content = modelInputs.last;
+      final question =
+          (jsonDecode(content.first['text'] as String) as List).single;
+      expect(question['question'], contains('配套文档 1 · 第 1 页：[题图 3]'));
+      expect(question['question'], contains('配套文档 2 · 第 1 页：[题图 4]'));
+      expect(question['question'], contains('Vocabulary for the chorus'));
+      expect(question['sources'].single['excerpt'], contains('The handout'));
+      expect(question['fields'], hasLength(7));
+      expect(content, hasLength(5));
+      final docUrl = content[3]['image_url']['url'] as String;
+      final sentPage = raster.decodeImage(
+        base64Decode(docUrl.split(',').last),
+      )!;
+      expect([sentPage.width, sentPage.height], [290, 210]);
+      expect(uploads, withTranscript ? 1 : 0);
+      if (withTranscript) {
+        expect(
+          (question['transcripts'] as List).single['text'],
+          contains('Fixture chorus.'),
+        );
+        expect(find.text('音视频转写'), findsOneWidget);
+      } else {
+        expect(question.containsKey('transcripts'), isFalse);
+        expect(find.textContaining('在「AI 配置」中开启音视频转写'), findsOneWidget);
+      }
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+    }
+    expect(modelInputs, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final delivery in ['Blob', 'HLS', 'DASH']) {
+    testWidgets('视频 $delivery 发送解码音轨和带时间的画面', (tester) async {
+      if (delivery == 'Blob') {
+        final scan = await readMaterialFile(
+          _textPdf(scan: true),
+          'pdf',
+          imageLimit: 1,
+        );
+        expect(scan.excerpts, isEmpty);
+        expect(scan.images.single.location, 'PDF 第 1 页');
+        expect(
+          raster.decodeImage(
+            base64Decode(scan.images.single.data.split(',').last),
+          ),
+          isNotNull,
+        );
+      }
+      final profile = await Directory.systemTemp.createTemp(
+        'study-video-frame-',
+      );
+      final session = await SchoolSession.open(profile);
+      final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => api.close(force: true));
+      final requests = <Object>[];
+      api.listen((request) async {
+        if (request.uri.path.endsWith('/audio/transcriptions')) {
+          final bytes = await request.fold(
+            <int>[],
+            (buffer, row) => buffer..addAll(row),
+          );
+          requests.add(latin1.decode(bytes.take(420).toList()));
+          request.response.write('{"text":"The displayed color is red."}');
+        } else {
+          final payload =
+              jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+          requests.add(payload['messages'][1]['content'] as Object);
+          request.response.write(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {'content': '[{"id":1,"answer":"red"}]'},
+                },
+              ],
+            }),
+          );
+        }
+        await request.response.close();
+      });
+      final fixture = questionVideoFixture();
+      final video = base64Encode(fixture);
+      final quiz = Uri.https(
+        'mooc1.chaoxing.com',
+        '/mooc-ans/work/doHomeWorkNew',
+      );
+      final store = PreviewStore(api.port, supportDirectory: profile)
+        ..vision = true
+        ..transcription = const TranscriptionSettings('fixture-asr');
+      final browser = Completer<InAppWebViewController>();
+      final manifest = delivery == 'HLS' ? '/clip.m3u8' : '/clip.mpd';
+      const hls = '''
+#EXTM3U
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:1.128,
+chunk.m4s
+#EXT-X-ENDLIST
+''';
+      const dash = '''
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT1.128S">
+  <Period>
+    <AdaptationSet mimeType="audio/mp4"><Representation id="sound">
+      <SegmentList><Initialization sourceURL="init.mp4"/><SegmentURL media="chunk.m4s"/></SegmentList>
+    </Representation></AdaptationSet>
+    <AdaptationSet mimeType="video/mp4"><Representation id="video">
+      <SegmentList><Initialization sourceURL="init.mp4"/><SegmentURL media="chunk.m4s"/></SegmentList>
+    </Representation></AdaptationSet>
+  </Period>
+</MPD>''';
+      final mediaResources = {
+        '/clip.m3u8': ('application/vnd.apple.mpegurl', utf8.encode(hls)),
+        '/clip.mpd': ('application/dash+xml', utf8.encode(dash)),
+        '/init.mp4': ('video/mp4', fixture.sublist(0, 1270)),
+        '/chunk.m4s': ('video/iso.segment', fixture.sublist(1270)),
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SchoolBrowser(
+            site: Site.chaoxing,
+            entry: quiz,
+            environment: session.environment,
+            store: store,
+            onBrowserCreated: browser.complete,
+            interceptRequest: (request) async {
+              if (mediaResources[request.url.path] case (
+                final type,
+                final bytes,
+              )) {
+                return WebResourceResponse(
+                  statusCode: 200,
+                  reasonPhrase: 'OK',
+                  contentType: type,
+                  data: Uint8List.fromList(bytes),
+                );
+              }
+              return localPage(
+                request.url.uriValue == quiz
+                    ? '''
+        <div id="RightCon"><form id="form1"><div class="TiMu">
+          <div class="Zy_TItle">Watch the video and name the colour.
+            <video id="material" controls preload="none" width="180" height="140"
+              ${delivery == 'Blob' ? '' : 'data-src="$manifest"'}></video>
+          </div><div class="blankItemDiv"><textarea id="answerEditor1"></textarea></div>
+        </div></form></div>
+        ${delivery == 'Blob' ? '''<script>
+          const media = document.getElementById('material');
+          const data = Uint8Array.from(atob('$video'), char => char.charCodeAt(0));
+          media.src = URL.createObjectURL(new Blob([data], {type: 'video/mp4'}));
+        </script>''' : ''}'''
+                    : null,
+              );
+            },
+          ),
+        ),
+      );
+      await browser.future;
+      final compact = find.byTooltip('AI 填答').hitTestable();
+      final wide = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
+      Finder button() => compact.evaluate().isEmpty ? wide : compact;
+      await _waitUntil(
+        tester,
+        () async =>
+            find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+            button().evaluate().isNotEmpty,
+        '视频测验加载完成',
+      );
+      await tester.tap(button());
+      await _waitUntil(
+        tester,
+        () async => find.text('核对 1 个空的答案').evaluate().isNotEmpty,
+        '视频题草稿',
+        diagnostic: () async => [
+          ...tester
+              .widgetList<SnackBar>(find.byType(SnackBar))
+              .map((bar) => (bar.content as Text).data),
+          ...tester
+              .widgetList<AlertDialog>(find.byType(AlertDialog))
+              .map((dialog) => (dialog.title as Text).data),
+          '已收到 ${requests.length} 个模型请求',
+        ].join(' · '),
+      );
+      expect(requests, hasLength(2));
+      expect(
+        requests.first,
+        allOf(contains('filename="question.wav"'), contains('RIFF')),
+      );
+      expect(requests.last, isA<List>(), reason: '${requests.last}');
+      final content = requests.last as List;
+      final prompt =
+          (jsonDecode(content.first['text'] as String) as List).single;
+      expect(prompt['imageInputs'].single, contains('视频 1 · 0:00'));
+      expect(
+        prompt['transcripts'].single['text'],
+        contains('displayed color is red'),
+      );
+      final picture = raster.decodeJpg(
+        base64Decode(
+          (content.last['image_url']['url'] as String).split(',').last,
+        ),
+      )!;
+      expect(picture.getPixel(10, 10).r, greaterThan(190));
+      expect(find.textContaining('已提供视频 1 的 1 帧画面'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('超星音视频转写区分说话人并按题送入 AI，可定位和重播依据', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-media-');
     final session = await SchoolSession.open(profile);
@@ -423,7 +1350,10 @@ void registerAnswerWebViewTests() {
       await request.response.close();
     });
     final store = PreviewStore(api.port, supportDirectory: profile)
-      ..transcription = const TranscriptionSettings('mock-diarize');
+      ..transcription = const TranscriptionSettings(
+        'mock-diarize',
+        format: TranscriptionFormat.diarizedJson,
+      );
     await store.open();
     final quiz = Uri.https(
       'mooc1.chaoxing.com',
@@ -945,6 +1875,263 @@ void registerAnswerWebViewTests() {
       ),
       ['tea', 'water', 'false'],
     );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('超星内嵌测验自动记忆公开答案并在确认重做后填入', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-auto-redo-');
+    final session = await SchoolSession.open(profile);
+    final store = StudyStore(supportDirectory: profile);
+    await store.open();
+    final library = PublishedReviewLibrary(profile);
+    const host = 'mooc1.chaoxing.com';
+    final chapter = Uri.https(host, '/mycourse/studentstudy');
+    final reopened = chapter.replace(queryParameters: {'view': 'review'});
+    final wrapper = Uri.https(host, '/ananas/modules/work/index.html');
+    final reopenedWrapper = wrapper.replace(
+      queryParameters: {'view': 'review'},
+    );
+    final work = Uri.https(host, '/mooc-ans/work/doHomeWorkNew', {
+      'courseId': '11',
+      'classId': '22',
+      'knowledgeid': '33',
+      'workId': '44',
+      'workAnswerId': '6',
+    });
+    final review = work.replace(
+      path: '/mooc-ans/work/selectWorkQuestionYiPiYue',
+    );
+    final retry = work.replace(
+      queryParameters: {...work.queryParameters, 'page': 'retry'},
+    );
+    final nearby = work.replace(
+      queryParameters: {...work.queryParameters, 'page': 'nearby'},
+    );
+    final following = work.replace(
+      queryParameters: {...work.queryParameters, 'page': 'following'},
+    );
+    const stem = '<div class="Zy_TItle">Complete the vocabulary.</div>';
+    const choiceStem = '<div class="Zy_TItle">Choose the drinks.</div>';
+    final editing =
+        '''
+      <div id="RightCon"><form id="form1">
+        <section class="TiMu" id="question99" data="2">
+          $stem
+          <input name="tiankongsize99" type="hidden" value="4">
+          <div class="blankItemDiv">
+            <textarea id="answerEditor991">wrong</textarea>
+            <textarea id="answerEditor992">old</textarea>
+            <textarea id="answerEditor993"></textarea>
+          </div>
+        </section>
+        <section class="TiMu" id="question100" data="1">
+          $choiceStem
+          <label><input type="checkbox" name="drink" value="tea">A. 茶</label>
+          <label><input type="checkbox" name="drink" value="stone">B. 石头</label>
+          <label><input type="checkbox" name="drink" value="water">C. 水</label>
+        </section>
+        <button type="submit" id="submit">提交</button>
+        <button type="button" id="history">查看批阅</button>
+      </form></div>
+      <script>
+        document.querySelector('#answerEditor992').value = 'my own edit';
+        setTimeout(() => {
+          document.querySelector('.blankItemDiv').insertAdjacentHTML('beforeend',
+            '<textarea id="answerEditor994"></textarea>');
+        }, 420);
+        document.querySelector('#form1').onsubmit = event => {
+          event.preventDefault();
+          top.submissions++;
+          location.href = ${jsonEncode('$review')};
+        };
+        document.querySelector('#history').onclick =
+          () => location.href = ${jsonEncode('$review')};
+      </script>
+    ''';
+    final reviewed =
+        '''
+      <div id="RightCon">
+        <span class="ans_number">第1次作答</span>
+        <button type="button" id="redo" onclick="redoTest()">重 做</button>
+        <button type="button" id="back"
+          onclick="location.href = '$following'">回看草稿</button>
+        <section class="TiMu" id="question99" data="2">
+          $stem
+          <div class="correctAnswerBx" id="publicAnswers"></div>
+          <div class="myAnswer">第三空：只是学生答案</div>
+        </section>
+        <section class="TiMu" id="question100" data="1">
+          $choiceStem
+          <ul class="Zy_ulTop"><li>A. 水</li><li>B. 石头</li><li>C. 茶</li></ul>
+          <div class="correctAnswer">正确答案：AC</div>
+        </section>
+      </div>
+      <div id="workpop" hidden>
+        <button type="button" id="popok">确定</button>
+        <button type="button" id="popcancel">取消</button>
+      </div>
+      <script>
+        function redoTest() { document.querySelector('#workpop').hidden = false; }
+        document.querySelector('#popok').onclick = () => {
+          top.redos = (top.redos ?? 0) + 1;
+          location.href = ${jsonEncode('$retry')};
+        };
+        document.querySelector('#popcancel').onclick = () => {
+          document.querySelector('#workpop').hidden = true;
+        };
+        setTimeout(() => document.querySelector('#publicAnswers').innerHTML =
+          '<div class="correctAnswer">第一空：<p>historic; historical</p></div>' +
+          '<div class="correctAnswer">第二空：<p>oriental</p></div>' +
+          '<div class="correctAnswer" hidden>第三空：<p>unpublished</p></div>' +
+          '<div class="correctAnswer">第四空：<p>ancient</p></div>', 180);
+      </script>
+    ''';
+    String chapterWith(Uri module) =>
+        '<script>window.submissions = 0; window.redos = 0;</script>'
+        '<iframe id="module" src="$module" style="width:96%;height:400px"></iframe>'
+        '<iframe id="nearby" src="$nearby" style="width:96%;height:60px"></iframe>';
+    String wrapperWith(Uri page) =>
+        '<iframe id="quiz" src="$page" style="width:96%;height:390px"></iframe>';
+    final fixtures = {
+      chapter: chapterWith(wrapper),
+      reopened: chapterWith(reopenedWrapper),
+      wrapper: wrapperWith(work),
+      reopenedWrapper: wrapperWith(review),
+      work: editing,
+      following: editing,
+      retry: editing,
+      nearby: editing,
+      review: reviewed,
+    };
+    Future<InAppWebViewController> open(Uri entry) async {
+      final found = Completer<InAppWebViewController>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SchoolBrowser(
+            key: UniqueKey(),
+            site: Site.chaoxing,
+            entry: entry,
+            store: store,
+            environment: session.environment,
+            onBrowserCreated: found.complete,
+            interceptRequest: (request) async =>
+                localPage(fixtures[Uri.tryParse('${request.url}')]),
+          ),
+        ),
+      );
+      return found.future.timeout(const Duration(seconds: 20));
+    }
+
+    var browser = await open(chapter);
+    const quiz =
+        'document.querySelector("#module")?.contentDocument?.querySelector("#quiz")?.contentDocument';
+    Future<Object?> evaluate(String source) async =>
+        parseWebValue(await browser.evaluateJavascript(source: source));
+    Future<void> clickQuiz(String id) async {
+      await evaluate('$quiz.querySelector("$id").click()');
+    }
+
+    const values =
+        '[...quiz.querySelectorAll("textarea")].map(box => box.value)';
+    Future<Object?> answers() =>
+        evaluate('(() => { const quiz = $quiz; return quiz && $values; })()');
+    await _waitUntil(
+      tester,
+      () async => await evaluate('!!$quiz?.querySelector("#submit")') == true,
+      '首次作答页',
+    );
+    expect(await library.load(), isEmpty);
+    expect(await evaluate('window.submissions'), 0);
+    await clickQuiz('#submit');
+    await _waitUntil(tester, () async {
+      final remembered = (await library.load())['11:22:33:44'];
+      return remembered?.blankCount == 3 && remembered?.choiceCount == 1;
+    }, '提交后自动保存延迟显示的公布答案');
+    expect(await evaluate('window.submissions'), 1);
+    expect(await evaluate('window.redos'), 0);
+    expect(find.text('公布答案与作答次数'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    browser = await open(reopened);
+    await _waitUntil(
+      tester,
+      () async =>
+          await evaluate(
+            '!!$quiz?.querySelector("#redo") && !!window.studyAlarmWatchingReviews',
+          ) ==
+          true,
+      '重开应用后加载原批阅页',
+    );
+    await clickQuiz('#redo');
+    await clickQuiz('#popcancel');
+    await clickQuiz('#back');
+    await _waitUntil(
+      tester,
+      () async =>
+          await evaluate('!!$quiz?.querySelector("#answerEditor994")') == true,
+      '取消重做后回到一般作答页',
+    );
+    expect(await answers(), ['wrong', 'my own edit', '', '']);
+
+    await clickQuiz('#history');
+    await _waitUntil(
+      tester,
+      () async => await evaluate("!!$quiz?.querySelector('#redo')") == true,
+      '再次加载批阅页',
+    );
+    await clickQuiz('#redo');
+    await clickQuiz('#popok');
+    await _waitUntil(tester, () async {
+      final current = await answers();
+      return current is List &&
+          current.join('|') == 'historic|my own edit||ancient';
+    }, '同一内嵌窗口重做时自动填入旧值和迟到的输入框');
+    expect(
+      await evaluate(
+        '[...$quiz.querySelectorAll("input:checked")].map(input => input.value)',
+      ),
+      ['tea', 'water'],
+    );
+    expect(
+      await evaluate(
+        'document.querySelector("#nearby").contentDocument.querySelector("#answerEditor991").value',
+      ),
+      'wrong',
+    );
+    expect(await evaluate('window.redos'), 1);
+    expect(await evaluate('window.submissions'), 0);
+    expect(await evaluate('location.pathname'), chapter.path);
+    expect(find.text('公布答案与作答次数'), findsNothing);
+
+    await evaluate('''
+      (() => {
+        const quiz = $quiz;
+        quiz.querySelector('#answerEditor991').value = 'wrong';
+        quiz.querySelector('#RightCon').setAttribute('class', 'changed');
+      })()
+    ''');
+    expect(await answers(), ['wrong', 'my own edit', '', 'ancient']);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(await answers(), ['wrong', 'my own edit', '', 'ancient']);
+
+    await browser.loadUrl(urlRequest: URLRequest(url: WebUri('$review')));
+    await _waitUntil(
+      tester,
+      () async =>
+          await evaluate(
+            '!!document.querySelector("#redo") && !!window.studyAlarmWatchingReviews',
+          ) ==
+          true,
+      '独立批阅页',
+    );
+    await evaluate('document.querySelector("#redo").click()');
+    await evaluate('document.querySelector("#popok").click()');
+    await _waitUntil(tester, () async {
+      final result = await evaluate(values.replaceFirst('quiz', 'document'));
+      return result is List &&
+          result.join('|') == 'historic|my own edit||ancient';
+    }, '从独立批阅页跳转的新作答页自动填入');
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

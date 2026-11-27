@@ -23,6 +23,31 @@ Work? _unit(Map leafs, {Map overview = const {}}) => parseUnipusUnit(
   now: _now,
 );
 
+const _course = {
+  'units': [
+    {
+      'name': 'Person to person',
+      'url': 'u2',
+      'children': [
+        {
+          'name': 'Listening 2',
+          'url': 'u2g1',
+          'children': [
+            {
+              'name': 'While you listen',
+              'url': 'u2g2',
+              'children': [
+                {'name': 'Task 1', 'url': 'u2g3', 'role': 'group'},
+                {'name': 'Task 2', 'url': 'u2g4', 'role': 'group'},
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
 void main() {
   test('U校园课程列表读取教材标识，确认空列表与错误响应有区别', () {
     const resource = {'id': 2030, 'instanceId': 'course-v2:fixture+book+1'};
@@ -121,6 +146,41 @@ void main() {
     expect(data.work[done.key]?.stale, isTrue);
     data.updateWork(Site.unipus, [], complete: true);
     expect(data.work, isEmpty);
+  });
+
+  test('任务目录保留教材层级，只收录必修并持久化', () {
+    final tasks = parseUnipusTasks(
+      book: _book,
+      unit: 'u2',
+      label: 'Unit 2',
+      overview: const {},
+      progress: {
+        'unit_id': 'u2',
+        'leafs': {
+          'u2g3': _leaf(pass: 1),
+          'u2g4': _leaf(),
+          'optional': _leaf(required: false),
+        },
+      },
+      course: _course,
+    );
+    expect(tasks.map((task) => task.title), ['Task 1', 'Task 2']);
+    expect(
+      tasks.first.course,
+      '英语教材 · Unit 2 · Listening 2 · While you listen',
+    );
+    expect(tasks.last.state, WorkState.pending);
+    expect(unipusTargetTask(tasks.last.url!), 'u2g4');
+    expect(unipusTargetUnit(tasks.last.url!), isNull);
+    expect(unipusTaskUnit(tasks.last.url!), 'u2');
+    final data = StudyData()..updateCatalog(tasks, complete: true);
+    expect(data.catalog, hasLength(2));
+    expect(data.work, isEmpty);
+    final restored = StudyData.fromJson(data.toJson());
+    expect(restored.catalog.keys, data.catalog.keys);
+    expect(restored.catalog[data.catalog.keys.last]?.url, tasks.last.url);
+    restored.updateCatalog([tasks.last], complete: true);
+    expect(restored.catalog, hasLength(1));
   });
 
   test('本地截止时间随作业恢复，修改和清除时更新提醒', () {

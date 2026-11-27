@@ -7,6 +7,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/main.dart';
+import 'package:study_alarm/question_media.dart';
 import 'package:study_alarm/settings.dart';
 import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/sites.dart';
@@ -58,7 +59,7 @@ void registerStartupTests() {
         of: find.text(Site.classviva.title),
         matching: find.byType(Panel),
       ),
-      matching: find.text('登录 / 打开原站'),
+      matching: find.text('打开原站'),
     );
     for (var i = 0; i < 100 && !fixture.started.contains(Site.classviva); i++) {
       await tester.pump(const Duration(milliseconds: 100));
@@ -104,7 +105,21 @@ void registerStartupTests() {
           ).replace(fragment: 'study-unit-$unit'),
         ),
     ];
+    final tasks = [
+      for (final item in works)
+        Work(
+          id: '${item.id}g1',
+          site: Site.unipus,
+          title: '${item.title} · Task 1',
+          course: item.course,
+          state: WorkState.pending,
+          url: item.url!.replace(
+            fragment: 'study-task-${item.id.split(':').last}g1',
+          ),
+        ),
+    ];
     snapshot.mergeWork(works);
+    snapshot.updateCatalog(tasks, complete: true);
     await store.save(snapshot);
     final loads = <String>[];
     final gate = Completer<void>();
@@ -129,7 +144,8 @@ void registerStartupTests() {
       ),
     );
     final browser = find.byType(SchoolBrowser);
-    for (final (index, item) in works.indexed) {
+    await _tap(tester, find.byIcon(Shelf.catalog.icon));
+    for (final (index, item) in tasks.indexed) {
       final row = find.widgetWithText(ListTile, item.title);
       await _waitFor(
         tester,
@@ -183,7 +199,16 @@ void registerStartupTests() {
         '/app/cmgt/resource-detail/2030',
       ).replace(fragment: 'study-unit-u1'),
     );
+    final task = Work(
+      id: '${work.id}g1',
+      site: Site.unipus,
+      title: '缓存必修 Task 1',
+      course: work.course,
+      state: WorkState.pending,
+      url: work.url!.replace(fragment: 'study-task-u1g1/u1'),
+    );
     snapshot.mergeWork([work]);
+    snapshot.updateCatalog([task], complete: true);
     await seed.save(snapshot);
     final gate = Completer<void>();
     final reads = <String>[];
@@ -196,7 +221,7 @@ void registerStartupTests() {
           await gate.future;
           return const SiteSync();
         }
-        return SiteSync(work: [work], workCount: 1);
+        return SiteSync(work: [work], catalog: [task], workCount: 1);
       },
     );
     await tester.pumpWidget(
@@ -214,13 +239,22 @@ void registerStartupTests() {
     await _waitFor(tester, () => reads.isNotEmpty, '首轮全量同步', settle: false);
     await tester.ensureVisible(row);
     await tester.tap(row);
+    final taskRow = find.widgetWithText(ListTile, task.title);
+    await _waitFor(
+      tester,
+      () => taskRow.evaluate().isNotEmpty,
+      '缓存必修目录',
+      settle: false,
+    );
+    await tester.ensureVisible(taskRow);
+    await tester.tap(taskRow);
     await _waitFor(
       tester,
       () => browser.evaluate().isNotEmpty,
       '缓存作业页',
       settle: false,
     );
-    expect(tester.widget<SchoolBrowser>(browser).entry, work.url);
+    expect(tester.widget<SchoolBrowser>(browser).entry, task.url);
     expect(reads, ['full']);
     Navigator.of(tester.element(browser)).pop();
     await _waitFor(
@@ -232,7 +266,76 @@ void registerStartupTests() {
     gate.complete();
     await _waitFor(tester, () => reads.length == 3, '局部及全量同步');
     expect(reads, ['full', work.id, 'full']);
-    expect(row, findsOneWidget);
+    expect(taskRow, findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('统一目录显示缓存必修 Task 并直达应用内任务', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-catalog-');
+    final store = StudyStore(supportDirectory: profile);
+    final snapshot = await store.open();
+    for (final site in Site.values) {
+      snapshot.synced[site] = DateTime.now();
+    }
+    final task = Work(
+      id: '2030:course-v2:test:u1g19',
+      site: Site.unipus,
+      title: 'Task 1',
+      course: '英语教材 · Unit 1 · Listening 2 · While you listen',
+      state: WorkState.pending,
+      url: Uri.https(
+        'uai.unipus.cn',
+        '/app/cmgt/resource-detail/2030',
+      ).replace(fragment: 'study-task-u1g19'),
+    );
+    final unit = Work(
+      id: '2030:course-v2:test:u1',
+      site: Site.unipus,
+      title: 'Unit 1 · 必修 0/1',
+      course: '英语教材',
+      state: WorkState.pending,
+      url: task.url!.replace(fragment: 'study-unit-u1'),
+    );
+    final other = Work(
+      id: '2030:course-v2:test:u2g1',
+      site: Site.unipus,
+      title: 'Task from Unit 2',
+      course: '英语教材 · Unit 2',
+      state: WorkState.pending,
+      url: task.url!.replace(fragment: 'study-task-u2g1/u2'),
+    );
+    snapshot.work[unit.key] = unit;
+    snapshot.updateCatalog([task, other], complete: true);
+    await store.save(snapshot);
+    final fixture = _StartupFixture(DateTime.now(), '');
+    await tester.pumpWidget(
+      StudyApp(
+        home: StudyHome(
+          store: StudyStore(supportDirectory: profile),
+          siteClient: fixture.connect,
+          unipusReader: fixture.unipus,
+          interceptBrowserRequest: (_) async => _browserPage(),
+        ),
+      ),
+    );
+    await _tap(tester, find.byIcon(Shelf.work.icon));
+    await _tap(tester, find.text(unit.title));
+    final row = find.widgetWithText(ListTile, 'Task 1');
+    await _waitFor(tester, () => row.evaluate().isNotEmpty, '缓存任务目录');
+    expect(find.text(task.course), findsOneWidget);
+    expect(find.byType(SchoolBrowser), findsNothing);
+    expect(find.text(other.course), findsNothing);
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await _waitFor(
+      tester,
+      () => find.byType(SchoolBrowser).evaluate().isNotEmpty,
+      '应用内任务页',
+    );
+    expect(
+      tester.widget<SchoolBrowser>(find.byType(SchoolBrowser)).entry,
+      task.url,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -481,7 +584,31 @@ void registerStartupTests() {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     final requests = <String>[];
+    final audioRequests = <String>[];
+    final audioKeys = <String?>[];
+    final mimoRequests = <Map>[];
+    final mimoKeys = <String?>[];
     server.listen((request) async {
+      if (request.uri.path == '/mimo/chat/completions') {
+        mimoKeys.add(request.headers.value('authorization'));
+        mimoRequests.add(
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map,
+        );
+        request.response.write('{"choices":[{"message":{"content":""}}]}');
+        await request.response.close();
+        return;
+      }
+      if (request.uri.path.endsWith('/audio/transcriptions')) {
+        audioRequests.add(
+          latin1.decode(
+            await request.fold(<int>[], (bytes, part) => bytes..addAll(part)),
+          ),
+        );
+        audioKeys.add(request.headers.value('authorization'));
+        request.response.write('ready');
+        await request.response.close();
+        return;
+      }
       requests.add(await utf8.decoder.bind(request).join());
       request.response.write(
         '{"choices":[{"message":{"content":"[{\\"id\\":1,\\"answer\\":\\"5\\"}]"}}]}',
@@ -515,7 +642,7 @@ void registerStartupTests() {
             of: find.text(site.title),
             matching: find.byType(Panel),
           ),
-          matching: find.text('账号密码'),
+          matching: find.text('账号设置'),
         ),
       );
       await _waitFor(
@@ -541,7 +668,7 @@ void registerStartupTests() {
       await tester.enterText(field('密码'), 'test-password-${site.name}');
       await _tap(tester, find.text('在此设备记住账号和密码'));
       if (site == Site.classviva) {
-        await _tap(tester, find.text('自动登录'));
+        await _tap(tester, find.text('失效后自动续登'));
       }
       await _tap(tester, find.text('保存'));
       await _waitFor(
@@ -570,13 +697,37 @@ void registerStartupTests() {
     await _tap(tester, find.text('模型支持图片输入'));
     await _tap(tester, find.text('Reasoning mode'));
     await _tap(tester, find.text('音视频转写'));
+    final audioModel = field('转写模型');
+    await tester.ensureVisible(audioModel);
+    await tester.enterText(audioModel, 'third-party-asr');
     final audioService = field('独立转写服务地址（选填）');
     await tester.ensureVisible(audioService);
-    await tester.enterText(audioService, 'https://speech.example.test/v1');
+    final speechUrl = '$baseUrl/speech/audio/transcriptions';
+    await tester.enterText(audioService, speechUrl);
     await tester.pump();
     final audioKey = field('转写服务 API Key');
     await tester.ensureVisible(audioKey);
     await tester.enterText(audioKey, 'test-speech-key');
+    await _tap(
+      tester,
+      find.byType(DropdownButtonFormField<TranscriptionFormat>),
+    );
+    await _tap(tester, find.text('text').last);
+    await _tap(tester, find.text('测试转写连接'));
+    await _waitFor(
+      tester,
+      () => find.text('转写服务已接受测试音频（text）。').evaluate().isNotEmpty,
+      'ASR 连接成功',
+    );
+    expect(
+      audioRequests.single,
+      allOf(
+        contains('text'),
+        contains('RIFF'),
+        isNot(contains('chunking_strategy')),
+      ),
+    );
+    expect(audioKeys.single, 'Bearer test-speech-key');
     await _tap(tester, find.text('保存 AI 配置'));
     await _waitFor(
       tester,
@@ -589,9 +740,11 @@ void registerStartupTests() {
     expect(savedAi?.apiKey, 'test-ai-key');
     expect(savedAi?.vision, isTrue);
     expect(savedAi?.reasoning, ReasoningLevel.medium);
-    expect(savedAi?.transcription?.model, 'gpt-4o-transcribe-diarize');
-    expect(savedAi?.transcription?.baseUrl, 'https://speech.example.test/v1');
+    expect(savedAi?.transcription?.model, 'third-party-asr');
+    expect(savedAi?.transcription?.baseUrl, speechUrl);
     expect(savedAi?.transcription?.apiKey, 'test-speech-key');
+    expect(savedAi?.transcription?.format, TranscriptionFormat.text);
+    expect(savedAi?.transcription?.autoChunking, isFalse);
     expect(find.text('Reasoning effort'), findsOneWidget);
     expect(find.text('medium'), findsOneWidget);
 
@@ -610,7 +763,7 @@ void registerStartupTests() {
         tester
             .widget<SwitchListTile>(
               find.ancestor(
-                of: find.text('自动登录'),
+                of: find.text('失效后自动续登'),
                 matching: find.byType(SwitchListTile),
               ),
             )
@@ -649,14 +802,71 @@ void registerStartupTests() {
     );
     expect(find.text('Reasoning effort'), findsOneWidget);
     expect(find.text('medium'), findsOneWidget);
-    expect(
-      tester.widget<TextField>(audioService).controller!.text,
-      'https://speech.example.test/v1',
-    );
+    expect(tester.widget<TextField>(audioService).controller!.text, speechUrl);
     expect(
       tester.widget<TextField>(audioKey).controller!.text,
       'test-speech-key',
     );
+
+    await _tap(
+      tester,
+      find.byType(DropdownButtonFormField<TranscriptionProvider>),
+    );
+    await _tap(tester, find.text('Xiaomi MiMo').last);
+    final mimoService = field('MiMo 服务地址');
+    final mimoKey = field('MiMo API Key');
+    expect(
+      tester.widget<TextField>(mimoService).controller!.text,
+      mimoAsrDefaultUrl,
+    );
+    expect(
+      tester.widget<TextField>(audioModel).controller!.text,
+      mimoAsrDefaultModel,
+    );
+    expect(tester.widget<TextField>(mimoKey).controller!.text, isEmpty);
+    expect(find.text('转写响应格式'), findsNothing);
+    expect(find.text('服务端自动分段'), findsNothing);
+    await tester.ensureVisible(mimoService);
+    await tester.enterText(mimoService, '$baseUrl/mimo');
+    await tester.ensureVisible(mimoKey);
+    await tester.enterText(mimoKey, 'test-mimo-key');
+    await _tap(tester, find.byType(DropdownButtonFormField<MimoAsrLanguage>));
+    await _tap(tester, find.text('英文').last);
+    await _tap(tester, find.text('测试转写连接'));
+    await _waitFor(
+      tester,
+      () => find.text('转写服务已接受测试音频（Xiaomi MiMo）。').evaluate().isNotEmpty,
+      'MiMo 连接成功',
+    );
+    expect(mimoRequests.single['model'], mimoAsrDefaultModel);
+    expect(mimoKeys.single, 'Bearer test-mimo-key');
+    expect(mimoRequests.single['asr_options'], {'language': 'en'});
+    final mimoMessage = (mimoRequests.single['messages'] as List).single;
+    final mimoPart = (mimoMessage['content'] as List).single;
+    expect(
+      mimoPart['input_audio']['data'],
+      startsWith('data:audio/wav;base64,'),
+    );
+    await _tap(tester, find.text('保存 AI 配置'));
+    await _waitFor(
+      tester,
+      () => find.text('AI 配置已保存到本机。').evaluate().isNotEmpty,
+      'MiMo 配置保存完成',
+    );
+    final savedMimo = (await reader.aiSettings())?.transcription;
+    expect(savedMimo?.provider, TranscriptionProvider.mimo);
+    expect(savedMimo?.mimoLanguage, MimoAsrLanguage.en);
+    expect(savedMimo?.apiKey, 'test-mimo-key');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await launch();
+    await openAiSettings();
+    expect(
+      tester.widget<TextField>(mimoService).controller!.text,
+      '$baseUrl/mimo',
+    );
+    expect(tester.widget<TextField>(mimoKey).controller!.text, 'test-mimo-key');
+    expect(find.text('英文'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

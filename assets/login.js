@@ -4,8 +4,12 @@
   if (expectedPage && address !== expectedPage) return { state: "waiting", realm };
   const visible = element => !!element?.isConnected && !!element.getClientRects().length &&
     getComputedStyle(element).visibility === "visible";
+  const shown = element => visible(element) && !element.closest('[aria-hidden="true"], [hidden]') &&
+    element.getBoundingClientRect().width > 2 && element.getBoundingClientRect().height > 2;
   const usable = element => visible(element) && !element.disabled && !element.readOnly;
   const first = (root, selector) => [...root.querySelectorAll(selector)].find(usable);
+  const unipus = site === "unipus";
+  const unipusCas = unipus && address === "https://sso.unipus.cn/sso/login";
   let userSelector, passwordSelector, buttonSelector;
   if (site === "gdut" && address === "https://authserver.gdut.edu.cn/authserver/login") {
     userSelector = 'input[name="username"]:not([type="hidden"])';
@@ -17,6 +21,9 @@
     }
   } else if (site === "classviva" &&
       address === "https://classviva.hkust-gz.edu.cn/login/index.php") {
+    userSelector = 'input#username';
+    passwordSelector = 'input#password[type="password"]';
+    buttonSelector = '#loginbtn';
     const school = [...document.querySelectorAll('a[href]')].find(link => {
       try {
         const target = new URL(link.href);
@@ -24,14 +31,13 @@
           target.pathname === "/auth/oauth2/login.php";
       } catch (_) { return false; }
     });
-    if (school && !fillOnly) {
+    const campusAccount = /@(?:connect\.)?hkust-gz\.edu\.cn$/i.test(username);
+    if (school && (campusAccount || !first(document, passwordSelector))) {
+      if (fillOnly) return { state: "waiting", realm };
       if (submitted.includes(`${realm}:sso`)) return { state: "submitted", realm: `${realm}:sso` };
       school.click();
       return { state: "redirect", realm: `${realm}:sso` };
     }
-    userSelector = 'input#username';
-    passwordSelector = 'input#password[type="password"]';
-    buttonSelector = '#loginbtn';
   } else if (site === "classviva" &&
       address === "https://sso.hkust-gz.edu.cn/Account/Login") {
     userSelector = 'input#Username';
@@ -42,16 +48,26 @@
     userSelector = 'input#phone, input#uname, input[name="uname"], input#username';
     passwordSelector = 'input#pwd[type="password"], input[name="password"][type="password"]';
     buttonSelector = '#loginBtn';
-  } else if (site === "unipus" && [
-    "https://sso.unipus.cn/sso/login",
+  } else if (unipusCas) {
+    userSelector = 'input[name="username"]';
+    passwordSelector = '#pw-form input[name="password"][type="password"]';
+    buttonSelector = 'button#login.btn-login';
+  } else if (unipus && [
     "https://uai.unipus.cn/sso/index.html",
     "https://ucloud.unipus.cn/sso/index.html",
   ].includes(address)) {
     userSelector = 'input[name="username"], input#username, input[autocomplete="username"], input[placeholder*="用户名"]';
     passwordSelector = 'input[type="password"]';
-    buttonSelector = 'button[type="submit"], input[type="submit"], #loginBtn, #loginButton';
+    buttonSelector = 'button.usso-login-btn, button[type="submit"], input[type="submit"], #loginBtn, #loginButton';
   } else {
     return { state: "unsupported", realm };
+  }
+  if (unipus && !fillOnly) {
+    if (shown(document.querySelector("#mfa-code"))) return { state: "challenge", realm };
+    const agreements = document.querySelectorAll(".agreement-layer, .usso-modal-agreement, .usso-modal");
+    if ([...agreements].some(dialog => shown(dialog) && /服务协议与隐私政策/.test(dialog.textContent))) {
+      return { state: "consent", realm };
+    }
   }
   const field = first(document, passwordSelector);
   if (!field) return { state: "waiting", realm };
@@ -72,43 +88,51 @@
     set(field, password);
   }
   if (fillOnly) return { state: "filled", realm };
-  if (site === "unipus" && (
-    [...root.querySelectorAll('input[type="checkbox"]')].some(input =>
-      visible(input) && !input.checked && (
-        /agreement|protocol/i.test(input.id + " " + input.name) ||
-        input.closest(".usso-agreements-checkbox")
-      )
-    ) ||
-    [...document.querySelectorAll(".usso-modal")].some(
-      modal => visible(modal) && modal.textContent.includes("服务协议与隐私政策")
-    )
-  )) return { state: "consent", realm };
   if (initial) {
     user.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
     return { state: "prepared", realm };
   }
-  const challenge = [...document.querySelectorAll(
-    'input:not([type="hidden"]), iframe[src*="recaptcha"], iframe[src*="hcaptcha"], ' +
-    '.geetest_panel, .geetest_holder, #captcha, #sliderCaptchaDiv, .yidun_popup, .verifybox'
-  )].some(element => visible(element) && element.offsetWidth > 2 && element.offsetHeight > 2 && (
-    element.tagName !== "INPUT" ||
-    /captcha|vcode|dynamiccode|otp|totp|verificationcode|验证码/i.test(
+  const controls = unipus ? document : root;
+  const challengeField = [...controls.querySelectorAll('input:not([type="hidden"])')]
+    .some(element => shown(element) &&
+    /captcha|vcode|dynamiccode|otp|totp|verificationcode|验证码|动态码/i.test(
       element.id + " " + element.name + " " + (element.placeholder || "")
-    )
-  ));
-  if (challenge) return { state: "challenge", realm };
+    ));
+  const challengeWidget = [...document.querySelectorAll(
+    'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], .geetest_panel, ' +
+    '.geetest_holder, #sliderCaptchaDiv, .yidun_popup, .verifybox'
+  )].some(element => shown(element) && (element.tagName === "IFRAME" ||
+    [...element.querySelectorAll('iframe, canvas, input, [role="slider"]')].some(shown) ||
+    /验证码|拖动滑块|人机验证|captcha/i.test(element.textContent)));
+  if (challengeField || challengeWidget) return { state: "challenge", realm };
   const errors = [...document.querySelectorAll(
-    '.loginerrors, .validation-summary-errors, .field-validation-error, ' +
+    '#loginerrormessage, .loginerrors, .validation-summary-errors, .field-validation-error, ' +
     '#errorMsg, #showErrorTip, #show_error, #login_err, #pwdError, #phoneError, #msg, .auth_error, ' +
-    '.usso-message-warning, .usso-message-error'
+    '.usso-message-warning, .usso-message-error' + (unipusCas ? ', #return-error' : '')
   )].filter(visible).map(element => element.textContent.trim()).filter(Boolean);
   if (errors.some(text => /错误|不正确|有误|不匹配|失败|锁定|无效|incorrect|invalid|failed|locked/i.test(text))) {
     return { state: "failed", realm };
   }
   if (submitted.includes(realm)) return { state: "submitted", realm };
-  const button = first(root, buttonSelector) || (site === "unipus" && [...root.querySelectorAll('button')]
-    .find(element => usable(element) && /^登\s*录$/.test(element.textContent.trim())));
+  const button = first(unipusCas ? document : root, buttonSelector) ||
+    (!unipusCas && unipus && [...root.querySelectorAll('button')]
+      .find(element => usable(element) && /^登\s*录$/.test(element.textContent.trim())));
   if (!button) return { state: "waiting", realm };
+  if (unipus) {
+    const agreements = [...(unipusCas ? document : root).querySelectorAll(unipusCas
+      ? '.login-action #agreement input[type="checkbox"]'
+      : '.usso-agreements-checkbox input[type="checkbox"]'
+    )].filter(input => visible(input) || [...input.labels].some(shown));
+    const agreement = agreements.find(input => !input.checked);
+    if (agreement) {
+      const agreementRealm = `${realm}:agreement`;
+      if (agreements.length !== 1 || agreement.disabled || prepared.includes(agreementRealm)) {
+        return { state: "consent", realm };
+      }
+      agreement.click();
+      return { state: "prepared", realm: agreementRealm };
+    }
+  }
   for (const checkbox of root.querySelectorAll(
     'input#rememberMe[type="checkbox"], input#RememberLogin[type="checkbox"]'
   )) {

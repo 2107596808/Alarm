@@ -25,6 +25,7 @@ const _unitsPage =
   <div id="course"></div>
   <script>
     const root = document.getElementById("course").attachShadow({mode: "open"});
+    fetch("https://$_content/course/api/course/$_course/default").catch(() => {});
     const readProgress = url => {
       const request = new XMLHttpRequest();
       request.open("GET", url);
@@ -46,6 +47,14 @@ const _unitsPage =
         readProgress("$_progress/" + unit + "/student/default");
       };
       root.append(tab);
+      const task = document.createElement("div");
+      task.id = "task-" + unit + "-g1";
+      task.className = "course_taskItemContainer";
+      const taskId = unit + "g1";
+      task["__reactFiber\$fixture"] = {key: unit + "/branch/" + taskId};
+      task.textContent = "Task 1";
+      task.onclick = () => { document.body.dataset.task = taskId; };
+      root.append(task);
     }
     readProgress("$_progress/student/default/");
     root.getElementById("id-u1-tab").click();
@@ -167,30 +176,57 @@ void registerUnipusTests() {
             ''', json: true);
           }
         }
+        if (url.host == _content && url.path.contains('/course/api/course/')) {
+          return _response(
+            jsonEncode({
+              'code': 0,
+              'rt': {
+                'tutorialId': _runtime,
+                'units': {'u1': {}, 'u2': {}, 'u3': {}},
+              },
+              'course': jsonEncode({
+                'units': [
+                  {
+                    'url': 'u1',
+                    'children': [
+                      {'url': 'u1g1', 'name': 'Task 1', 'role': 'group'},
+                    ],
+                  },
+                  {
+                    'url': 'u2',
+                    'children': [
+                      {'url': 'u2g1', 'name': 'Task 1', 'role': 'group'},
+                    ],
+                  },
+                ],
+              }),
+            }),
+            json: true,
+          );
+        }
         if (url.host == _content) {
           final part = url.pathSegments[5];
           final unit = const {'u1', 'u2', 'u3'}.contains(part) ? part : null;
           if (unit == 'u2' && failWriting) {
             return _response('{}', json: true, status: 503);
           }
-          final result = unit == null
-              ? const {
-                  'tutorialId': _runtime,
-                  'units': {'u1': {}, 'u2': {}, 'u3': {}},
-                }
-              : {
-                  'tutorialId': _runtime,
-                  'unit_id': unit,
-                  'leafs': {
-                    'g1': {
-                      'strategies': {
-                        'required': unit != 'u3',
-                        'end_time': deadline.millisecondsSinceEpoch ~/ 1000,
-                      },
-                      'state': {'pass': unit == 'u1' ? 1 : 0},
-                    },
+          final result = {
+            'tutorialId': _runtime,
+            if (unit != null) ...{
+              'unit_id': unit,
+              'leafs': {
+                'g1': {
+                  'strategies': {
+                    'required': unit != 'u3',
+                    'end_time': deadline.millisecondsSinceEpoch ~/ 1000,
                   },
-                };
+                  'state': {'pass': unit == 'u1' ? 1 : 0},
+                },
+              },
+            } else ...{
+              'units': {'u1': {}, 'u2': {}, 'u3': {}},
+            },
+          };
           return _response(jsonEncode({'code': 0, 'rt': result}), json: true);
         }
         return _response('');
@@ -208,12 +244,18 @@ void registerUnipusTests() {
       WorkState.pending,
     ]);
     expect(first.work.last.due, deadline);
+    expect(first.catalog.map((task) => task.title), ['Task 1', 'Task 1']);
+    expect(first.catalog.map((task) => task.url?.fragment), [
+      'study-task-u1g1/u1',
+      'study-task-u2g1/u2',
+    ]);
     expect(
       requests.where((url) => url.path == _directory).single.queryParameters,
       {'from': 'home'},
     );
     final data = StudyData()
-      ..updateWork(Site.unipus, first.work, complete: true);
+      ..updateWork(Site.unipus, first.work, complete: true)
+      ..updateCatalog(first.catalog, complete: true);
     data.checkDeadlines(now, site: Site.unipus);
     expect(data.notices.single.workKey, first.work.last.key);
 
@@ -291,7 +333,7 @@ void registerUnipusTests() {
             '''
           await ($operation);
           await new Promise(resolve => setTimeout(resolve, 100));
-          return window.studyAlarmUnipusProgress("$_course", null);
+          return window.studyAlarmUnipusProgress("overview", "$_course", null);
         ''',
       );
       expect(result?.error, isNull);
@@ -345,6 +387,7 @@ void registerUnipusTests() {
       ),
     );
     final browser = await selected.future;
+    await tester.pump(const Duration(seconds: 1));
     Object? unit;
     for (var attempt = 0; attempt < 100 && unit != 'u2'; attempt++) {
       await tester.pump(const Duration(milliseconds: 100));
@@ -357,11 +400,108 @@ void registerUnipusTests() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('U校园统一目录可直达指定必修任务', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-unipus-task-');
+    final session = await SchoolSession.open(profile);
+    final store = StudyStore(supportDirectory: profile);
+    await store.open();
+    final selected = Completer<InAppWebViewController>();
+    final entry = Uri.https(_home, _directory, {
+      'from': 'home',
+    }).replace(fragment: 'study-task-u2g1');
+    final directory =
+        '''
+      $_unitsPage
+      <script>
+        const task = root.querySelector('#task-u2-g1');
+        task.remove();
+        setTimeout(() => history.replaceState(null, '', '?from=directory'), 200);
+        setTimeout(() => root.append(task), 650);
+      </script>
+    ''';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.unipus,
+          entry: entry,
+          store: store,
+          environment: session.environment,
+          onBrowserCreated: selected.complete,
+          interceptRequest: (request) async => request.url.path == _directory
+              ? _response(directory)
+              : _response('{"code":0,"rt":{}}', json: true),
+        ),
+      ),
+    );
+    final browser = await selected.future;
+    Object? task;
+    Object? diagnostic;
+    for (var attempt = 0; attempt < 100 && task != 'u2g1'; attempt++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      task = parseWebValue(
+        await browser.evaluateJavascript(source: 'document.body?.dataset.task'),
+      );
+    }
+    diagnostic = parseWebValue(
+      await browser.evaluateJavascript(
+        source: '''(() => {
+      const root = document.getElementById("course").shadowRoot;
+      return {url: location.href, task: document.body.dataset.task,
+        buttons: [...root.querySelectorAll("button")].map(button => ({
+          id: button.id, taskId: button.dataset.taskId, text: button.textContent,
+          rect: button.getClientRects().length
+        }))};
+    })()''',
+      ),
+    );
+    expect(
+      task,
+      'u2g1',
+      reason:
+          '$diagnostic\n${find.textContaining('未找到').evaluate().map((element) => (element.widget as Text).data).join()}',
+    );
+    expect(
+      (await browser.getUrl())?.uriValue,
+      entry.removeFragment().replace(queryParameters: {'from': 'directory'}),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('U校园识别听力选择、判断、选词和字母填空，保留原站提交', (tester) async {
     final profile = await Directory.systemTemp.createTemp(
       'study-unipus-answer-',
     );
     final session = await SchoolSession.open(profile);
+    final store = StudyStore(supportDirectory: profile);
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => api.close(force: true));
+    final receivedAudio = <(String, String)>[];
+    api.listen((request) async {
+      final data = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final message = (data['messages'] as List).single as Map;
+      final part = (message['content'] as List).single as Map;
+      receivedAudio.add((
+        request.uri.path,
+        part['input_audio']['data'] as String,
+      ));
+      request.response.write(
+        '{"choices":[{"message":{"content":"I plan to walk."}}]}',
+      );
+      await request.response.close();
+    });
+    await store.saveAi(
+      AiSettings(
+        'http://127.0.0.1:${api.port}',
+        'fixture-chat',
+        '',
+        transcription: TranscriptionSettings(
+          'fixture-mimo-asr',
+          baseUrl: 'http://127.0.0.1:${api.port}/speech',
+          provider: TranscriptionProvider.mimo,
+        ),
+      ),
+    );
+    final audioRanges = <String?>[];
     final found = Completer<InAppWebViewController>();
     const html = '''
       <div class="pc-header-tabs-container">While you listen</div>
@@ -371,7 +511,7 @@ void registerUnipusTests() {
         <section class="uls-sc__question">
           <div class="uls-sc__stem-card">
             <div class="uls-sc__material-audio">
-              <audio style="display:none" src="https://ucontent.cdn.unipus.cn/clip.mp3"></audio>
+              <audio style="display:none" preload="none" src="https://ucontent.cdn.unipus.cn/clip.mp3"></audio>
               <button type="button">Play</button>
             </div>
             <div class="uls-sc__content-label">Plan for the weekend</div>
@@ -499,10 +639,26 @@ void registerUnipusTests() {
         home: SchoolBrowser(
           site: Site.unipus,
           entry: Uri.https(_content, '/course/pc.html'),
-          store: StudyStore(supportDirectory: profile),
+          store: store,
           environment: session.environment,
           onBrowserCreated: found.complete,
-          interceptRequest: (_) async => _response(html),
+          interceptRequest: (request) async {
+            if (request.url.path != '/clip.mp3') return _response(html);
+            final range = request.headers?.entries
+                .where((header) => header.key.toLowerCase() == 'range')
+                .firstOrNull
+                ?.value;
+            audioRanges.add(range);
+            return WebResourceResponse(
+              statusCode: range == 'bytes=0-' ? 206 : 400,
+              reasonPhrase: range == 'bytes=0-'
+                  ? 'Partial Content'
+                  : 'Bad Request',
+              contentType: 'audio/mpeg',
+              headers: const {'content-range': 'bytes 0-2/3'},
+              data: Uint8List.fromList([1, 2, 3]),
+            );
+          },
         ),
       ),
     );
@@ -541,6 +697,24 @@ void registerUnipusTests() {
     expect(rows.last['prompt'], contains('【第 2 空】'));
     expect(rows.last['prompt'], contains('Ella practises after lunch.'));
     expect(rows.last['clips'], isEmpty);
+    final transcriptButton = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == '题目转写',
+    );
+    await _waitForUi(tester, () {
+      final button = transcriptButton.evaluate().firstOrNull?.widget;
+      return button is IconButton && button.onPressed != null;
+    }, '可用的题目转写按钮');
+    await tester.tap(transcriptButton);
+    final dialogue = find.byWidgetPredicate(
+      (widget) => widget is SelectableText && widget.data == 'I plan to walk.',
+    );
+    await _waitForUi(tester, () => dialogue.evaluate().isNotEmpty, '听力转写结果');
+    expect(receivedAudio, [
+      ('/speech/chat/completions', 'data:audio/mpeg;base64,AQID'),
+    ]);
+    expect(audioRanges, contains('bytes=0-'));
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
     final filled = await _operate(
       browser,
       script,

@@ -6,7 +6,8 @@ import 'answer.dart';
 import 'chapter_progress.dart';
 
 bool _validQuizKey(String value) =>
-    RegExp(r'^\d{1,20}(?::\d{1,20}){3}$').hasMatch(value);
+    RegExp(r'^\d{1,20}(?::\d{1,20}){2}:(?:\d{1,20}|[0-9a-f]{32})$')
+        .hasMatch(value);
 
 class PublishedQuestion {
   const PublishedQuestion(this.id, this.signature, this.answers, {this.choice});
@@ -162,11 +163,16 @@ class PublishedReviewLibrary {
   PublishedReviewLibrary(this.directory);
 
   final Directory directory;
-  Future<void> _pendingWrite = Future.value();
+  static Future<void> _pendingWrite = Future.value();
 
   File get _file => File('${directory.path}/chaoxing_answers.json');
 
   Future<Map<String, PublishedReview>> load() async {
+    await _pendingWrite;
+    return _read();
+  }
+
+  Future<Map<String, PublishedReview>> _read() async {
     if (!await _file.exists()) return {};
     final data = jsonDecode(await _file.readAsString());
     if (data is! Map || data['version'] != 1 || data['reviews'] is! List) {
@@ -180,20 +186,25 @@ class PublishedReviewLibrary {
   }
 
   Future<void> remember(Iterable<PublishedReview> incoming) {
-    final previousWrite = _pendingWrite;
     final snapshot = incoming.toList();
-    final write = () async {
-      try {
-        await previousWrite;
-      } catch (_) {}
-      final saved = await load();
+    final write = _pendingWrite.then((_) async {
+      final saved = await _read();
       for (final review in snapshot) {
         final previous = saved[review.quizKey];
         final questions = {
           for (final question in previous?.questions ?? <PublishedQuestion>[])
             question.id: question,
-          for (final question in review.questions) question.id: question,
         };
+        for (final question in review.questions) {
+          final older = questions[question.id];
+          questions[question.id] =
+              older != null && older.signature == question.signature
+              ? PublishedQuestion(question.id, question.signature, {
+                  ...older.answers,
+                  ...question.answers,
+                }, choice: question.choice ?? older.choice)
+              : question;
+        }
         final attempts = [
           ?previous?.progress.lastAttempt,
           ?review.progress.lastAttempt,
@@ -225,8 +236,8 @@ class PublishedReviewLibrary {
         flush: true,
       );
       await temporary.rename(_file.path);
-    }();
-    _pendingWrite = write;
+    });
+    _pendingWrite = write.then<void>((_) {}, onError: (Object _) {});
     return write;
   }
 }

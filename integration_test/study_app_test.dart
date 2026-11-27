@@ -7,6 +7,7 @@ import 'session_cases.dart';
 import 'login_cases.dart';
 import 'startup_cases.dart';
 import 'unipus_cases.dart';
+import 'worksheet_cases.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -16,4 +17,5 @@ void main() {
   registerLoginTests();
   registerStartupTests();
   registerUnipusTests();
+  registerWorksheetTests();
 }

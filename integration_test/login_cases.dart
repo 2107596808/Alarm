@@ -108,6 +108,129 @@ void registerLoginTests() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('U校园教材内自动登录后留在所选必修题', (tester) async {
+    final profile = await Directory.systemTemp.createTemp(
+      'study-unipus-login-',
+    );
+    final store = StudyStore(
+      supportDirectory: profile,
+      storageKeyPrefix: 'unipus-login.${profile.path.hashCode}.',
+    );
+    await store.open();
+    await store.saveCredentials(
+      Site.unipus,
+      const SiteCredentials('student', 'fixture-password'),
+    );
+    addTearDown(() => store.saveCredentials(Site.unipus, null));
+    final session = await SchoolSession.open(profile);
+    final directory = Uri.https(
+      'uai.unipus.cn',
+      '/app/cmgt/resource-detail/2030',
+      {'from': 'home'},
+    );
+    final exercise = Uri.https(
+      'ucontent.unipus.cn',
+      '/_explorationpc_default/pc.html',
+      {'leafId': 'task-2'},
+    );
+    final callback = Uri.https('ucontent.unipus.cn', '/cas-auth/login/', {
+      'next': '$exercise',
+    });
+    final signIn = Uri.https('sso.unipus.cn', '/sso/login', {
+      'service': '$callback',
+    });
+    final created = Completer<InAppWebViewController>();
+    var signedIn = false;
+    var directoryLoads = 0;
+    var signInLoads = 0;
+    var agreementClicks = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.unipus,
+          entry: directory.replace(fragment: 'study-task-u1g2/u1'),
+          store: store,
+          environment: session.environment,
+          onBrowserCreated: created.complete,
+          interceptRequest: (request) async {
+            final url = request.url.uriValue;
+            if (url == directory) {
+              directoryLoads++;
+              return _page('''
+                <button id="id-u1-tab" class="_tabActive">Unit 1</button>
+                <a data-task-id="u1g2" href="$exercise">Task 2</a>
+              ''');
+            }
+            if (url == exercise) {
+              return signedIn
+                  ? _page('<p id="ready">Required exercise</p>')
+                  : _page('<script>location.replace("$signIn")</script>');
+            }
+            if (url == signIn) {
+              signInLoads++;
+              return _page('''
+                <form id="pw-form">
+                  <input name="username"><input name="password" type="password">
+                </form>
+                <div class="login-action">
+                  <button class="btn btn-login" id="login" type="button">登录</button>
+                  <div id="agreement"><label><input type="checkbox">我已阅读并同意</label></div>
+                </div>
+                <script>
+                  let agreementClicks = 0;
+                  const agreement = document.querySelector("#agreement input");
+                  agreement.addEventListener("change", () => agreementClicks++);
+                  document.querySelector("#login").onclick = () => {
+                    if (document.querySelector("[name=username]").value === "student" &&
+                        document.querySelector("[name=password]").value === "fixture-password" &&
+                        agreement.checked) {
+                      location.replace("$callback&agreementClicks=" + agreementClicks);
+                    }
+                  };
+                </script>
+              ''');
+            }
+            if (url.host == callback.host && url.path == callback.path) {
+              signedIn = true;
+              agreementClicks = int.parse(
+                url.queryParameters['agreementClicks']!,
+              );
+              return _page(
+                '<script>setTimeout(() => location.replace("$exercise"), 1200)</script>',
+              );
+            }
+            return _page('');
+          },
+        ),
+      ),
+    );
+    final browser = await created.future;
+    Future<bool> waitForElement(String id) async {
+      for (var attempt = 0; attempt < 150; attempt++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        final found = parseWebValue(
+          await browser.evaluateJavascript(
+            source: '!!document.getElementById(${jsonEncode(id)})',
+          ),
+        );
+        if (found == true &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    expect(await waitForElement('ready'), isTrue);
+    expect((await browser.getUrl())?.uriValue, exercise);
+    expect(directoryLoads, 1);
+    expect(signInLoads, 1);
+    expect(agreementClicks, 1);
+    expect(find.text('统一作答'), findsOneWidget);
+    expect(find.text('此登录方式需要在应用内完成验证。'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('各平台后台自动登录沿用原生表单和认证跳转', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-login-');
     final store = StudyStore(
@@ -117,7 +240,6 @@ void registerLoginTests() {
     await store.open();
     final session = await SchoolSession.open(profile, store: store);
     final landings = <Site, int>{};
-    var unipusNeedsConsent = true;
     final login = SchoolLogin(
       store,
       session: session,
@@ -170,9 +292,28 @@ void registerLoginTests() {
         }
         if (url.host == 'classviva.hkust-gz.edu.cn' &&
             url.path == '/login/index.php') {
-          return _page(
-            '<a href="/auth/oauth2/login.php?id=1">School account</a>',
-          );
+          return _page('''
+            <a href="/auth/oauth2/login.php?id=1">School account</a>
+            <form method="post">
+              <input id="username" name="username">
+              <input id="password" name="password" type="password">
+              <button id="loginbtn" type="submit">Platform account</button>
+            </form>
+            <script>
+              document.querySelector("form").onsubmit = event => {
+                event.preventDefault();
+                if (document.getElementById("username").value === "guest-student" &&
+                    document.getElementById("password").value === "fixture-password") {
+                  location.href = "/my/?passed=true";
+                } else {
+                  const alert = document.createElement("p");
+                  alert.id = "loginerrormessage";
+                  alert.textContent = "Invalid login, please try again";
+                  document.body.append(alert);
+                }
+              };
+            </script>
+          ''');
         }
         if (url.host == 'classviva.hkust-gz.edu.cn' &&
             url.path == '/auth/oauth2/login.php') {
@@ -232,15 +373,16 @@ void registerLoginTests() {
               <input id="username" placeholder="请输入手机号、邮箱或用户名">
               <input id="password" type="password" placeholder="请输入密码">
               <label class="usso-agreements-checkbox">
-                <input id="agreement" type="checkbox" ${unipusNeedsConsent ? '' : 'checked'}>
+                <input id="agreement" type="checkbox">
                 我已阅读并同意
               </label>
-              <button type="button">登 录</button>
+              <button type="button" class="usso-login-btn">登 录</button>
             </form>
             <script>
               document.querySelector("button").onclick = () => {
                 if (document.getElementById("username").value === "student" &&
-                    document.getElementById("password").value === "fixture-password") {
+                    document.getElementById("password").value === "fixture-password" &&
+                    document.getElementById("agreement").checked) {
                   location.href = "/home?passed=true";
                 }
               };
@@ -264,14 +406,6 @@ void registerLoginTests() {
           'fixture-password',
         ),
       );
-      if (site == Site.unipus) {
-        final consent = await login.ensure(site);
-        expect(consent.success, isFalse);
-        expect(consent.message, contains('确认协议'));
-        expect(landings[site], isNull);
-        unipusNeedsConsent = false;
-        login.authenticated(site);
-      }
       final result = await login.ensure(site);
       expect(result.success, isTrue, reason: '${site.name}: ${result.message}');
       expect(
@@ -280,6 +414,96 @@ void registerLoginTests() {
         reason: '${site.name}: official landing reached',
       );
     }
+    await store.saveCredentials(
+      Site.classviva,
+      const SiteCredentials('guest-student', 'fixture-password'),
+    );
+    final platformAccount = await login.ensure(Site.classviva);
+    expect(platformAccount.success, isTrue, reason: platformAccount.message);
+    expect(landings[Site.classviva], 2);
+    await store.saveCredentials(
+      Site.classviva,
+      const SiteCredentials('guest-student', 'incorrect-password'),
+    );
+    final rejected = await login.ensure(Site.classviva);
+    expect(rejected.message, contains('账号密码'));
+    expect(landings[Site.classviva], 2);
+  });
+
+  testWidgets('U校园仅勾选登录表单，独立协议和动态码仍需验证', (tester) async {
+    final profile = await Directory.systemTemp.createTemp(
+      'study-unipus-challenge-',
+    );
+    final store = StudyStore(supportDirectory: profile);
+    await store.open();
+    await store.saveCredentials(
+      Site.unipus,
+      const SiteCredentials('student', 'fixture-password'),
+    );
+    final session = await SchoolSession.open(profile);
+    final created = Completer<InAppWebViewController>();
+    final loaded = Completer<void>();
+    final view = HeadlessInAppWebView(
+      webViewEnvironment: session.environment,
+      initialUrlRequest: URLRequest(
+        url: WebUri('https://sso.unipus.cn/sso/login'),
+      ),
+      initialSettings: InAppWebViewSettings(useShouldInterceptRequest: true),
+      shouldInterceptRequest: (_, _) async => _page('''
+        <form id="pw-form">
+          <input name="username"><input name="password" type="password">
+        </form>
+        <div class="login-action">
+          <button type="button" class="btn-login" id="login">登录</button>
+          <div id="agreement"><label><input type="checkbox">我已阅读并同意</label></div>
+        </div>
+        <section id="agreement-dialog" class="agreement-layer">
+          <h2>服务协议与隐私政策</h2>
+          <button type="button" onclick="window.consentClicks++">同意</button>
+        </section>
+        <script>
+          window.consentClicks = 0;
+          window.loginClicks = 0;
+          document.querySelector("#login").onclick = () => {
+            if (!document.querySelector("#agreement input").checked) return;
+            window.loginClicks++;
+            document.querySelector("#pw-form").hidden = true;
+            document.body.insertAdjacentHTML("beforeend", '<input id="mfa-code">');
+          };
+        </script>
+      '''),
+      onWebViewCreated: created.complete,
+      onLoadStop: (_, _) {
+        if (!loaded.isCompleted) loaded.complete();
+      },
+    );
+    addTearDown(view.dispose);
+    await view.run();
+    final browser = await created.future;
+    await loaded.future;
+    Future<Object?> read(String source) async =>
+        parseWebValue(await browser.evaluateJavascript(source: source));
+
+    final consent = await SchoolLogin(store)
+        .ensure(Site.unipus, browser: browser);
+    expect(consent.verification, isTrue);
+    expect(consent.message, contains('确认协议'));
+    expect(await read('window.consentClicks'), 0);
+    expect(
+      await read('document.querySelector("#agreement input").checked'),
+      isFalse,
+    );
+    await browser.evaluateJavascript(
+      source: 'document.querySelector("#agreement-dialog").hidden = true;',
+    );
+
+    final login = SchoolLogin(store);
+    final verification = await login.ensure(Site.unipus, browser: browser);
+    expect(verification.verification, isTrue);
+    expect(verification.message, contains('二次验证'));
+    await login.ensure(Site.unipus, browser: browser);
+    expect(await read('window.loginClicks'), 1);
+    expect(await read('document.querySelector("#mfa-code").value'), isEmpty);
   });
 
   testWidgets('验证码与密码错误停止自动重试，关闭自动登录后仍可手动填充', (tester) async {

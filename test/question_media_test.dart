@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/answer.dart';
@@ -14,6 +15,53 @@ void main() {
     [],
     'https://mooc1.chaoxing.com',
   );
+
+  test('U校园音频支持完整 206，串流片段必须匹配请求范围', () {
+    final audio = Uri.https('ucontent.cdn.unipus.cn', '/exercise.mp3');
+    const segment = (start: 10, length: 20);
+    expect(questionMediaRangeHeader(audio, null), 'bytes=0-');
+    expect(questionMediaRangeHeader(audio, segment), 'bytes=10-29');
+    expect(
+      questionMediaRangeHeader(audio.replace(path: '/captions.vtt'), null),
+      isNull,
+    );
+    expect(questionMediaResponseLength(200, null, null), -1);
+    expect(
+      questionMediaResponseLength(206, 'bytes 0-17500/17501', null),
+      17501,
+    );
+    expect(questionMediaResponseLength(206, 'bytes 10-29/30', segment), 20);
+    expect(questionMediaResponseLength(206, 'bytes 10-29/*', segment), 20);
+    expect(questionMediaResponseLength(200, null, segment), isNull);
+    expect(questionMediaResponseLength(206, 'bytes 10-28/30', segment), isNull);
+    expect(questionMediaResponseLength(206, 'bytes 10-29/29', segment), isNull);
+    for (final header in [
+      null,
+      'bytes 10-29/30',
+      'bytes 0-28/30',
+      'bytes 0-29/*',
+    ]) {
+      expect(questionMediaResponseLength(206, header, null), isNull);
+    }
+  });
+
+  test('超星媒体 CDN 需要超星题页来源，原视频请求完整范围', () {
+    final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy');
+    final video = Uri.https('s2.cldisk.com', '/fixture.mp4');
+    final image = Uri.https('s3.cldisk.com', '/fixture.png');
+    expect(schoolMediaUri(video, chapter), isTrue);
+    expect(schoolMediaUri(image, chapter), isTrue);
+    expect(schoolMediaUri(video), isFalse);
+    expect(schoolMediaUri(video, Uri.https('ucontent.unipus.cn')), isFalse);
+    expect(schoolMediaUri(video.replace(scheme: 'http'), chapter), isFalse);
+    expect(schoolMediaUri(video.replace(port: 8443), chapter), isFalse);
+    expect(
+      schoolMediaUri(video.replace(host: 's2.cldisk.com.example'), chapter),
+      isFalse,
+    );
+    expect(questionMediaRangeHeader(video, null), 'bytes=0-');
+    expect(questionMediaRangeHeader(image, null), isNull);
+  });
 
   test('首选原站字幕，保留已有说话人标记和无标签的字幕', () async {
     final transcript = await transcribeQuestionMedia(
@@ -75,6 +123,7 @@ void main() {
         'local-diarize',
         baseUrl: 'http://127.0.0.1:${server.port}/v1',
         apiKey: 'audio-key',
+        format: TranscriptionFormat.diarizedJson,
       ),
       baseUrl: 'https://chat.example.test/v1/chat/completions',
       apiKey: 'chat-key',
@@ -107,6 +156,206 @@ void main() {
           ?.path,
       '/v1/audio/transcriptions',
     );
+  });
+
+  test('兼容普通转写、纯文本和带时间的输出，测试上传不要求识别出静音', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final bodies = <String>[];
+    final keys = <String?>[];
+    var payload = '';
+    server.listen((request) async {
+      keys.add(request.headers.value('authorization'));
+      bodies.add(
+        latin1.decode(
+          await request.fold(<int>[], (buffer, row) => buffer..addAll(row)),
+        ),
+      );
+      expect(request.uri.path, '/provider/audio/transcriptions');
+      request.response.write(payload);
+      await request.response.close();
+    });
+    final endpoint =
+        'http://127.0.0.1:${server.port}/provider/audio/transcriptions';
+    for (final (format, reply, expected) in [
+      (TranscriptionFormat.json, '{"text":"Plain words."}', 'Plain words.'),
+      (TranscriptionFormat.text, 'Provider text.', 'Provider text.'),
+      (
+        TranscriptionFormat.verboseJson,
+        '{"segments":[{"start":1,"end":2.5,"text":"Timed words."}]}',
+        '[0:01] Timed words.',
+      ),
+    ]) {
+      payload = reply;
+      final text = await transcribeQuestionMedia(
+        clip,
+        read: (_, _, _) async => (mimeType: 'audio/mpeg', bytes: [1, 2, 3]),
+        settings: TranscriptionSettings('provider-model', format: format),
+        baseUrl: endpoint,
+        apiKey: 'test-key',
+      );
+      expect(text.text, expected);
+      expect(
+        bodies.last,
+        contains('name="response_format"\r\n\r\n${format.value}\r\n'),
+      );
+      expect(bodies.last, isNot(contains('chunking_strategy')));
+      expect(keys.last, 'Bearer test-key');
+    }
+    payload = '{"text":""}';
+    await testTranscriptionConnection(
+      TranscriptionSettings('probe', baseUrl: endpoint, apiKey: 'probe-key'),
+      baseUrl: 'https://other.example.test',
+      apiKey: 'other-key',
+    );
+    expect(
+      bodies.last,
+      allOf(contains('RIFF'), contains('Content-Type: audio/wav')),
+    );
+    expect(keys.last, 'Bearer probe-key');
+  });
+
+  test('MiMo 使用独立 JSON 音频接口，读取文字并将超限音频切为 WAV', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final audio = <(String, List<int>)>[];
+    var invalid = false;
+    server.listen((request) async {
+      expect(request.uri.path, '/speech/v1/chat/completions');
+      expect(request.headers.value('authorization'), 'Bearer mimo-key');
+      expect(request.headers.contentType?.mimeType, 'application/json');
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      expect(payload['model'], mimoAsrDefaultModel);
+      expect(payload['asr_options'], {'language': 'en'});
+      expect(payload['stream'], isFalse);
+      expect(payload.containsKey('response_format'), isFalse);
+      expect(payload.containsKey('chunking_strategy'), isFalse);
+      final message = (payload['messages'] as List).single as Map;
+      expect(message['role'], 'user');
+      final part = (message['content'] as List).single as Map;
+      expect(part['type'], 'input_audio');
+      final data = (part['input_audio']['data'] as String).split(',');
+      audio.add((data.first, base64Decode(data.last)));
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': invalid ? null : 'Words ${audio.length}.'},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final settings = TranscriptionSettings(
+      mimoAsrDefaultModel,
+      baseUrl: 'http://127.0.0.1:${server.port}/speech/v1/',
+      apiKey: 'mimo-key',
+      provider: TranscriptionProvider.mimo,
+      mimoLanguage: MimoAsrLanguage.en,
+    );
+    expect(
+      transcriptionEndpoint('', provider: settings.provider).toString(),
+      mimoAsrDefaultUrl,
+    );
+    expect(
+      transcriptionEndpoint(
+        '${settings.baseUrl}audio/transcriptions',
+        provider: settings.provider,
+      ),
+      isNull,
+    );
+    await testTranscriptionConnection(
+      settings,
+      baseUrl: 'https://unused.example',
+      apiKey: 'chat-key',
+    );
+    expect(audio.single.$1, 'data:audio/wav;base64');
+    expect(ascii.decode(audio.single.$2.take(4).toList()), 'RIFF');
+    expect(audio.single.$2, hasLength(44 + questionAudioSampleRate * 2));
+    final direct = await transcribeQuestionMedia(
+      clip,
+      read: (_, _, _) async => (mimeType: 'audio/mpeg', bytes: [1, 2, 3]),
+      settings: settings,
+      apiKey: 'chat-key',
+    );
+    expect(direct.text, 'Words 2.');
+    expect(direct.hasSpeakers, isFalse);
+    expect(audio.last.$1, 'data:audio/mpeg;base64');
+    expect(audio.last.$2, [1, 2, 3]);
+
+    final temp = await Directory.systemTemp.createTemp('mimo-pcm-test-');
+    final pcm = File('${temp.path}/audio.pcm');
+    addTearDown(() async {
+      await pcm.delete();
+      await temp.delete();
+    });
+    final file = await pcm.open(mode: FileMode.write);
+    await file.truncate(61 * questionAudioSampleRate * 2);
+    await file.close();
+    final segmented = await transcribeQuestionMedia(
+      clip,
+      read: (_, _, _) async =>
+          (mimeType: 'audio/mpeg', bytes: Uint8List(7500001)),
+      prepareAudio: () async => pcm,
+      settings: settings,
+    );
+    expect(segmented.text, '[0:00] Words 3.\n[1:00] Words 4.');
+    expect(audio.map((request) => request.$1).skip(2), [
+      'data:audio/wav;base64',
+      'data:audio/wav;base64',
+    ]);
+    invalid = true;
+    await expectLater(
+      testTranscriptionConnection(settings, baseUrl: '', apiKey: ''),
+      throwsA(isA<TranscriptionProblem>()),
+    );
+  });
+
+  test('长音轨分段只上传 WAV，片段时间换算到原视频', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var parts = 0;
+    server.listen((request) async {
+      final data = await request.fold(
+        <int>[],
+        (buffer, row) => buffer..addAll(row),
+      );
+      expect(latin1.decode(data.take(350).toList()), contains('RIFF'));
+      parts++;
+      request.response.write(
+        '{"segments":[{"start":0.1,"end":0.8,"text":"Line $parts."}]}',
+      );
+      await request.response.close();
+    });
+    final directory = await Directory.systemTemp.createTemp('study-pcm-test-');
+    final pcm = File('${directory.path}/audio.pcm');
+    addTearDown(() async {
+      await pcm.delete();
+      await directory.delete();
+    });
+    final input = await pcm.open(mode: FileMode.write);
+    await input.truncate(61 * questionAudioSampleRate * 2);
+    await input.close();
+    final result = await transcribeQuestionMedia(
+      const QuestionMedia(
+        '视频',
+        ['https://mooc1.chaoxing.com/exercise.mp4'],
+        [],
+        'https://mooc1.chaoxing.com',
+      ),
+      read: (_, _, _) async => throw StateError('应该上传音轨'),
+      prepareAudio: () async => pcm,
+      settings: const TranscriptionSettings(
+        'speech',
+        format: TranscriptionFormat.verboseJson,
+      ),
+      baseUrl: 'http://127.0.0.1:${server.port}',
+    );
+    expect(parts, 2);
+    expect(result.segments.map((part) => part.start), [0.1, 60.1]);
+    expect(result.text, '[0:00] Line 1.\n[1:00] Line 2.');
   });
 
   test('选择题只使用原站选项和可核对的本题依据', () async {

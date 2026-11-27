@@ -28,6 +28,8 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  question_media_ = std::make_unique<QuestionMediaJobs>(
+      GetHandle(), flutter_controller_->engine()->messenger());
   flutter::MethodChannel<flutter::EncodableValue> update_channel(
       flutter_controller_->engine()->messenger(), "study_alarm/update",
       &flutter::StandardMethodCodec::GetInstance());
@@ -56,6 +58,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  question_media_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -67,6 +70,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == QuestionMediaJobs::kDecoded && question_media_) {
+    question_media_->Complete();
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

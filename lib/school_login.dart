@@ -10,10 +10,16 @@ import 'study.dart';
 import 'web_value.dart';
 
 class LoginResult {
-  const LoginResult(this.success, this.message, {this.disabled = false});
+  const LoginResult(
+    this.success,
+    this.message, {
+    this.disabled = false,
+    this.verification = false,
+  });
   final bool success;
   final String message;
   final bool disabled;
+  final bool verification;
 }
 
 class SchoolLogin {
@@ -30,6 +36,7 @@ class SchoolLogin {
   interceptRequest;
   final _inFlight = <Site, Future<LoginResult>>{};
   final _failed = <Site, ({SiteCredentials account, LoginResult result})>{};
+  final _verification = <Site, ({SiteCredentials account, DateTime until})>{};
   late final _script = rootBundle.loadString('assets/login.js');
 
   Future<bool> fill(Site site, InAppWebViewController browser) async {
@@ -70,35 +77,106 @@ class SchoolLogin {
     return result is Map ? result : {};
   }
 
-  Future<LoginResult> ensure(Site site, {InAppWebViewController? browser}) =>
-      _inFlight.putIfAbsent(site, () async {
-        try {
-          final account = await store.credentials(site);
-          if (account == null || !account.autoLogin) {
-            return const LoginResult(false, '请登录原站后同步。', disabled: true);
-          }
-          final previous = _failed[site];
-          if (previous != null &&
-              previous.account.username == account.username &&
-              previous.account.password == account.password) {
-            if (browser != null) await fill(site, browser);
-            return previous.result;
-          }
-          final result = browser == null
-              ? await _headless(site, account)
-              : await _drive(site, account, browser);
-          if (!result.success) {
-            _failed[site] = (account: account, result: result);
-          }
-          return result;
-        } catch (_) {
-          return const LoginResult(false, '自动登录未完成，请打开原站检查账号或验证要求。');
-        } finally {
-          _inFlight.remove(site);
+  Future<LoginResult> ensure(
+    Site site, {
+    InAppWebViewController? browser,
+    bool retry = false,
+  }) => _inFlight.putIfAbsent(site, () async {
+    try {
+      final account = await store.credentials(site);
+      if (account == null || !account.autoLogin) {
+        return const LoginResult(false, '请在应用内登录后同步。', disabled: true);
+      }
+      if (retry) _failed.remove(site);
+      final previous = _failed[site];
+      final challenge = _verification[site];
+      if (challenge != null &&
+          challenge.account.username == account.username &&
+          challenge.account.password == account.password &&
+          challenge.until.isAfter(DateTime.now())) {
+        if (browser != null) await fill(site, browser);
+        return const LoginResult(false, '请先在应用内完成平台要求的验证。', verification: true);
+      }
+      if (previous != null &&
+          previous.account.username == account.username &&
+          previous.account.password == account.password) {
+        if (browser != null) await fill(site, browser);
+        return previous.result;
+      }
+      final result = browser == null
+          ? await _headless(site, account)
+          : await _drive(site, account, browser);
+      if (!result.success) {
+        if (result.verification) {
+          _verification[site] = (
+            account: account,
+            until: DateTime.now().add(const Duration(minutes: 10)),
+          );
+        } else if (result.message == _invalidCredentials.message) {
+          _failed[site] = (account: account, result: result);
         }
-      });
+      }
+      return result;
+    } catch (_) {
+      return const LoginResult(false, '自动登录未完成，请在应用内检查账号或验证要求。');
+    } finally {
+      _inFlight.remove(site);
+    }
+  });
 
-  void authenticated(Site site) => _failed.remove(site);
+  void authenticated(Site site) {
+    _failed.remove(site);
+    _verification.remove(site);
+  }
+
+  static const _invalidCredentials = LoginResult(
+    false,
+    '平台未接受自动登录，请检查已保存的账号密码。',
+  );
+
+  bool _signInRedirect(Site site, Uri url) =>
+      (site == Site.classviva &&
+          url.host == classvivaHost &&
+          url.path.startsWith('/auth/')) ||
+      (site == Site.unipus &&
+          url.host == 'ucontent.unipus.cn' &&
+          url.path.startsWith('/cas-auth/login'));
+
+  Future<Map> _readPage(InAppWebViewController browser) async {
+    final document = parseWebValue(
+      await browser.evaluateJavascript(
+        source: '''JSON.stringify({
+          url: location.href,
+          ready: document.readyState === "complete" && !!document.body &&
+            !document.querySelector("#main-frame-error, #interstitial-wrapper"),
+          password: [...document.querySelectorAll('input[type="password"]')]
+            .some(field => !!field.getClientRects().length)
+        })''',
+      ),
+    );
+    return document is Map ? document : const {};
+  }
+
+  Future<bool> finishVerification(
+    Site site,
+    InAppWebViewController browser,
+    Uri page,
+  ) async {
+    if (!site.permits(page) ||
+        isLoginUrl(site, page) ||
+        _signInRedirect(site, page)) {
+      return false;
+    }
+    final document = await _readPage(browser);
+    if (document['url'] != '$page' ||
+        document['ready'] != true ||
+        document['password'] == true) {
+      return false;
+    }
+    await session?.checkpoint(current: page, site: site);
+    authenticated(site);
+    return true;
+  }
 
   Future<LoginResult> _headless(Site site, SiteCredentials account) async {
     final created = Completer<InAppWebViewController>();
@@ -171,17 +249,8 @@ class SchoolLogin {
     final prepared = <String>{};
     Uri? previousContent;
     for (var attempt = 0; attempt < 60; attempt++) {
-      final document = parseWebValue(
-        await browser.evaluateJavascript(
-          source: '''({
-          url: location.href,
-          ready: document.readyState === "complete" && !!document.body,
-          password: [...document.querySelectorAll('input[type="password"]')]
-            .some(field => !!field.getClientRects().length)
-        })''',
-        ),
-      );
-      final url = document is Map && document['url'] is String
+      final document = await _readPage(browser);
+      final url = document['url'] is String
           ? Uri.tryParse(document['url'])
           : null;
       if (url == null || url.scheme == 'about') {
@@ -189,20 +258,18 @@ class SchoolLogin {
         continue;
       }
       if (!site.permits(url)) {
-        return const LoginResult(false, '请在原站完成登录验证。');
+        return const LoginResult(
+          false,
+          '需要学校或第三方授权，请在应用内完成验证。',
+          verification: true,
+        );
       }
-      final intermediate =
-          site == Site.classviva &&
-          url.host == classvivaHost &&
-          url.path.startsWith('/auth/');
+      final intermediate = _signInRedirect(site, url);
       if (!isLoginUrl(site, url) && !intermediate) {
-        final ready =
-            document is Map &&
-            document['ready'] == true &&
-            document['password'] != true;
+        final ready = document['ready'] == true && document['password'] != true;
         if (ready && url == previousContent) {
           await session?.checkpoint(current: url, site: site);
-          _failed.remove(site);
+          authenticated(site);
           return const LoginResult(true, '已自动登录');
         }
         previousContent = ready ? url : null;
@@ -222,17 +289,29 @@ class SchoolLogin {
         } else if (state == 'submitted' || state == 'redirect') {
           submitted.add(result['realm'] as String);
         } else if (state == 'challenge') {
-          return const LoginResult(false, '需要验证码或二次验证，请打开原站完成登录。');
+          return const LoginResult(
+            false,
+            '需要验证码或二次验证，请在应用内完成登录。',
+            verification: true,
+          );
         } else if (state == 'consent') {
-          return const LoginResult(false, '请在 U校园登录页确认协议后完成登录。');
+          return const LoginResult(
+            false,
+            '请在 U校园登录页确认协议后完成登录。',
+            verification: true,
+          );
         } else if (state == 'failed') {
-          return const LoginResult(false, '原站未接受自动登录，请检查已保存的账号密码。');
+          return _invalidCredentials;
         } else if (state == 'unsupported') {
-          return const LoginResult(false, '此登录方式需要在原站完成验证。');
+          return const LoginResult(
+            false,
+            '此登录方式需要在应用内完成验证。',
+            verification: true,
+          );
         }
       }
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
-    return const LoginResult(false, '自动登录等待超时，请打开原站检查。');
+    return const LoginResult(false, '自动登录等待超时，请在应用内检查登录状态。');
   }
 }

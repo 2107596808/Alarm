@@ -5,6 +5,7 @@
 
   const catalogPath = '/api/cmgt/course/getHomeCourseListByStudent';
   const detailPath = '/api/tla/courseStudy/courseDetail';
+  const coursePath = /^\/course\/api\/course\/([^/]+)\/default\/?$/;
   const directoryPath = /^\/app\/cmgt\/resource-detail\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,79})$/;
   const courseId = /^course-v[23]:[\w+.-]{1,200}$/;
   const progressPath = /^\/course\/api\/v2\/course_progress\/([^/]+)\/(?:([^/]+)\/)?[^/]+\/[\w.-]+\/?$/;
@@ -19,13 +20,17 @@
       const page = location.pathname;
       const directory = page.match(directoryPath);
       if (verb === 'POST' && directory && url.origin === home && url.pathname === detailPath) {
-        return {page, resource: directory[1]};
+        return {kind: 'binding', page, resource: directory[1]};
       }
       if (verb !== 'GET') return null;
-      if (url.origin === home && url.pathname === catalogPath) return {};
+      if (url.origin === home && url.pathname === catalogPath) return {kind: 'catalog'};
       const match = url.origin === content && url.pathname.match(progressPath);
       if (match && directory) {
-        return {page, course: decodeURIComponent(match[1]), unit: match[2]};
+        return {kind: match[2] ? 'unit' : 'overview', page, course: decodeURIComponent(match[1]), unit: match[2]};
+      }
+      const courseMatch = url.origin === content && url.pathname.match(coursePath);
+      if (courseMatch && directory) {
+        return {kind: 'tree', page, course: decodeURIComponent(courseMatch[1])};
       }
     } catch {}
     return null;
@@ -47,13 +52,13 @@
 
   function remember(target, status, value) {
     const record = { status, value };
-    if (!target.course) {
+    if (target.kind === 'catalog') {
       catalog = record;
     } else {
       if (!directories.has(target.page)) directories.set(target.page, new Map());
       const courses = directories.get(target.page);
       if (!courses.has(target.course)) courses.set(target.course, new Map());
-      courses.get(target.course).set(target.unit || '', record);
+      courses.get(target.course).set(target.kind === 'unit' ? `unit:${target.unit}` : target.kind, record);
     }
   }
 
@@ -67,7 +72,7 @@
   XMLHttpRequest.prototype.send = function (body) {
     const target = opened.get(this);
     if (target) this.addEventListener('load', () => {
-      if (target.resource) {
+      if (target.kind === 'binding') {
         rememberBinding(target, this.status, body);
         return;
       }
@@ -84,7 +89,7 @@
   window.fetch = function (input, options) {
     const target = route(input?.url || input, options?.method || input?.method || 'GET');
     let body;
-    if (target?.resource) {
+    if (target?.kind === 'binding') {
       body = options?.body;
       if (body == null && input instanceof Request) {
         try { body = input.clone().text().catch(() => null); } catch {}
@@ -92,7 +97,7 @@
     }
     const pending = Reflect.apply(fetchPage, this, arguments);
     if (target) pending.then(response => {
-      if (target.resource) {
+      if (target.kind === 'binding') {
         Promise.resolve(body).then(text => rememberBinding(target, response.status, text));
         return;
       }
@@ -104,16 +109,22 @@
     return pending;
   };
 
-  window.studyAlarmUnipusProgress = (course, unit) => {
-    if (course == null) return catalog;
+  window.studyAlarmUnipusProgress = (kind, course, unit) => {
+    if (kind === 'catalog') return catalog;
     const page = location.pathname;
     const courses = directories.get(page);
     const binding = bindings.get(page)?.get(course);
     if (binding?.size > 1) return {unmatched: true};
     const runtime = binding?.size === 1 ? binding.values().next().value : course;
-    const record = courses?.get(runtime)?.get(unit || '');
+    const record = courses?.get(runtime)?.get(kind === 'unit' ? `unit:${unit}` : kind) ??
+      (kind === 'tree' ? courses?.get(course)?.get('tree') : null);
+    if (!record) {
+      return courses?.size && !courses.has(runtime) ? {unmatched: true} : null;
+    }
     const reported = record?.value?.rt?.tutorialId;
-    if (typeof reported === 'string' && reported && reported !== runtime) return {unmatched: true};
-    return record ?? (courses?.size && !courses.has(runtime) ? {unmatched: true} : null);
+    if (kind !== 'tree' && typeof reported === 'string' && reported && reported !== runtime) {
+      return {unmatched: true};
+    }
+    return record;
   };
 })();

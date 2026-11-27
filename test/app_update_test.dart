@@ -3,8 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/app_update.dart';
+import 'package:study_alarm/update_dialog.dart';
 
 void main() {
   const bytes = [1, 2, 3, 4];
@@ -116,6 +118,102 @@ void main() {
       ),
     );
   });
+
+  testWidgets('Android 更新息屏恢复与重开弹窗沿用原下载', (tester) async {
+    final updater = _AndroidUpdater(
+      AppUpdate('0.1.21', '', url, 100, hash, 22),
+    );
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) =>
+                    UpdateDialog(updater: updater, beforeRestart: () async {}),
+              ),
+              child: const Text('打开更新'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开更新'));
+    await tester.pumpAndSettle();
+    updater.phase = AndroidUpdatePhase.queued;
+    await tester.tap(find.text('下载并安装'));
+    await tester.pumpAndSettle();
+    expect(find.text('等待系统开始下载…'), findsOneWidget);
+    updater.received = 20;
+    updater.phase = AndroidUpdatePhase.active;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('正在下载更新… 20%'), findsOneWidget);
+
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    updater.received = 70;
+    updater.phase = AndroidUpdatePhase.paused;
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('正在下载更新… 20%'), findsOneWidget);
+
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('系统已暂停下载（70%）'), findsOneWidget);
+
+    await tester.tap(find.text('后台下载'));
+    await tester.pumpAndSettle();
+    updater.received = 100;
+    updater.phase = AndroidUpdatePhase.ready;
+    await tester.tap(find.text('打开更新'));
+    await tester.pumpAndSettle();
+    expect(find.text('更新包已下载，可以安装。'), findsOneWidget);
+    expect(updater.downloads, 1);
+    expect(updater.installs, 0);
+    await tester.tap(find.text('安装更新'));
+    await tester.pumpAndSettle();
+    expect(updater.installs, 1);
+  });
+}
+
+class _AndroidUpdater extends AppUpdater {
+  _AndroidUpdater(this.update);
+
+  final AppUpdate update;
+  var downloads = 0;
+  var installs = 0;
+  var received = 0;
+  var phase = AndroidUpdatePhase.active;
+
+  @override
+  Future<InstalledRelease> installedRelease() async =>
+      InstalledRelease('android', 'x86_64', '0.1.20', build: 21);
+
+  @override
+  Future<AppUpdate?> check(InstalledRelease installed) async => update;
+
+  @override
+  Future<AndroidUpdateStatus?> androidUpdateStatus() async =>
+      downloads > 0 ? AndroidUpdateStatus(update, phase, received) : null;
+
+  @override
+  Future<AndroidUpdateStatus> downloadAndroid(AppUpdate update) async {
+    downloads++;
+    return AndroidUpdateStatus(update, phase, received);
+  }
+
+  @override
+  Future<bool> installAndroid(int build) async {
+    installs++;
+    return true;
+  }
 }
 
 class _Client extends Fake implements HttpClient {

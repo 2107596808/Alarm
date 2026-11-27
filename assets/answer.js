@@ -1,10 +1,45 @@
-({ operation, site, answers, imageKey, marker, includeFilled = false, targetQuizKey, preferResource = false, reportFilled = false, playback, fieldIds }, playClip) => {
+({ operation, site, answers, imageKey, marker, includeFilled = false, targetQuizKey, quizInstance, reviewToken, preferResource = false, skipImageOverlay = false, reportFilled = false, playback, blobRead, fieldIds, flow }, playClip, worksheetFlow) => {
   const schoolHost = document.location.hostname;
   if (document.location.protocol !== "https:") return [];
   if (site === "classviva" && schoolHost !== "classviva.hkust-gz.edu.cn") return [];
   if (site === "chaoxing" && !schoolHost.endsWith(".chaoxing.com")) return [];
   if (site === "unipus" && schoolHost !== "ucontent.unipus.cn") return [];
 
+  if (site === 'classviva' && ['quizLanding', 'beginQuiz'].includes(operation)) {
+    if (location.pathname !== '/mod/quiz/view.php' ||
+        document.body?.id !== 'page-mod-quiz-view') return null;
+    const main = document.querySelector('[role=main]');
+    if (!main) return null;
+    const actions = [...main.querySelectorAll('a[href], form[action] button, form[action] input[type=submit]')]
+      .filter(node => {
+        if (!visible(node) || node.disabled) return false;
+        try {
+          const url = new URL(node.tagName === 'A' ? node.href : node.form?.action);
+          return url.origin === location.origin && url.pathname === '/mod/quiz/' +
+            (node.tagName === 'A' ? 'attempt.php' : 'startattempt.php');
+        } catch (_) { return false; }
+      });
+    const action = actions.length === 1 ? actions[0] : null;
+    if (operation === 'beginQuiz') {
+      if (!action) return false;
+      action.click();
+      return true;
+    }
+    const reviews = [...main.querySelectorAll('a[href*="/mod/quiz/review.php"]')]
+      .filter(visible).map(node => new URL(node.href)).filter(url =>
+        url.origin === location.origin && url.pathname === '/mod/quiz/review.php' &&
+        /^\d{1,20}$/.test(url.searchParams.get('attempt') ?? ''));
+    reviews.sort((left, right) => Number(right.searchParams.get('attempt')) - Number(left.searchParams.get('attempt')));
+    return {
+      title: (main.querySelector('h1')?.textContent || document.title).trim().slice(0, 200),
+      information: [...main.querySelectorAll('#intro, .quizinfo, .quizgradefeedback')]
+        .filter(visible).map(node => node.innerText.trim()).filter(Boolean).join('\n\n').slice(0, 4000),
+      action: action ? (action.textContent || action.value || '').trim().slice(0, 100) : '',
+      review: reviews[0]?.href ?? ''
+    };
+  }
+
+  const worksheet = operation === 'worksheet' || operation === 'writeWorksheet' || operation === 'worksheetFlow';
   const overlayId = `alarm-question-image-${marker}`;
   if (operation === "closeImage") {
     document.getElementById(overlayId)?.remove();
@@ -31,9 +66,41 @@
       element.ownerDocument.defaultView.getComputedStyle(element).visibility === "visible";
   }
 
+  function activeDocument(doc) {
+    for (let owner = doc; owner !== document;) {
+      const frame = owner.defaultView?.frameElement;
+      if (!visible(frame) || frame.contentDocument !== owner) return false;
+      owner = frame.ownerDocument;
+    }
+    return true;
+  }
+
+  function worksheetBinding(doc, scope) {
+    if (!worksheet || !scope) return {};
+    const tokens = doc.studyAlarmWorksheetTokens ??= new WeakMap();
+    if (!tokens.has(scope)) tokens.set(scope, crypto.randomUUID());
+    const address = doc.location.href;
+    return {
+      worksheetInstance: `${tokens.get(scope)}:${fingerprint(address)}`,
+      worksheetActive: () => scope.isConnected && activeDocument(doc) && doc.location.href === address
+    };
+  }
+
   const excluded = ".outcome, .feedback, .validation, .MathJax_Preview, .MathJax, " +
     ".MathJax_SVG, .mjx-chtml, .MathJax_Display, mjx-container, [aria-hidden=true], noscript";
   const imageExclusions = `${excluded}, .blankItemDiv, button, .questionflagimage`;
+  const figures = 'img, svg, canvas';
+  function figureSize(figure) {
+    if (figure.tagName === 'IMG') return [figure.naturalWidth, figure.naturalHeight];
+    if (figure.tagName === 'CANVAS') return [figure.width, figure.height];
+    const bounds = figure.viewBox?.baseVal ?? figure.getBoundingClientRect();
+    return bounds.width && bounds.height ? [bounds.width, bounds.height] :
+      [figure.clientWidth, figure.clientHeight];
+  }
+  function figureElement(figure) {
+    return !figure.closest(imageExclusions) && (figure.tagName === 'IMG' ||
+      figure.clientWidth >= 24 && figure.clientHeight >= 24);
+  }
 
   function questionText(fields, nodes, images, hasClips, optionRows) {
     function imageText(image) {
@@ -42,7 +109,7 @@
       return number ? ` [题图 ${number}${alt ? `：${alt}` : ""}] ` : "";
     }
     const parts = nodes.filter(Boolean).map(node => {
-      if (node.matches("img")) return imageText(node).trim();
+      if (node.matches(figures)) return imageText(node).trim();
       const clone = node.cloneNode(true);
       const rows = optionRows.filter(row => node.contains(row));
       const copiedRows = [];
@@ -60,23 +127,21 @@
       });
       clone.querySelectorAll('script[type^="math/tex"], annotation[encoding="application/x-tex"]')
         .forEach(math => math.replaceWith(doc.createTextNode(` $${math.textContent.trim()}$ `)));
-      const originals = [...node.querySelectorAll("img")];
-      clone.querySelectorAll("img").forEach((image, index) => {
+      const originals = [...node.querySelectorAll(figures)];
+      clone.querySelectorAll(figures).forEach((image, index) => {
         image.replaceWith(doc.createTextNode(imageText(originals[index])));
       });
       for (const row of copiedRows) row?.remove();
       clone.querySelectorAll(`input, textarea, button, script, style, ${excluded}`)
         .forEach(element => element.remove());
-      clone.querySelectorAll("svg, canvas, audio, video").forEach(media => {
-        const description = media.getAttribute("alt") || media.getAttribute("aria-label");
-        media.replaceWith(doc.createTextNode(media.matches("audio, video")
-          ? (media.tagName === "AUDIO" ? " [音频题干] " : " [视频题干] ")
-          : (description ? ` [题图：${description}] ` : " [媒体题干] ")));
+      clone.querySelectorAll("audio, video").forEach(media => {
+        media.replaceWith(doc.createTextNode(media.tagName === "AUDIO" ? " [音频题干] " : " [视频题干] "));
       });
       return clone.textContent.replace(/\s+/g, " ").trim();
     }).filter(Boolean);
     const text = [...new Set(parts)].join("\n");
-    return (text || (hasClips ? "[音视频题干]" : "")).slice(0, 7200);
+    return text.length > 18000 ? `${text.slice(0, 18000)}\n[页面文字超长，后续内容未读取]` :
+      text || (hasClips ? "[音视频题干]" : "");
   }
 
   function fingerprint(source) {
@@ -87,20 +152,25 @@
     return (hash >>> 0).toString(36);
   }
 
-  const fileSuffix = /\.(mp3|mp4|mpeg|mpga|m4a|wav|webm|ogg|flac|mov|m3u8)(?:[?#]|$)/i;
-  const playerFrames = 'iframe[src], iframe[data-src], iframe[data-module], iframe[class*=audio], iframe[class*=video]';
+  const fileSuffix = /\.(mp3|mp4|mpeg|mpga|m4a|wav|webm|ogg|flac|mov|m3u8|mpd)(?:[?#]|$)/i;
+  const playerFrames = 'iframe[src], iframe[data-src], iframe[data-module], iframe[module], iframe[class*=audio], iframe[class*=video]';
+  const documentViewers = 'iframe[src*="/ananas/modules/pdf/index"]';
   const workPages = new Set(['/mooc-ans/work/doHomeWorkNew', '/mooc-ans/work/selectWorkQuestionYiPiYue']);
+  const workModulePath = '/ananas/modules/work/';
+  const workFrames = `iframe.ans-work-module, iframe[module="work"], iframe[src*="${workModulePath}"], iframe[src*="/mooc-ans/work/"]`;
   const mediaExclusions = excluded + ', .blankItemDiv, .edui-editor';
   const frameResults = window.studyAlarmMediaFrames ??= new WeakMap();
   const choiceRows = '.Zy_ulTop > li, .Zy_ulBottom > li, .answerList > li';
   const unipusMediaHosts = new Set(['ucontent.unipus.cn', 'ucontent.cdn.unipus.cn',
     'ucontent-obs.unipus.cn', 'course.media.unipus.cn']);
+  const chaoxingMediaHosts = new Set(['s2.cldisk.com', 's3.cldisk.com']);
   function mediaUrl(element, value) {
     if (!value) return '';
     try {
       const uri = new URL(value, element.ownerDocument.baseURI);
-      const host = site === 'unipus' ? unipusMediaHosts.has(uri.hostname)
-        : uri.hostname.endsWith('.chaoxing.com');
+      const host = site === 'unipus' ? unipusMediaHosts.has(uri.hostname) :
+        site === 'classviva' ? uri.hostname === schoolHost :
+        uri.hostname.endsWith('.chaoxing.com') || chaoxingMediaHosts.has(uri.hostname);
       return uri.protocol === 'https:' && !uri.username && !uri.password && !uri.port && host ? uri.href : '';
     } catch (_) {
       return '';
@@ -111,12 +181,14 @@
   }
   function playerType(frame) {
     const source = frame.getAttribute('src') || frame.getAttribute('data-src') || '';
-    const type = (frame.getAttribute('data-module') || '') + ' ' + frame.className;
-    if (/(?:\/|\b|-)audio(?:\/|\b|-)/i.test(source + ' ' + type)) return 'audio';
-    if (/(?:\/|\b|-)video(?:\/|\b|-)/i.test(source + ' ' + type)) return 'video';
+    const type = `${frame.getAttribute('data-module') || ''} ${frame.getAttribute('module') || ''} ${frame.className}`;
+    if (/(?:insert|\/|\b|-)audio(?:\/|\b|-)/i.test(source + ' ' + type)) return 'audio';
+    if (/(?:insert|\/|\b|-)video(?:\/|\b|-)/i.test(source + ' ' + type)) return 'video';
     return null;
   }
   function clip(element) {
+    const descriptor = element.ownerDocument.defaultView.studyAlarmDescribeMedia;
+    if (descriptor && element.matches('audio, video')) return descriptor(element);
     const kind = element.tagName === 'AUDIO' || /\.(mp3|m4a|wav|mpga|ogg|flac)(?:[?#]|$)/i.test((element.getAttribute('href') || element.getAttribute('src') || element.getAttribute('data') || '')) ? 'audio' : 'video';
     return {
       kind,
@@ -128,6 +200,9 @@
       referrer: element.ownerDocument.location.origin
     };
   }
+  const clipIdentity = clip => JSON.stringify([
+    clip.kind, clip.sources, clip.captions, clip.referrer, clip.blob || ''
+  ]);
   function clipElements(node) {
     const selector = 'audio, video, a[href], embed[src], object[data]';
     return [...(node.matches?.(selector) ? [node] : []), ...node.querySelectorAll(selector)].filter(element =>
@@ -136,10 +211,12 @@
       (element.matches('audio, video') || fileSuffix.test(element.getAttribute('href') || element.getAttribute('src') || element.getAttribute('data') || '')));
   }
   function questionClipTargets(question, shared = false) {
-    if (site !== 'chaoxing' || !question) return [];
+    if (!question) return [];
     const belongs = element => !shared || !element.closest('.TiMu');
     const clips = clipElements(question).filter(belongs).map(element => ({clip: clip(element), element}));
-    for (const frame of question.querySelectorAll(playerFrames)) {
+    const frames = question.matches?.(playerFrames) ? [question, ...question.querySelectorAll(playerFrames)] :
+      [...question.querySelectorAll(playerFrames)];
+    for (const frame of frames) {
       if (!belongs(frame) || frame.closest(mediaExclusions) || !visible(frame)) continue;
       const source = frame.getAttribute('src');
       const loaded = frameResults.get(frame);
@@ -149,40 +226,111 @@
       else if (loaded && loaded.source === source && loaded.clips.length) clips.push(...loaded.clips.map(clip => ({clip, frame})));
       else if (playerType(frame)) clips.push({clip: {kind: playerType(frame), sources: [], captions: [], referrer: mediaUrl(frame, source)}, frame});
     }
-    return [...new Map(clips.map(target => [JSON.stringify(target.clip), target])).values()].slice(0, 8);
+    return [...new Map(clips.map(target => [clipIdentity(target.clip), target])).values()].slice(0, 8);
   }
   const questionClips = (question, shared) => questionClipTargets(question, shared).map(target => target.clip);
 
   const mediaInstruction = /(?:\blisten\s+to\b|\bwatch\s+(?:(?:the|a|this)\s+(?:video|clip|recording)|again)\b|\b(?:video|recording|conversation)\s+(?:above|again)\b|听(?:力|对话|录音|音频)|观看(?:视频|短片)|(?:根据|结合)(?:录音|音频|视频))/i;
   const mediaSubject = /\b(?:speakers?|interview(?:er|ee)?|dialogue|conversation|recording|video|narrator)\b|\b(?:man|woman|boy|girl|they)\s+(?:say|says|said|respond|reply|ask|tell|mention|suggest)\b|说话人|对话|独白|讲述者|旁白/i;
+  const videoInstruction = /\bwatch\b|\bvideo\b|观看|视频|短片/i;
+  const aboveTable = /\b(?:(?:above|preceding)\s+table|table\s+above)\b|上表|上方表格/i;
+  const introducesTable = /\b(?:following\s+table|table\s+below)\b|下表|下方表格/i;
+
+  function documentScreen(frame) {
+    const url = mediaUrl(frame, frame.getAttribute('src'));
+    return frame.id === 'panView' && url && new URL(url).pathname === '/mooc-ans/screen/file';
+  }
+
+  const documentSuffix = /\.(?:pdf|docx?|pptx?|txt|md)(?:[?#]|$)/i;
+  const documentLinks = 'a[href], embed[src], object[data], iframe[src], iframe[data-src]';
+  function linkedDocuments(nodes) {
+    const files = [];
+    for (const node of nodes.filter(Boolean)) {
+      const elements = [...(node.matches(documentLinks) ? [node] : []), ...node.querySelectorAll(documentLinks)];
+      for (const element of elements) {
+        if (!visible(element) || element.closest(mediaExclusions)) continue;
+        const source = mediaUrl(element, element.getAttribute('href') || element.getAttribute('data') ||
+          element.getAttribute('src') || element.getAttribute('data-src'));
+        if (!source) continue;
+        let title = (element.getAttribute('title') || element.getAttribute('aria-label') ||
+          element.textContent || '').trim().slice(0, 160);
+        if (/^https?:\/\//i.test(title)) title = '';
+        const formatHint = element.getAttribute('download') || new URL(source).searchParams.get('filename') || title;
+        if (!documentSuffix.test(source) && !documentSuffix.test(formatHint) &&
+            element.getAttribute('type') !== 'application/pdf') continue;
+        files.push({source, title: title || '原站文档', referrer: element.ownerDocument.location.origin});
+      }
+    }
+    return [...new Map(files.map(file => [file.source, file])).values()].slice(0, 8);
+  }
+
+  function chapterDocuments(nodes) {
+    return nodes.filter(Boolean).flatMap(node =>
+      [...(node.matches(documentViewers) ? [node] : []), ...node.querySelectorAll(documentViewers)])
+      .filter(visible).map(frame => {
+        const viewer = frame.contentDocument;
+        const screen = viewer?.querySelector('iframe#panView');
+        const results = frameResults.get(frame);
+        let pages = results?.source === frame.getAttribute('src') ? results.pages : [];
+        if (screen && visible(screen) && documentScreen(screen)) {
+          const loaded = frameResults.get(screen);
+          const candidates = screen.contentDocument
+            ? screen.contentWindow.studyAlarmDocumentPageUrls?.()
+            : loaded?.source === screen.getAttribute('src') ? loaded.pages : pages;
+          pages = [...new Set((candidates ?? []).map(source => mediaUrl(screen, source)).filter(Boolean))];
+        }
+        const files = viewer?.body ? linkedDocuments([viewer.body]) : [];
+        return {
+          identity: fingerprint(frame.getAttribute('objectid') || frame.src),
+          pages, files,
+        };
+      });
+  }
 
   function chapterMaterials(doc) {
     let block = doc.defaultView.frameElement;
-    if (!block) return {targets: [], script: null, instruction: ''};
-    const work = 'iframe.ans-work-module, iframe[src*="/mooc-ans/work/"]';
+    while (block?.ownerDocument.location.pathname.startsWith(workModulePath)) {
+      block = block.ownerDocument.defaultView.frameElement;
+    }
+    if (!block) return {targets: [], nodes: [], instruction: '', references: [], previousQuiz: null};
     while (block.parentElement && block.parentElement !== block.ownerDocument.body &&
-           block.parentElement.children.length === 1) {
+           [...block.parentElement.children].every(child => child === block || child.matches('.ans-job-icon'))) {
       block = block.parentElement;
     }
     const nearby = [];
-    for (let sibling = block.previousElementSibling; sibling && nearby.length < 8; sibling = sibling.previousElementSibling) {
-      if (sibling.matches(work) || sibling.querySelector(work) || sibling.matches('h1,h2,h3,hr')) break;
+    let previousQuiz = null;
+    for (let sibling = block.previousElementSibling; sibling && nearby.length < 16; sibling = sibling.previousElementSibling) {
+      if (sibling.matches('h1,h2,h3,hr')) break;
+      if (sibling.matches(workFrames) || sibling.querySelector(workFrames)) {
+        if (visible(sibling)) previousQuiz = sibling;
+        break;
+      }
       if (visible(sibling)) nearby.unshift(sibling);
     }
-    const targets = nearby.flatMap(node => {
-      const result = questionClipTargets(node);
-      if (node.matches(playerFrames)) {
-        const loaded = frameResults.get(node);
-        const contained = node.contentDocument ? clipElements(node.contentDocument) : [];
-        if (contained.length) result.push(...contained.map(element => ({clip: clip(element), element, frame: node})));
-        else if (loaded?.source === node.getAttribute('src')) result.push(...loaded.clips.map(clip => ({clip, frame: node})));
-        else if (playerType(node)) result.push({clip: {kind: playerType(node), sources: [], captions: [], referrer: mediaUrl(node, node.getAttribute('src'))}, frame: node});
+    const targets = [...new Map(nearby.flatMap(node => questionClipTargets(node))
+      .map(target => [clipIdentity(target.clip), target])).values()].slice(0, 8);
+    return {targets, nodes: nearby, instruction: nearby.map(node => node.textContent).join(' '),
+      references: chapterDocuments(nearby), previousQuiz};
+  }
+
+  function precedingQuizTable(block) {
+    if (!block) return null;
+    const candidates = [];
+    for (const {doc} of documents) {
+      if (!workPages.has(doc.location.pathname)) continue;
+      let frame = doc.defaultView.frameElement;
+      while (frame && frame.ownerDocument !== block.ownerDocument) {
+        frame = frame.ownerDocument.defaultView.frameElement;
       }
-      return result;
-    });
-    const script = nearby.find(node =>
-      /^(?:transcript|video script|audio script|讲稿|字幕)\s*[:：]?\s*\S/i.test(node.textContent.trim()));
-    return {targets, script, instruction: nearby.map(node => node.textContent).join(' ')};
+      if (!frame || !block.contains(frame)) continue;
+      for (const stem of doc.querySelectorAll('#RightCon .TiMu .Zy_TItle')) {
+        if (!visible(stem) || !introducesTable.test(stem.textContent)) continue;
+        const tables = [...stem.querySelectorAll('table')].filter(visible);
+        candidates.push(...(tables.length ? tables :
+          [...stem.querySelectorAll(figures)].filter(image => visible(image) && figureElement(image))));
+      }
+    }
+    return candidates.length === 1 ? candidates[0] : null;
   }
 
   function sharedQuestionTargets(form, questions) {
@@ -225,53 +373,106 @@
     return assigned;
   }
 
-  if (operation === 'prepareMedia' && site === 'chaoxing') {
+  if (operation === 'prepareMedia') {
     const frames = documents.flatMap(({doc}) => [...doc.querySelectorAll('iframe[src]')])
-      .filter(frame => frame.closest('#RightCon') || playerType(frame))
-      .filter(frame => !frame.closest(mediaExclusions) && visible(frame) && !frame.contentDocument && mediaUrl(frame, frame.getAttribute('src')));
+      .filter(frame => frame.matches(documentViewers) || !frame.contentDocument &&
+        (frame.closest('#RightCon') || playerType(frame) || documentScreen(frame)))
+      .filter(frame => !frame.closest(mediaExclusions) && visible(frame) && mediaUrl(frame, frame.getAttribute('src')));
     return Promise.all(frames.slice(0, 24).map(frame => new Promise(resolve => {
       const source = frame.getAttribute('src');
       const origin = new URL(mediaUrl(frame, source)).origin;
-      const owner = frame.ownerDocument.defaultView;
-      const nonce = owner.crypto.randomUUID();
+      const nonce = crypto.randomUUID();
       frameResults.delete(frame);
       const finish = () => {
-        owner.removeEventListener('message', receive);
-        owner.clearTimeout(timer);
+        window.removeEventListener('message', receive);
+        clearTimeout(timer);
         resolve();
       };
       const receive = event => {
         if (event.source !== frame.contentWindow || event.origin !== origin ||
             event.data?.studyAlarmMediaReply !== nonce || !Array.isArray(event.data.clips)) return;
-        frameResults.set(frame, {source, clips: event.data.clips.slice(0, 8)});
+        const pages = Array.isArray(event.data.pages) ? event.data.pages
+          .filter(page => typeof page === 'string').slice(0, 24) : [];
+        frameResults.set(frame, {source, clips: event.data.clips.slice(0, 8), pages});
         finish();
       };
-      owner.addEventListener('message', receive);
-      const timer = owner.setTimeout(finish, 600);
+      window.addEventListener('message', receive);
+      const timer = setTimeout(finish, 850);
       frame.contentWindow?.postMessage({studyAlarmMediaProbe: nonce}, origin);
     }))).then(() => true);
   }
 
-  function questionDetails(fields, nodes, group, clips = [], options = []) {
+  function questionDetails(fields, nodes, group, clips = [], options = [], extra = [], references = []) {
     const optionRows = options.map(option => option.row);
     const optionImages = [...options].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
       .flatMap(option => option.images);
-    const images = [...new Set([
-      ...nodes.filter(Boolean).flatMap(node =>
-        [...(node.matches("img") ? [node] : []), ...node.querySelectorAll("img")].filter(image => !image.closest(imageExclusions) &&
-          !optionRows.some(row => row.contains(image)))),
-      ...optionImages
-    ])];
-    const media = images.map((image, index) => ({
-      key: `${group}:${index}:${fingerprint(image.currentSrc || image.getAttribute("src") || "")}-${image.naturalWidth}x${image.naturalHeight}`,
-      ready: visible(image) && image.complete && image.naturalWidth > 0 && image.naturalHeight > 0
-    }));
+    const collect = nodes => nodes.filter(Boolean).flatMap(node =>
+      [...(node.matches(figures) ? [node] : []), ...node.querySelectorAll(figures)].filter(image =>
+        figureElement(image) && visible(image) && !optionRows.some(row => row.contains(image))));
+    const localImages = new Set([...collect(nodes), ...optionImages]);
+    const shared = collect(extra);
+    const images = [...new Set([...localImages, ...shared])];
+    const media = images.map((image, index) => {
+      const [width, height] = figureSize(image);
+      const markup = image.tagName === 'IMG' ? image.currentSrc || image.getAttribute('src') :
+        image.outerHTML.slice(0, 100000);
+      return {
+        key: `${group}:${index}:${fingerprint(markup || '')}-${width}x${height}`,
+        ready: visible(image) && (image.tagName !== 'IMG' || image.complete) && width > 0 && height > 0,
+        sharedMaterial: !localImages.has(image)
+      };
+    });
+    const files = [...new Map([
+      ...linkedDocuments([...nodes, ...extra]), ...references.flatMap(reference => reference.files)
+    ].map(file => [file.source, file])).values()].slice(0, 8);
+    const documentPages = [];
+    const prompt = questionText(fields, nodes, images, clips.length > 0, optionRows);
+    const context = questionText([], extra, images, false, optionRows);
+    const pageLabels = references.flatMap((reference, ordinal) => {
+      const pages = reference.pages.length ? reference.pages : reference.files.length ? [] : [''];
+      return pages.map((source, index) => {
+        const number = media.length + 1;
+        documentPages.push(source);
+        media.push({
+          key: `${group}:document:${reference.identity}:${index}:${fingerprint(source)}`,
+          ready: !!source, documentPage: true
+        });
+        return `配套文档${references.length > 1 ? ` ${ordinal + 1} · ` : ''}第 ${index + 1} 页：[题图 ${number}]`;
+      });
+    });
     return {
-      prompt: questionText(fields, nodes, images, clips.length > 0, optionRows),
-      group, images, media, clips,
-      mediaKey: [...media.map(({ key }) => key), ...clips.map(clip => fingerprint(JSON.stringify(clip)))].join("|")
+      prompt: [prompt, context && `题组配套材料：${context}`, ...pageLabels].filter(Boolean).join('\n'),
+      group, images, documentPages, media, clips, files,
+      mediaKey: [...media.map(({key}) => key), ...clips.map(clip => fingerprint(clipIdentity(clip))),
+        ...files.map(file => fingerprint(file.source))].join('|')
     };
   }
+
+  function materialBlocks(nodes) {
+    return nodes.filter(node => !node.matches('h1,h2,h3,hr,button') &&
+      (node.matches(figures) || node.querySelector(figures) || linkedDocuments([node]).length ||
+        /^(?:transcript|video script|audio script|讲稿|字幕)\s*[:：]?\s*\S/i.test(node.textContent.trim()) ||
+        node.textContent.trim().length >= 55));
+  }
+
+  function formMaterial(form, question) {
+    const blocks = [];
+    for (let row = question; row?.parentElement && row !== form; row = row.parentElement) {
+      const nestedGroup = row === question && row.parentElement !== form &&
+        [...row.parentElement.children].filter(child => child.matches('.TiMu')).length > 1;
+      for (let before = row.previousElementSibling; before && blocks.length < 10; before = before.previousElementSibling) {
+        if (nestedGroup && before.matches('.TiMu')) continue;
+        if (before.matches('.TiMu,h1,h2,h3,hr') || before.querySelector('.TiMu')) break;
+        if (visible(before)) blocks.unshift(before);
+      }
+    }
+    return materialBlocks(blocks);
+  }
+
+  const missingMedia = text => ({
+    kind: videoInstruction.test(text) ? 'video' : 'audio',
+    sources: [], captions: [], referrer: location.origin
+  });
 
   function quizKey(doc) {
     const params = new URLSearchParams(doc.location.search);
@@ -288,6 +489,7 @@
   }
 
   function matchesQuiz(doc) {
+    if (quizInstance && doc.studyAlarmQuiz?.id !== quizInstance) return false;
     if (!targetQuizKey) return true;
     const key = quizKey(doc);
     if (key === targetQuizKey) return true;
@@ -416,26 +618,29 @@
     };
   }
 
-  if (operation === "review") {
-    if (site !== "chaoxing") return [];
-    return visibleQuizDocuments().flatMap(({ doc }) => {
-      if (!/^\/mooc-ans\/work\/(?:doHomeWorkNew|selectWorkQuestionYiPiYue)$/.test(doc.location.pathname)) {
-        return [];
-      }
-      const panel = doc.querySelector("#RightCon");
-      const key = quizKey(doc);
-      if (!panel || !key || !matchesQuiz(doc) || !visible(panel)) return [];
-      const attempt = [...panel.querySelectorAll(".ans_number")].filter(visible)
-        .map(node => Number(node.textContent.match(/第\s*(\d+)\s*次作答/)?.[1] || 0))
-        .filter(number => number > 0 && number <= 100);
-      const text = panel.innerText || "";
-      const remaining = text.match(/(?:剩余|还可)(?:作答|重做)?(?:次数)?\s*[:：]?\s*(\d+)\s*次/);
-      const retryAvailable = [...panel.querySelectorAll("a, button, input[type=button]")]
-        .some(node => visible(node) && !node.disabled && node.getAttribute("aria-disabled") !== "true" &&
-          !/(?:disabled|disable)/i.test(node.className) &&
-          /^(?:重做|重新作答|重新答题|再做一次)$/.test((node.textContent || node.value || "").trim()));
-      const questions = doc.location.pathname.endsWith('/selectWorkQuestionYiPiYue')
-          ? [...panel.querySelectorAll(".TiMu")].filter(visible).flatMap(question => {
+  const reviewPath = '/mooc-ans/work/selectWorkQuestionYiPiYue';
+  const editPath = '/mooc-ans/work/doHomeWorkNew';
+  const retryControls = 'a, button, input[type=button], [role=button], [onclick]';
+  function retryControl(node) {
+    const label = (node.tagName === 'INPUT' ? node.value : node.innerText || node.textContent || '').replace(/\s/g, '');
+    return visible(node) && !node.matches(':disabled, [aria-disabled=true]') &&
+      !/(?:disabled|disable)/i.test(node.className) &&
+      (/^(?:重做|重新作答|重新答题|再做一次)$/.test(label) ||
+        /^(?:return\s+)?redoTest\s*\(/.test(node.getAttribute('onclick')?.trim() || ''));
+  }
+
+  function readPublishedReview(doc) {
+    const panel = doc.querySelector("#RightCon");
+    const key = quizKey(doc);
+    if (!workPages.has(doc.location.pathname) || !key || !visible(panel)) return null;
+    const attempt = [...panel.querySelectorAll(".ans_number")].filter(visible)
+      .map(node => Number(node.textContent.match(/第\s*(\d+)\s*次作答/)?.[1] || 0))
+      .filter(number => number > 0 && number <= 100);
+    const text = panel.innerText || "";
+    const remaining = text.match(/(?:剩余|还可)(?:作答|重做)?(?:次数)?\s*[:：]?\s*(\d+)\s*次/);
+    const retryAvailable = [...panel.querySelectorAll(retryControls)].some(retryControl);
+    const questions = doc.location.pathname === reviewPath
+      ? [...panel.querySelectorAll(".TiMu")].filter(visible).flatMap(question => {
         const identity = questionIdentity(question);
         if (!identity.questionId) return [];
         const {type, label} = chaoxingQuestionType(question);
@@ -459,28 +664,192 @@
         }
         return unique.size || choice ? [{ ...identity, answers: [...unique.values()], choice }] : [];
       }) : [];
-      return [{
-        quizKey: key,
-        title: panel.querySelector(".ceyan_name h3")?.textContent.trim().slice(0, 180) || "",
-        attempt: attempt.length ? Math.max(...attempt) : null,
-        remaining: remaining ? Number(remaining[1]) : null,
-        retryAvailable,
-        questions
-      }];
-    });
+    return {
+      quizKey: key,
+      title: panel.querySelector(".ceyan_name h3")?.textContent.trim().slice(0, 180) || "",
+      attempt: attempt.length ? Math.max(...attempt) : null,
+      remaining: remaining ? Number(remaining[1]) : null,
+      retryAvailable,
+      questions
+    };
   }
 
-  function readImage(image) {
+  if (operation === "review") {
+    return site === 'chaoxing'
+      ? visibleQuizDocuments().map(({doc}) => readPublishedReview(doc)).filter(Boolean) : [];
+  }
+
+  function quizState(doc) {
+    return doc.studyAlarmQuiz ??= {id: crypto.randomUUID(), touched: new WeakSet(), filled: new Set()};
+  }
+
+  function quizPage(doc) {
+    const key = quizKey(doc);
+    if (!key) return null;
+    const frame = doc.defaultView.frameElement;
+    const slot = frame ? frame.studyAlarmQuizSlot ??= crypto.randomUUID() : 'main';
+    return {quizKey: key, instance: quizState(doc).id, slot};
+  }
+
+  if (operation === 'watchReview') {
+    if (site !== 'chaoxing' || window !== window.top || window.studyAlarmWatchingReviews) return false;
+    window.studyAlarmWatchingReviews = true;
+    const watched = new Map();
+    const report = (...rows) => window.flutter_inappwebview
+      ?.callHandler('studyAlarmChaoxingReview', reviewToken, ...rows)?.catch(() => {});
+    let timer;
+    const schedule = () => {
+      timer ??= setTimeout(() => {
+        timer = null;
+        scan();
+      }, 75);
+    };
+    function watch(doc) {
+      const previous = {review: '', editChanged: true, confirmingRedo: false, events: new AbortController()};
+      const {signal} = previous.events;
+      const observer = new MutationObserver(records => {
+        const quiz = workPages.has(doc.location?.pathname);
+        const hasFrame = node => node?.nodeType === 1 && (node.matches('iframe') || node.querySelector('iframe'));
+        if (quiz) previous.editChanged = true;
+        if (quiz || records.some(record => record.type === 'attributes'
+          ? hasFrame(record.target)
+          : [...record.addedNodes, ...record.removedNodes].some(hasFrame))) schedule();
+      });
+      observer.observe(doc, {
+        subtree: true, childList: true, characterData: true, attributes: true,
+        attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'src', 'readonly', 'disabled', 'contenteditable']
+      });
+      previous.observer = observer;
+      doc.addEventListener('load', event => {
+        if (event.target.tagName !== 'IFRAME') return;
+        previous.editChanged = true;
+        scan();
+      }, {capture: true, signal});
+      doc.addEventListener('scroll', schedule, {passive: true, signal});
+      doc.addEventListener('click', event => {
+        const node = event.target.closest?.(retryControls);
+        if (doc.location.pathname === reviewPath) {
+          const redo = node?.closest('#RightCon') && retryControl(node);
+          const confirmed = previous.confirmingRedo && event.target.closest?.('#workpop #popok');
+          previous.confirmingRedo = redo && !!doc.querySelector('#workpop #popok');
+          if (confirmed || redo && !previous.confirmingRedo) {
+            const page = quizPage(doc);
+            if (page) report('redo', page, readPublishedReview(doc));
+          }
+        }
+        if (event.isTrusted && doc.location.pathname === editPath) {
+          const question = event.target.closest?.(choiceRows)?.closest('.TiMu');
+          if (question) quizState(doc).touched.add(question);
+        }
+      }, {capture: true, signal});
+      for (const name of ['input', 'change']) {
+        doc.addEventListener(name, event => {
+          if (!event.isTrusted) return;
+          const target = event.target;
+          const question = target.closest?.('#RightCon .TiMu');
+          if (question && doc.location.pathname === editPath) {
+            quizState(doc).touched.add(target.matches('textarea') ? target : question);
+          } else if (target.closest?.('[contenteditable]')) {
+            const editor = doc.defaultView.frameElement?.closest('#RightCon .TiMu');
+            if (editor?.ownerDocument.location.pathname === editPath) {
+              quizState(editor.ownerDocument).touched.add(editor);
+            }
+          }
+        }, {capture: true, signal});
+      }
+      watched.set(doc, previous);
+      return previous;
+    }
+    function scan() {
+      documents.length = 0;
+      visit(document, 'root');
+      const present = new Set();
+      const editing = [];
+      const inView = new Set(visibleQuizDocuments().map(({doc}) => doc));
+      for (const {doc} of documents) {
+        present.add(doc);
+        const observed = watched.get(doc) ?? watch(doc);
+        if (doc.location.pathname === reviewPath && inView.has(doc)) {
+          const review = readPublishedReview(doc);
+          if (!review) continue;
+          const snapshot = JSON.stringify(review);
+          if (snapshot !== observed.review) {
+            observed.review = snapshot;
+            report('review', review);
+          }
+        } else if (doc.location.pathname === editPath && observed.editChanged &&
+            visible(doc.querySelector('#RightCon form#form1'))) {
+          const page = quizPage(doc);
+          if (page) {
+            observed.editChanged = false;
+            editing.push(page);
+          }
+        }
+      }
+      for (const [doc, observed] of watched) {
+        if (present.has(doc)) continue;
+        observed.observer.disconnect();
+        observed.events.abort();
+        watched.delete(doc);
+      }
+      if (editing.length) report('edit', editing);
+    }
+    scan();
+    return true;
+  }
+
+  function untouchedRetryText(field, editor) {
+    const doc = field.ownerDocument;
+    const active = doc.activeElement;
+    if (field.matches(':disabled, [readonly], :focus') || doc.studyAlarmQuiz.touched.has(field) ||
+        active?.matches('iframe') && active.closest('.TiMu') === field.closest('.TiMu')) return false;
+    const original = field.defaultValue;
+    const current = editor.read();
+    if (current === original) return true;
+    if (visible(field)) return false;
+    const template = doc.createElement('template');
+    template.innerHTML = original;
+    const normalize = text => text.replace(/\s+/g, ' ').trim();
+    return normalize(template.content.textContent) === normalize(current);
+  }
+
+  function retryAnswerKey(question, number) {
+    return `${question.questionId}:${question.questionSignature}:${number}`;
+  }
+
+  async function readImage(image) {
+    const [figureWidth, figureHeight] = figureSize(image);
     if (!Number.isInteger(marker) || marker < 0 || marker > 0xffffff || !visible(image) ||
-        !image.complete || !image.naturalWidth || !image.naturalHeight) return null;
+        !figureWidth || !figureHeight || image.tagName === 'IMG' && !image.complete) return null;
+    let snapshot = image;
+    if (image.localName === 'svg') {
+      const copy = image.cloneNode(true);
+      copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      copy.setAttribute('width', figureWidth);
+      copy.setAttribute('height', figureHeight);
+      copy.querySelectorAll('script, foreignObject, iframe, style').forEach(node => node.remove());
+      for (const node of [copy, ...copy.querySelectorAll('*')]) {
+        for (const attribute of [...node.attributes]) {
+          if (/^on/i.test(attribute.name) || /(?:^|:)href$/i.test(attribute.name) &&
+              !attribute.value.startsWith('#')) node.removeAttribute(attribute.name);
+        }
+      }
+      const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)], {type: 'image/svg+xml'}));
+      try {
+        snapshot = new Image();
+        snapshot.src = url;
+        await snapshot.decode();
+      } catch (_) { return null; }
+      finally { URL.revokeObjectURL(url); }
+    }
     const canvas = document.createElement("canvas");
-    const scale = Math.min(1, 1800 / Math.max(image.naturalWidth, image.naturalHeight));
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const scale = Math.min(1, 1800 / Math.max(figureWidth, figureHeight));
+    canvas.width = Math.max(1, Math.round(figureWidth * scale));
+    canvas.height = Math.max(1, Math.round(figureHeight * scale));
     const context = canvas.getContext("2d", { alpha: false });
     context.fillStyle = "#fff";
     context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    context.drawImage(snapshot, 0, 0, canvas.width, canvas.height);
     try {
       const png = canvas.toDataURL("image/png");
       const data = png.length <= 1600000 ? png : canvas.toDataURL("image/jpeg", 0.92);
@@ -488,7 +857,8 @@
     } catch (error) {
       if (error.name !== "SecurityError") return null;
     }
-    if (preferResource) return { source: image.currentSrc || image.src };
+    if (preferResource && image.tagName === 'IMG') return { source: image.currentSrc || image.src };
+    if (skipImageOverlay) return null;
 
     const view = window.visualViewport;
     const width = view?.width ?? window.innerWidth;
@@ -547,6 +917,7 @@
         empty: () => !(instance.getContentTxt() || "").trim(),
         read: () => instance.getContentTxt() || "",
         write: value => {
+          if (!field.isConnected || field.matches(':disabled, [readonly]')) return;
           const safe = field.ownerDocument.createElement("span");
           safe.textContent = value;
           instance.setContent(safe.innerHTML);
@@ -555,11 +926,12 @@
         }
       };
     }
-    if (!visible(field) || field.readOnly || field.disabled) return null;
+    if (!visible(field) || field.matches(':disabled, [readonly]')) return null;
     return {
       empty: () => !field.value.trim(),
       read: () => field.value,
       write: value => {
+        if (!visible(field) || field.matches(':disabled, [readonly]')) return;
         const prototype = field.tagName === "TEXTAREA"
           ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, value);
@@ -570,7 +942,7 @@
   }
 
   function answerEditorValue(field) {
-    if (!field.isConnected || field.disabled || field.readOnly) return null;
+    if (!field.isConnected || field.matches(':disabled, [readonly]')) return null;
     const win = field.ownerDocument.defaultView;
     const instance = Object.values(win.UE?.instants || {}).find(editor => editor?.key === field.id ||
       editor?.options?.textarea === field.name || editor?.container?.previousElementSibling === field);
@@ -581,6 +953,7 @@
         empty: () => !(instance.getContentTxt() || "").trim(),
         read: () => instance.getContentTxt() || "",
         write: value => {
+          if (!field.isConnected || field.matches(':disabled, [readonly]')) return;
           const safe = field.ownerDocument.createElement("span");
           safe.textContent = value;
           instance.setContent(safe.innerHTML);
@@ -596,6 +969,7 @@
       empty: () => !field.value.trim(),
       read: () => field.value,
       write: value => {
+        if (!visible(field) || field.matches(':disabled, [readonly]')) return;
         const prototype = win.HTMLTextAreaElement.prototype;
         Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, value);
         field.dispatchEvent(new win.Event("input", { bubbles: true }));
@@ -643,12 +1017,14 @@
       });
       return checkedChoices(options, fields[0].type === 'checkbox' ? 'multiple' : judgment ? 'boolean' : 'single', {
         empty: () => fields.every(input => !input.checked),
-        apply(selected) {
-          for (const option of selected) {
-            if (!question.isConnected || !question.contains(option.control) || option.control.matches(':disabled')) return false;
-            if (!option.control.checked) option.control.click();
-          }
+        selected: () => options.filter(option => option.control.checked).map(option => option.key),
+        apply(selected, replace = false) {
           const selectedControls = new Set(selected.map(option => option.control));
+          const changes = replace && fields[0].type === 'checkbox' ? options : selected;
+          for (const option of changes) {
+            if (!question.isConnected || !question.contains(option.control) || option.control.matches(':disabled')) return false;
+            if (option.control.checked !== selectedControls.has(option.control)) option.control.click();
+          }
           return fields.every(input => input.checked === selectedControls.has(input));
         }
       });
@@ -666,16 +1042,46 @@
     });
     return checkedChoices(options, type === 1 ? 'multiple' : judgment ? 'boolean' : 'single', {
       empty: () => !answer.value.trim(),
-      apply(selected) {
-        for (const option of selected) {
-          if (!question.contains(option.control) || !visible(option.control)) return false;
+      selected: () => hiddenSelection(answer.value, options, judgment),
+      apply(selected, replace = false) {
+        const desired = selected.map(option => option.key);
+        const previous = replace ? hiddenSelection(answer.value, options, judgment) : [];
+        if (previous === null) return false;
+        const changes = type === 1 && replace
+          ? options.filter(option => previous.includes(option.key) !== desired.includes(option.key))
+          : selected;
+        const expected = new Set(previous);
+        for (const option of changes) {
+          if (!question.contains(option.control) || !unipusClickable(option.control)) return false;
           const before = answer.value;
           option.control.click();
-          if (!answer.value.trim() || answer.value === before) return false;
+          if (!replace) {
+            if (!answer.value.trim() || answer.value === before) return false;
+            continue;
+          }
+          if (type !== 1) expected.clear();
+          if (desired.includes(option.key)) expected.add(option.key);
+          else expected.delete(option.key);
+          if (!sameSelection(hiddenSelection(answer.value, options, judgment), expected)) return false;
         }
         return true;
       }
     });
+  }
+
+  function hiddenSelection(value, options, judgment) {
+    const code = value.trim().toUpperCase();
+    if (!code) return [];
+    const truth = {TRUE: /^(?:正确|对|true|√)$/i, FALSE: /^(?:错误|错|false|×)$/i};
+    if (judgment && Object.hasOwn(truth, code)) {
+      const matches = options.filter(option => truth[code].test(option.text));
+      return matches.length === 1 ? [matches[0].key] : null;
+    }
+    if (!/^[A-Z](?:[\s,;|]*[A-Z])*$/.test(code)) return null;
+    const letters = code.match(/[A-Z]/g);
+    const matches = options.filter(option => letters.includes(option.label));
+    return new Set(letters).size === letters.length && matches.length === letters.length
+      ? matches.map(option => option.key) : null;
   }
 
   function checkedChoices(options, kind, editor) {
@@ -707,9 +1113,14 @@
     };
     return checkedChoices(options, 'single', {
       empty,
-      apply([option]) {
+      selected() {
+        const picked = options.find(option => option.control === select.selectedOptions[0]);
+        return picked ? [picked.key] : empty() ? [] : null;
+      },
+      apply([option], replace = false) {
         const control = option.control;
-        if (!editable() || !empty() || !select.contains(control) || control.matches(':disabled')) return false;
+        if (!editable() || !replace && !empty() || !select.contains(control) || control.matches(':disabled')) return false;
+        const before = select.selectedIndex;
         const win = select.ownerDocument.defaultView;
         if (widget) {
           const button = widget.querySelector('.chosen-single');
@@ -722,7 +1133,7 @@
           const index = [...select.querySelectorAll('option, optgroup')].indexOf(control);
           const result = widget.querySelector(
             `.chosen-results .active-result[data-option-array-index="${index}"]:not([aria-disabled=true])`);
-          if (open() && editable() && empty() && index >= 0 && visible(result)) mouse(result, 'mouseup');
+          if (open() && editable() && select.selectedIndex === before && index >= 0 && visible(result)) mouse(result, 'mouseup');
           if (!alreadyOpen && open() && editable()) mouse(button, 'mousedown');
         } else {
           select.selectedIndex = control.index;
@@ -833,30 +1244,130 @@
   const unipusOral = '.oral-study-sentence, .oral-study-retell, .p-oral-aloud, .pure-record-fill-icon, .practice-recorder';
   const unipusSelected = '[aria-pressed=true], .selected, .uls-sc__option--selected';
   const unipusChoices = '.uls-sc__question, .question-common-abs-choice';
-  const unipusTextBlocks = '.question-common-abs-fill-blank, .question-common-abs-textmatch, .question-inputbox';
+  const unipusReviewedChoice = '[tabindex="-1"], .uls-sc__option--right, .uls-sc__option--error, .uls-sc__option--correct-hint';
+  const unipusScoopBlank = '.question-common-abs-scoop.fill-blank-reply';
+  const unipusTextBlocks = `.question-common-abs-fill-blank, .question-common-abs-textmatch, .question-inputbox, ${unipusScoopBlank}`;
   const unipusQuestion = '.question-abs-question';
-  const unipusParts = `${unipusChoices}, ${unipusTextBlocks}, .uls-bc, .uls-ds`;
-  const unipusSharedStem = '.uls-sc__material-audio, .uls-sc__material-video, .uls-sc__material-image, .uls-sc__content-label';
+  const unipusSequence = '.sequence-view .sortable-list-wrapper';
+  const unipusParts = `${unipusChoices}, ${unipusTextBlocks}, .uls-bc, .uls-ds, .sequence-view`;
+  const unipusSharedStem = '.uls-sc__material-audio, .uls-sc__material-video, .uls-sc__material-image, .uls-sc__content-label, .uls-sc__material-text';
   const unipusMenus = '.uls-ds__menu--portal, .uls-ds__mobile-menu';
   const unipusTrigger = '.uls-ds__select-trigger';
   const unipusBankActive = '.uls-bc__blank.is-active, .uls-bc__blank[aria-pressed=true]';
   const textOf = element => (element?.textContent || '').replace(/\s+/g, ' ').trim();
   const unipusClickable = element => visible(element) &&
-    !element.matches(':disabled, [aria-disabled=true], .is-disabled') &&
+    !element.matches(':disabled, [readonly], [aria-disabled=true], .is-disabled') &&
     !(element.form && element.type === 'submit');
   const unipusOptional = doc => [...doc.querySelectorAll('.pc-body-tip-disReuired')].some(visible) ||
     doc.defaultView?.studyAlarmUnipusIsOptional?.() === true;
   function unipusStatus(doc) {
     if (!doc.location.pathname.endsWith('/pc.html')) return null;
-    const submit = [...doc.querySelectorAll('button, [role=button]')].some(button =>
-      visible(button) && /^提\s*交\s*(?:答\s*案)?$/.test(textOf(button)));
+    const submit = [...doc.querySelectorAll('button, [role=button], input[type=submit], .question-common-course-page > a.btn')].some(button =>
+      visible(button) && (button.matches('.btn-view > button.submit-btn') ||
+        [textOf(button), button.getAttribute('aria-label'), button.value].some(label =>
+          /^(?:提\s*交\s*(?:答\s*案|作\s*答)?|submit(?:\s+answers?)?)$/i.test(label?.trim() ?? ''))));
     return {submit, optional: unipusOptional(doc),
       oral: [...doc.querySelectorAll(unipusOral)].some(visible)};
+  }
+
+  function readWorksheetFlow(verify) {
+    return worksheetFlow(flow, {
+      site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
+      editPath, reviewPath, unipusStatus, unipusParts, visible, fingerprint, verify
+    });
+  }
+  if (operation === 'worksheetFlow' && !answers && typeof worksheetFlow === 'function') {
+    return readWorksheetFlow();
+  }
+
+  if (operation === 'inspectAssignment' || operation === 'inspectAssignmentImage') {
+    const scopes = [];
+    if (site === 'chaoxing') {
+      for (const {doc} of visibleQuizDocuments()) {
+        const panel = doc.querySelector('#RightCon');
+        const material = chapterMaterials(doc);
+        scopes.push({
+          root: panel, extra: material.nodes, references: material.references,
+          title: textOf(panel.querySelector('.ceyan_name h3')),
+          selector: '.TiMu'
+        });
+      }
+      if (!scopes.length) {
+        for (const {doc} of documents) {
+          if (/\/knowledge\/cards\/?$/.test(doc.location.pathname) && visible(doc.body)) {
+            scopes.push({root: doc.body, title: doc.title, selector: '.TiMu'});
+          }
+        }
+      }
+    } else if (site === 'classviva') {
+      const quizPath = /^\/mod\/quiz\/(?:attempt|review|reviewquestion)\.php$/;
+      for (const {doc} of documents) {
+        if (!quizPath.test(doc.location.pathname)) continue;
+        const root = doc.querySelector('#responseform') ??
+          doc.querySelector('#region-main, [role=main]') ?? doc.body;
+        if (visible(root) && [...root.querySelectorAll('.que')].some(visible)) {
+          scopes.push({
+            root, title: textOf(doc.querySelector('#page-header h1')) || doc.title, selector: '.que'
+          });
+        }
+      }
+    } else if (site === 'unipus') {
+      for (const {doc} of documents) {
+        if (unipusStatus(doc) && visible(doc.body)) {
+          scopes.push({root: doc.body, title: doc.title, selector: `${unipusQuestion}, .uls-sc, .uls-bc, .uls-ds`});
+        }
+      }
+    }
+
+    const result = [];
+    for (const [index, {root, title, selector, extra = [], references = []}] of scopes.entries()) {
+      if (root.querySelector('input[type=password]')) continue;
+      const nodes = [root, ...extra];
+      const section = `inspection:${index}`;
+      const clips = [...new Map(nodes.flatMap(node => questionClips(node))
+        .map(clip => [clipIdentity(clip), clip])).values()];
+      const details = questionDetails([], nodes, section, clips, [], [], [
+        ...references, ...chapterDocuments([root])
+      ]);
+      if (operation === 'inspectAssignmentImage') {
+        const position = details.media.findIndex(image => image.key === imageKey && image.ready);
+        if (position < 0) continue;
+        return position < details.images.length
+          ? readImage(details.images[position])
+          : {source: details.documentPages[position - details.images.length], documentPage: true};
+      }
+      const questions = [...root.querySelectorAll(selector)].filter(visible);
+      const textLimit = 60000;
+      const pageText = nodes.map(node => node.innerText?.trim()).filter(Boolean).join('\n\n');
+      if (!pageText && !details.media.length && !clips.length && !details.files.length) continue;
+      result.push({
+        title: (title || '').slice(0, 180),
+        pageText: pageText.slice(0, textLimit),
+        textTruncated: pageText.length > textLimit || questions.length > 120,
+        questions: questions.slice(0, 120).map(question => ({
+          text: (question.innerText || '').trim().slice(0, 5000),
+          controls: [...question.querySelectorAll('input, textarea, select, [contenteditable=true], [role=radio], [role=checkbox]')]
+            .filter(control => visible(control) && !control.closest(excluded) &&
+              !control.matches('input[type=hidden], input[type=password]'))
+            .slice(0, 60).map(control => ({
+              type: control.getAttribute('role') || (control.tagName === 'INPUT' ? control.type : control.tagName.toLowerCase()),
+              ...(control.tagName === 'SELECT' ? {options: [...control.options]
+                .filter(option => !option.hidden && !option.closest('optgroup[hidden]')).slice(0, 80)
+                .map(option => option.label.slice(0, 320))} : {})
+            }))
+        })),
+        media: details.media,
+        clips,
+        files: details.files
+      });
+    }
+    return operation === 'inspectAssignment' ? result : null;
   }
 
   function unipusDetails(fields, nodes, group, scope, options) {
     const listenSpeak = scope.closest('.uls-sc');
     const root = listenSpeak ?? scope.closest(unipusQuestion) ?? scope;
+    const audioBars = '.u-ls-audio-bar, .uls-directions__audio, .uls-sc__material-audio';
     const inGroup = element => {
       if (listenSpeak && element.closest('.uls-sc') !== listenSpeak) return false;
       if (!listenSpeak && element.closest(unipusQuestion) !== root.closest(unipusQuestion)) return false;
@@ -864,19 +1375,34 @@
       const part = element.closest(unipusParts);
       return !part || part.contains(scope);
     };
-    const shared = [...root.querySelectorAll(`.uls-directions, .question-common-abs-material, ${unipusSharedStem}`)]
+    const shared = [...root.querySelectorAll(`.uls-directions, .abs-direction, .question-common-abs-material, ${unipusSharedStem}`)]
       .filter(node => visible(node) && inGroup(node) && !nodes.some(stem => stem?.contains(node)));
     const context = [...nodes, ...shared];
-    const clips = clipElements(root).filter(element => inGroup(element) && !element.closest(unipusOral));
-    const targets = [...new Map(clips.map(element => {
-      const descriptor = clip(element);
-      return [JSON.stringify(descriptor), {clip: descriptor, element}];
-    })).values()].slice(0, 8);
+    const targets = questionClipTargets(root).filter(target => {
+      const element = target.frame ?? target.element;
+      return inGroup(element) && !element.closest(unipusOral);
+    });
+    for (const bar of root.querySelectorAll(audioBars)) {
+      if (!visible(bar) || !inGroup(bar) || bar.closest(unipusOral) ||
+          targets.some(({element}) => element && bar.contains(element))) continue;
+      let fiber = bar[Object.keys(bar).find(key => key.startsWith('__reactFiber$'))];
+      for (let level = 0; fiber && level < 9; level++, fiber = fiber.return) {
+        const props = fiber.memoizedProps;
+        const audio = sources(bar, [bar.getAttribute('data-src'), props?.src, props?.audioUrl]
+          .filter(value => typeof value === 'string' && fileSuffix.test(value)));
+        if (!audio.length) continue;
+        targets.push({clip: {kind: 'audio', sources: audio, captions: [],
+          referrer: bar.ownerDocument.location.origin}, element: bar});
+        break;
+      }
+    }
     if (!targets.length && context.some(node => node && (node.querySelector('.u-ls-audio-bar') ||
         mediaInstruction.test(textOf(node))))) {
-      targets.push({clip: {kind: 'audio', sources: [], captions: []}});
+      targets.push({clip: missingMedia(context.map(textOf).join(' '))});
     }
-    return {...questionDetails(fields, context, group, targets.map(target => target.clip), options), targets};
+    const unique = [...new Map(targets.map(target => [clipIdentity(target.clip), target])).values()];
+    return {...questionDetails(fields, nodes, group, unique.map(target => target.clip),
+      options, shared), targets: unique};
   }
 
   function unipusOptions(rows, labelSelector, textSelector) {
@@ -894,9 +1420,22 @@
     return options;
   }
 
+  function unipusSequenceSort(list, rows) {
+    if (!rows.every((row, index) =>
+        row.sortableInfo?.index === index && !row.sortableInfo.disabled)) return null;
+    let fiber = list[Object.keys(list).find(key => key.startsWith('__reactFiber$'))];
+    for (let level = 0; fiber && level < 12; level++, fiber = fiber.return) {
+      const {onSortEnd, itemsData, options} = fiber.memoizedProps ?? {};
+      if (typeof onSortEnd === 'function' && Array.isArray(itemsData) &&
+          Array.isArray(options) && itemsData.length === rows.length &&
+          options.length === rows.length) return onSortEnd;
+    }
+    return null;
+  }
+
   function unipusProjection(doc, prefix, targetGroup) {
     const status = unipusStatus(doc);
-    if (!status?.submit || status.optional) return [];
+    if (!status || status.optional) return [];
     const fields = [];
     let groupNumber = 0;
     function nextGroup() {
@@ -915,8 +1454,11 @@
       if (targetGroup && targetGroup !== group) continue;
       const custom = question.matches('.uls-sc__question');
       const rows = [...question.querySelectorAll(custom
-        ? '.uls-sc__option:not([tabindex="-1"])' : '.option-wrap:not(.option-wrap-review) > .option.isNotReview')]
+        ? '.uls-sc__option' : '.option-wrap:not(.option-wrap-review) > .option.isNotReview')]
         .filter(row => visible(row) && row.closest(unipusChoices) === question);
+      if (custom && rows.some(row => row.matches(unipusReviewedChoice))) continue;
+      if (!targetGroup && !rows.some(unipusClickable)) continue;
+      if (custom && !status.submit && !rows.every(row => row.matches('[tabindex="0"], [aria-pressed]'))) continue;
       const options = unipusOptions(rows, '.uls-sc__option-badge, .caption', '.uls-sc__option-text, .content');
       if (!options.length) continue;
       const kind = question.matches('.multipleChoice') || question.closest(unipusQuestion)?.matches('.multipleChoice') ? 'multiple'
@@ -958,10 +1500,32 @@
       });
     }
 
+    for (const list of doc.querySelectorAll(unipusSequence)) {
+      if (!visible(list)) continue;
+      const group = nextGroup();
+      if (targetGroup && targetGroup !== group) continue;
+      const stems = [...list.children].filter(row => row.matches('.sortable-list-question-no') && visible(row));
+      const rows = [...list.children].filter(row => row.matches('.sequence-reply-view-item-text') && visible(row));
+      if (stems.length !== rows.length) continue;
+      const arranged = unipusOptions(rows, ':scope > span:first-child', ':scope > span:nth-child(2)')
+        .map(option => ({...option, label: option.label.replace(/\.$/, '')}));
+      if (!arranged.length || new Set(arranged.map(option => option.label)).size !== arranged.length) continue;
+      const options = [...arranged].sort((left, right) => left.label.localeCompare(right.label));
+      const order = arranged.map(option => option.key);
+      const reorder = unipusSequenceSort(list, rows);
+      const details = unipusDetails([], stems, group, list.closest('.sequence-view'), options);
+      order.forEach((key, index) => {
+        addChoice(details, options, 'single', {
+          mode: 'sequence', order, reorder, empty: () => false, selected: () => [key],
+        }, index + 1, order.length, `pair-${index + 1}`);
+      });
+    }
+
     const byRoot = new Map();
     for (const input of doc.querySelectorAll(
       'input.input-user-answer, textarea.input-user-answer, .question-common-abs-fill-blank input, ' +
-      '.question-common-abs-textmatch .input-wrapper input, textarea.question-inputbox-input'
+      '.question-common-abs-textmatch .input-wrapper input, textarea.question-inputbox-input, ' +
+      `${unipusScoopBlank} .comp-abs-input.input-user-answer.input-can-focus input`
     )) {
       const root = input.closest(unipusTextBlocks) ?? input.closest(unipusQuestion);
       if (!root || !unipusClickable(input) || input.closest(`${unipusOral}, .option-wrap-review`)) continue;
@@ -989,17 +1553,11 @@
     const task = () => doc.defaultView?.studyAlarmUnipusTaskKey?.() ?? doc.location.href;
     const initial = task();
     const prefix = `${trail}:${fingerprint(initial)}`;
-    const active = () => {
-      for (let owner = doc; owner !== document;) {
-        const frame = owner.defaultView?.frameElement;
-        if (!visible(frame) || frame.contentDocument !== owner) return false;
-        owner = frame.ownerDocument;
-      }
-      return task() === initial && !unipusOptional(doc);
-    };
+    const active = () => activeDocument(doc) && task() === initial && !unipusOptional(doc);
+    const binding = worksheetBinding(doc, doc);
     return {
       doc, active,
-      fields: () => unipusProjection(doc, prefix),
+      fields: () => unipusProjection(doc, prefix).map(field => ({...field, ...binding})),
       current: field => active() ? unipusProjection(doc, prefix, field.group)
         .find(row => sameField(row, field) && row.kind === field.kind && row.editor.mode === field.editor.mode) : null,
     };
@@ -1016,11 +1574,11 @@
     return null;
   }
 
-  async function unipusMenu(context, current) {
+  async function unipusMenu(context, current, ready = field => field.editor.empty()) {
     const menus = () => [...context.doc.querySelectorAll(unipusMenus)].filter(visible);
     const isOpen = field => field?.editor.trigger.getAttribute('aria-expanded') === 'true';
     const start = current();
-    if (!start?.editor.empty()) return {};
+    if (!start || !ready(start)) return {};
     const opened = !isOpen(start);
     if (opened) {
       if (menus().length || context.doc.querySelector(`${unipusTrigger}[aria-expanded=true]`)) return {};
@@ -1036,7 +1594,7 @@
     };
     const menu = await unipusWait(context, () => {
       const live = current();
-      if (!live?.editor.empty() || !isOpen(live)) return null;
+      if (!live || !ready(live) || !isOpen(live)) return null;
       const open = menus();
       if (open.length !== 1 ||
           [...context.doc.querySelectorAll(`${unipusTrigger}[aria-expanded=true]`)].filter(visible).length !== 1) return null;
@@ -1049,6 +1607,20 @@
   function unipusInlineOptions(rows) {
     const options = unipusOptions(rows, null, '.uls-ds__mobile-menu-text');
     return options.every(option => !option.images.length) ? options : [];
+  }
+
+  function currentSelection(field, options = field.choice.options) {
+    if (field.editor.empty()) return [];
+    if (field.editor.selected) return field.editor.selected();
+    const value = field.editor.read?.();
+    const picked = options.filter(option =>
+      value === (field.editor.mode === 'shared' ? option.label : option.text));
+    return picked.length === 1 ? [picked[0].key] : null;
+  }
+
+  function sameSelection(actual, expected) {
+    return Array.isArray(actual) && actual.length === expected.size &&
+      new Set(actual).size === expected.size && actual.every(key => expected.has(key));
   }
 
   async function fillUnipusChoices(context, current, answer, initial) {
@@ -1112,16 +1684,21 @@
     }
   }
 
-  async function fillUnipusDropdown(context, current, answer, initial) {
+  async function fillUnipusDropdown(context, current, answer, initial, previous = null) {
     const inline = initial.editor.mode === 'inline';
     if (!inline && !selectedOptions(initial, answer).length) return false;
-    const {menu, close} = await unipusMenu(context, current);
+    const ready = field => previous === null ? field.editor.empty()
+      : field.editor.read() === previous;
+    const {menu, close} = await unipusMenu(context, current, ready);
     try {
       if (!menu) return false;
       const {live, rows} = menu;
-      const [pick] = selectedOptions(inline ? {...live, choice: {
+      const choice = inline ? {...live, choice: {
         ...live.choice, options: unipusInlineOptions(rows),
-      }} : live, answer);
+      }} : live;
+      if (previous !== null && !sameSelection(currentSelection(choice),
+          new Set(answer.previousOptions))) return false;
+      const [pick] = selectedOptions(choice, answer);
       if (!pick) return false;
       const candidates = inline ? [pick.row] : rows.filter(row => {
         const label = textOf(row.querySelector('.uls-ds__mobile-menu-label')) || textOf(row);
@@ -1157,6 +1734,68 @@
     }
   }
 
+  async function editUnipusChoices(context, current, answer, field) {
+    const desired = resolveOptions(field, answer, true);
+    if (!desired) return null;
+    const expected = new Set(answer.previousOptions);
+    const wanted = new Set(desired.map(option => option.key));
+    const multiple = field.kind === 'multiple';
+    const changes = multiple
+      ? field.choice.options.filter(option => expected.has(option.key) !== wanted.has(option.key))
+      : desired;
+    for (const {key} of changes) {
+      const live = current();
+      if (!live || !resolveOptions(live, answer, true) ||
+          !sameSelection(currentSelection(live), expected)) break;
+      const option = live.choice.options.find(option => option.key === key);
+      if (!unipusClickable(option?.row)) break;
+      option.row.click();
+      if (!multiple) expected.clear();
+      if (wanted.has(key)) expected.add(key);
+      else expected.delete(key);
+      if (!await unipusWait(context, () => {
+        const updated = current();
+        return updated && sameSelection(currentSelection(updated), expected);
+      })) break;
+    }
+    const live = current();
+    return live && resolveOptions(live, answer, true) ? currentSelection(live) : null;
+  }
+
+  async function editUnipus(context, field, answer) {
+    const current = () => context.current(field);
+    const live = current();
+    if (!live) return null;
+    if (!live.choice) {
+      if (!validWorksheetText(live, answer)) return null;
+      live.editor.write(answer.value);
+      await unipusWait(context, () => current()?.editor.read() === answer.value);
+      const actual = current()?.editor.read();
+      return typeof actual === 'string' ? {value: actual} : null;
+    }
+    if (!Array.isArray(answer.previousOptions)) return null;
+    if (live.editor.mode === 'inline') {
+      const previous = live.editor.empty() ? null : live.editor.read();
+      if (previous === null && answer.previousOptions.length) return null;
+      const applied = await fillUnipusDropdown(context, current, answer, live, previous);
+      return applied ? {selection: answer.optionKeys} : null;
+    }
+    if (!sameSelection(currentSelection(live), new Set(answer.previousOptions))) return null;
+    if (live.editor.mode === 'choice') {
+      const selection = await editUnipusChoices(context, current, answer, live);
+      return selection === null ? null : {selection};
+    }
+    if (!selectedOptions(live, answer).length) return null;
+    if (live.editor.mode === 'bank') {
+      await fillUnipusBank(context, current, answer, live);
+    } else {
+      await fillUnipusDropdown(context, current, answer, live, live.editor.read());
+    }
+    const updated = current();
+    const selection = updated ? currentSelection(updated) : null;
+    return selection === null ? null : {selection};
+  }
+
   const projected = [];
   const previewGroups = new Map();
   const unipusGroups = new Map();
@@ -1171,6 +1810,7 @@
     }
     if (site === "classviva" && doc.location.pathname === "/mod/quiz/attempt.php") {
       const attempt = new URLSearchParams(doc.location.search).get("attempt") || "";
+      const binding = worksheetBinding(doc, doc.querySelector('#responseform'));
       [...doc.querySelectorAll("#responseform .que")].forEach((question, index) => {
         const boxes = [...question.querySelectorAll(".local_testopaqueqe")];
         if (!boxes.length) return;
@@ -1180,14 +1820,19 @@
         const qtext = question.querySelector(".qtext");
         const label = question.querySelector(".qno")?.textContent?.trim() || `${index + 1}`;
         const group = `${trail}:${attempt}:${question.id || index}`;
-        const details = questionDetails(fields, [qtext, ...boxes.filter(box => !qtext?.contains(box))], group);
+        const shared = question.previousElementSibling;
+        const extra = shared?.matches('.que.description, .reading-passage, [data-question-material]') &&
+          visible(shared) ? [shared.querySelector('.qtext') ?? shared] : [];
+        const targets = [...questionClipTargets(question), ...extra.flatMap(node => questionClipTargets(node))];
+        const details = questionDetails(fields, [qtext, ...boxes.filter(box => !qtext?.contains(box))], group,
+          targets.map(target => target.clip), [], extra);
         fields.forEach((input, fieldIndex) => {
           const editor = editorValue(input);
           if (!editor || !details.prompt) return;
           const field = {
-            ...details, id: `${group}:${input.name}`,
+            ...details, ...binding, id: `${group}:${input.name}`,
             label: `第 ${label} 题 · 第 ${fieldIndex + 1} 空`,
-            number: fieldIndex + 1, total: fields.length, maxLength: answerLimit(input), editor
+            number: fieldIndex + 1, total: fields.length, maxLength: answerLimit(input), editor, targets
           };
           projected.push(field);
           if (operation !== "nativePreview") return;
@@ -1210,7 +1855,7 @@
         });
       });
     }
-    if (site === "chaoxing" && doc.location.pathname === "/mooc-ans/work/doHomeWorkNew") {
+    if (site === "chaoxing" && doc.location.pathname === editPath) {
       const params = new URLSearchParams(doc.location.search);
       const courseId = params.get("courseId") || doc.querySelector('input[name="courseId"]')?.value;
       const chapterId = params.get("knowledgeid");
@@ -1221,45 +1866,77 @@
       const taskId = params.get("jobid")?.trim() || "";
       const chapterTask = quiz && taskId && !/^(?:0|null|undefined)$/i.test(taskId);
       const form = doc.querySelector("#RightCon form#form1");
+      const binding = worksheetBinding(doc, form);
       const questions = [...(form?.querySelectorAll(".TiMu") ?? [])].filter(visible);
+      const retryState = quizInstance && doc.studyAlarmQuiz;
       const sharedTargets = sharedQuestionTargets(form, questions);
       const material = chapterMaterials(doc);
+      const chapterMediaMatchesTitle = material.targets.some(({clip}) => clip.kind === 'video'
+        ? /\bwatching\b|观看|视频/i.test(workTitle) : /\blistening\b|听力/i.test(workTitle));
       questions.forEach((question, index) => {
+        if (retryState && retryState.touched.has(question)) return;
         const { type, label: typeLabel } = chaoxingQuestionType(question);
         const essay = essayTypes.has(type);
         const matching = type === 11 && chapterTask ? matchingQuestion(question, form) : null;
         const fields = type === 11 ? [] : essay
           ? [...question.querySelectorAll('textarea[id^="answer"]')]
           : [...question.querySelectorAll('.blankItemDiv textarea[id^="answerEditor"]')];
+        const blankCount = retryState && Number(question.querySelector('input[name^="tiankongsize"]')?.value);
+        if (!essay && blankCount > 0 && fields.length < blankCount) return;
         const choice = fields.length || type === 11 ? null : choicesFor(question, type, typeLabel);
         if (!fields.length && !choice && !matching) return;
         const stem = question.querySelector(".Zy_TItle") ?? question;
         const group = `${trail}:${courseId || ""}:${chapterId || ""}:${workId || ""}:${attemptId}:${index}`;
         const clips = questionClipTargets(question);
         const mediaStem = textOf(question.querySelector('.Zy_TItle, :scope > p') ?? stem);
-        const needsMedia = mediaInstruction.test(mediaStem) ||
+        const needsMedia = chapterMediaMatchesTitle || mediaInstruction.test(mediaStem) ||
           mediaInstruction.test(material.instruction) &&
             (questions.length === 1 || mediaSubject.test(mediaStem));
         const localTargets = clips.length ? clips : sharedTargets.get(question) ?? [];
-        const useChapterMedia = !localTargets.length && needsMedia;
-        const targets = useChapterMedia ? material.targets : localTargets;
+        const usesAboveTable = aboveTable.test(mediaStem);
+        const needsContext = usesAboveTable ||
+          /\b(?:passage|text\s+[ab]|reading|transcript|lyrics?|(?:above|following)\s+(?:text|table|figure))\b|根据(?:课文|材料|下文|上文|上图|表格|歌词)/i.test(mediaStem);
+        const hasChapterPictures = material.nodes.some(node => node.matches(figures) || node.querySelector(figures));
+        const imageExerciseWithMaterial = questions.length === 1 && stem.querySelector(figures) &&
+          (material.references.length || hasChapterPictures || material.targets.length);
+        const useChapterMaterial = needsMedia || needsContext || imageExerciseWithMaterial;
+        const useChapterMedia = !localTargets.length &&
+          (needsMedia || imageExerciseWithMaterial);
+        const targets = useChapterMedia ? [...material.targets] : localTargets;
+        const nearby = formMaterial(form, question);
+        const extra = [...new Set([...nearby, ...(useChapterMaterial ? materialBlocks(material.nodes) : [])])];
+        const references = [...chapterDocuments([stem, ...nearby]), ...(useChapterMaterial ? material.references : [])];
+        let missingReferencedTable = false;
+        if (usesAboveTable && ![stem, ...extra].some(node =>
+          node.matches('table') && visible(node) || [...node.querySelectorAll('table')].some(visible))) {
+          const table = precedingQuizTable(material.previousQuiz);
+          if (table) extra.push(table);
+          else missingReferencedTable = !references.length && ![stem, ...extra].some(node =>
+            node.matches(figures) && visible(node) ||
+            [...node.querySelectorAll(figures)].some(image => visible(image) && figureElement(image)));
+        }
+        if (!targets.length && needsMedia && !extra.some(node =>
+          /^(?:transcript|video script|audio script|讲稿|字幕)\s*[:：]?\s*\S/i.test(node.textContent.trim()))) {
+          targets.push({clip: missingMedia(`${mediaStem} ${material.instruction}`)});
+        }
         if (matching) {
           const matchingGroup = `${group}:matching:${fingerprint(taskId)}`;
-          const common = [stem === question ? null : stem, useChapterMedia ? material.script : null];
+          const common = [stem === question ? null : stem];
           const details = questionDetails([], [...common, ...matching.left], matchingGroup,
-            targets.map(target => target.clip), matching.candidates);
+            targets.map(target => target.clip), matching.candidates, extra, references);
           const items = matching.left.map(item => questionText([], [item], details.images, false, []));
           if (items.some(item => !item)) return;
           const prompt = [
             questionText([], common, details.images, targets.length > 0, []),
             '连线题。按左栏序号为每项选择一个右栏选项。',
-            ...items.map((item, ordinal) => `左栏第 ${ordinal + 1} 项：${item}`)
+            ...items.map((item, ordinal) => `左栏第 ${ordinal + 1} 项：${item}`),
+            details.prompt.split('\n').filter(line => line.startsWith('题组配套材料：') || line.startsWith('配套文档')).join('\n'),
           ].filter(Boolean).join('\n');
           if (prompt.length > 7200) return;
           const options = choiceItems(matching.candidates, details.images);
           matching.choices.forEach((row, ordinal) => {
             if (row) projected.push({
-              ...details, prompt, id: `${matchingGroup}:${ordinal + 1}`,
+              ...details, ...binding, prompt, missingReferencedTable, id: `${matchingGroup}:${ordinal + 1}`,
               label: `第 ${index + 1} 题 · 连线第 ${ordinal + 1} 项`,
               courseId, chapterId, workTitle, quizKey: quiz,
               number: ordinal + 1, total: matching.left.length, kind: 'single', options,
@@ -1268,12 +1945,16 @@
           });
           return;
         }
-        const details = questionDetails(fields, [stem, useChapterMedia ? material.script : null], group, targets.map(target => target.clip), choice?.options);
+        const details = questionDetails(fields, [stem],
+          group, targets.map(target => target.clip), choice?.options, extra, references);
         const identity = questionIdentity(question);
+        if (retryState && !identity.questionId) return;
         if (choice) {
+          const id = group + ':choice:' + (identity.questionId || '');
+          if (retryState && (retryState.filled.has(retryAnswerKey(identity, 1)) || question.contains(doc.activeElement))) return;
           const kindLabels = {single: '单选题', multiple: '多选题', boolean: '判断题'};
           projected.push({
-            ...details, prompt: details.prompt || '[选择题]', id: group + ':choice:' + (identity.questionId || ''),
+            ...details, ...binding, prompt: details.prompt || '[选择题]', missingReferencedTable, id,
             label: '第 ' + (index + 1) + ' 题 · ' + kindLabels[choice.kind],
             courseId, chapterId, workTitle, quizKey: quiz, ...identity,
             number: 1, total: 1, kind: choice.kind, options: choiceItems(choice.options, details.images),
@@ -1286,13 +1967,17 @@
         }
         fields.forEach((field, fieldIndex) => {
           const editor = essay ? answerEditorValue(field) : editorValue(field);
+          const id = `${group}:${field.id}`;
+          const number = essay ? 1 : fieldIndex + 1;
+          if (retryState && (!editor || retryState.filled.has(retryAnswerKey(identity, number)) ||
+              !untouchedRetryText(field, editor))) return;
           if (editor && details.prompt) projected.push({
-            ...details, id: `${group}:${field.id}`,
+            ...details, ...binding, id, missingReferencedTable,
             label: essay
               ? `第 ${index + 1} 题${typeLabel ? ` · ${typeLabel}` : ""}`
               : `第 ${index + 1} 题 · 第 ${fieldIndex + 1} 空`,
             courseId, chapterId, workTitle, quizKey: quiz, ...identity,
-            number: essay ? 1 : fieldIndex + 1,
+            number,
             total: essay ? 1 : fields.length,
             kind: essay ? "essay" : "blank", maxLength: answerLimit(field, essay),
             editor, targets
@@ -1301,7 +1986,7 @@
       });
     }
   }
-  if (operation === 'media' && site === 'unipus') {
+  if (operation === 'media' && site !== 'chaoxing') {
     const groups = new Map();
     for (const field of projected) {
       if (field.clips.length && !groups.has(field.group)) groups.set(field.group, {label: field.label, clips: field.clips});
@@ -1325,6 +2010,7 @@
     if (site === 'unipus') return {
       editable: projected.length,
       filled: projected.length > 0 && projected.every(field => !field.editor.empty()),
+      reorderableSequence: projected.some(field => field.editor.mode === 'sequence' && field.editor.reorder),
       oral: documents.some(({doc}) => unipusStatus(doc)?.oral),
       optional: documents.some(({doc}) => unipusStatus(doc)?.optional),
     };
@@ -1347,13 +2033,23 @@
       }];
     });
   }
-  if (operation === "collect") {
+  if (operation === "collect" || operation === 'worksheet') {
     const wanted = Array.isArray(fieldIds) ? new Set(fieldIds) : null;
-    const available = projected.filter(field => (!wanted || wanted.has(field.id)) && (includeFilled || field.editor.empty()));
-    const serialize = ({editor, images, choice, targets, ...field}) => ({
-      ...field,
-      ...(includeFilled ? choice ? {choiceFilled: !editor.empty()} : {existing: editor.read()} : {})
-    });
+    const available = projected.filter(field => (!wanted || wanted.has(field.id)) &&
+      (worksheet ? field.worksheetActive?.() : includeFilled || field.editor.empty()));
+    const serialize = row => {
+      const {editor, images, documentPages, choice, targets, worksheetActive,
+        targetContext, project, ...field} = row;
+      return {
+        ...field,
+        ...(worksheet && choice ? {
+          selection: currentSelection(row),
+          initialOnly: editor.mode === 'bank' || editor.mode === 'sequence' && !editor.reorder,
+          sequence: editor.mode === 'sequence'
+        } : {}),
+        ...(includeFilled || worksheet ? choice ? {choiceFilled: !editor.empty()} : {existing: editor.read()} : {})
+      };
+    };
     if (site !== 'unipus') return available.map(serialize);
     return (async () => {
       const collected = [];
@@ -1364,15 +2060,17 @@
           collected.push(field);
           continue;
         }
-        const {menu, close} = await unipusMenu(context, () => context.current(field));
+        const {menu, close} = await unipusMenu(context, () => context.current(field),
+          worksheet ? () => true : undefined);
         const options = menu ? unipusInlineOptions(menu.rows) : [];
         await close?.();
         if (options.length && context.active()) {
-          collected.push({...field, options: choiceItems(options, [])});
+          collected.push({...field, options: choiceItems(options, []),
+            choice: {...field.choice, options}});
         }
       }
       return collected.filter(field => unipusGroups.get(field.group).active())
-        .map(field => field.editor.mode === 'inline' ? {...serialize(field), group: field.id} : serialize(field));
+        .map(field => !worksheet && field.editor.mode === 'inline' ? {...serialize(field), group: field.id} : serialize(field));
     })();
   }
   if (operation === "nativePreview") {
@@ -1382,37 +2080,57 @@
   if (operation === "image") {
     for (const field of projected) {
       const index = field.media?.findIndex(image => image.key === imageKey && image.ready) ?? -1;
-      if (index >= 0) return readImage(field.images[index]);
+      if (index >= 0) {
+        if (index < field.images.length) return readImage(field.images[index]);
+        return {source: field.documentPages[index - field.images.length], documentPage: true};
+      }
     }
     return null;
   }
-  if (operation === 'seekMedia' && (site === 'chaoxing' || site === 'unipus') && typeof playClip === 'function') {
+  function askFrame(target, request, reply, fields, timeout, failure) {
+    const url = mediaUrl(target.frame, target.frame.getAttribute('src'));
+    if (!url) return failure;
+    const origin = new URL(url).origin;
+    const nonce = crypto.randomUUID();
+    return new Promise(resolve => {
+      const finish = result => {
+        window.removeEventListener('message', receive);
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const receive = event => {
+        if (event.source === target.frame.contentWindow && event.origin === origin && event.data?.[reply] === nonce) {
+          finish(event.data.result);
+        }
+      };
+      window.addEventListener('message', receive);
+      const timer = setTimeout(() => finish(failure), timeout);
+      target.frame.contentWindow?.postMessage({[request]: nonce, ...fields}, origin);
+    });
+  }
+  if (operation === 'mediaBlob') {
+    if (!Number.isSafeInteger(blobRead?.offset) || blobRead.offset < 0 ||
+        typeof blobRead.source !== 'string' || !blobRead.source.startsWith('blob:')) return null;
+    const target = projected.flatMap(row => row.targets ?? []).find(row =>
+      row.clip.blob === blobRead.source);
+    if (!target) return null;
+    if (target.element?.matches('audio, video')) {
+      return target.element.ownerDocument.defaultView.studyAlarmReadMediaBlob?.(blobRead.source, blobRead.offset) ?? null;
+    }
+    return target.frame ? askFrame(target, 'studyAlarmMediaBlob', 'studyAlarmMediaBlobReply',
+      blobRead, 13000, null) : null;
+  }
+  if (operation === 'seekMedia' && typeof playClip === 'function') {
     const field = projected.find(row => row.id === playback?.id && row.prompt === playback.prompt && row.mediaKey === playback.mediaKey);
+    if (site === 'unipus' && field && !unipusGroups.get(field.group)?.active()) return 'unavailable';
     const target = field?.targets?.[playback.clip - 1];
     if (!target) return 'unavailable';
     if (target.frame) target.frame.scrollIntoView({block: 'center'});
     if (target.element?.matches('audio, video')) return playClip(target.element, playback.start, playback.end);
-    if (!target.frame || target.element || !(target.clip.sources.length || target.clip.captions.length)) return 'unavailable';
-    const url = mediaUrl(target.frame, target.frame.getAttribute('src'));
-    if (!url) return 'unavailable';
-    const origin = new URL(url).origin;
-    const owner = target.frame.ownerDocument.defaultView;
-    const nonce = owner.crypto.randomUUID();
-    return new Promise(resolve => {
-      const finish = result => {
-        owner.removeEventListener('message', receive);
-        owner.clearTimeout(timer);
-        resolve(result);
-      };
-      const receive = event => {
-        if (event.source === target.frame.contentWindow && event.origin === origin && event.data?.studyAlarmMediaSeekReply === nonce) {
-          finish(event.data.result);
-        }
-      };
-      owner.addEventListener('message', receive);
-      const timer = owner.setTimeout(() => finish('unavailable'), 4700);
-      target.frame.contentWindow?.postMessage({studyAlarmMediaSeek: nonce, clip: JSON.stringify(target.clip), start: playback.start, end: playback.end}, origin);
-    });
+    return target.frame && !target.element
+      ? askFrame(target, 'studyAlarmMediaSeek', 'studyAlarmMediaSeekReply',
+          {clip: clipIdentity(target.clip), start: playback.start, end: playback.end}, 4700, 'unavailable')
+      : 'unavailable';
   }
   function sameField(field, candidate) {
     return candidate?.id === field.id && candidate.prompt === field.prompt && candidate.mediaKey === field.mediaKey;
@@ -1420,17 +2138,127 @@
   function matchingAnswer(field) {
     return answers.find(candidate => sameField(field, candidate));
   }
-  function selectedOptions(field, answer) {
+  function resolveOptions(field, answer, allowEmpty = false) {
       const {options, kind} = field.choice;
       const currentKeys = new Set(options.map(option => option.key));
       if (answer.choiceKind !== kind || !Array.isArray(answer.optionSet) || answer.optionSet.length !== currentKeys.size ||
           new Set(answer.optionSet).size !== currentKeys.size || answer.optionSet.some(key => !currentKeys.has(key)) ||
-          !Array.isArray(answer.optionKeys) || !answer.optionKeys.length ||
+          !Array.isArray(answer.optionKeys) || (!allowEmpty && !answer.optionKeys.length) ||
           (kind !== 'multiple' && answer.optionKeys.length !== 1) || new Set(answer.optionKeys).size !== answer.optionKeys.length ||
-          answer.optionKeys.some(key => !currentKeys.has(key))) return [];
+          answer.optionKeys.some(key => !currentKeys.has(key))) return null;
       const selection = new Set(answer.optionKeys);
       return options.filter(option => selection.has(option.key));
   }
+  function selectedOptions(field, answer) {
+    return resolveOptions(field, answer) ?? [];
+  }
+
+  function validWorksheetText(field, answer) {
+    return typeof answer.previousValue === 'string' && typeof answer.value === 'string' &&
+      answer.value.length <= field.maxLength && field.editor.read() === answer.previousValue;
+  }
+
+  function matchesWorksheet(field, answer) {
+    return sameField(field, answer) && field.worksheetActive?.() &&
+      field.worksheetInstance === answer.worksheetInstance;
+  }
+
+  if (operation === 'worksheetFlow' && Array.isArray(answers) && typeof worksheetFlow === 'function') {
+    const expected = new Map(answers.map(answer => [answer.id, answer]));
+    return readWorksheetFlow(source => {
+      const fields = projected.filter(field => field.worksheetInstance === source);
+      return fields.length > 0 && fields.length === expected.size && fields.every(field => {
+        const answer = expected.get(field.id);
+        if (!matchesWorksheet(field, answer)) return false;
+        if (site === 'unipus' && !unipusGroups.get(field.group)?.active()) return false;
+        if (!field.choice) return field.editor.read() === answer.value;
+        if (!Array.isArray(answer.optionKeys)) return !field.editor.empty() === answer.answered;
+        const options = field.editor.mode === 'inline' ? answer.options : field.choice.options;
+        return sameSelection(currentSelection(field, options), new Set(answer.optionKeys));
+      });
+    });
+  }
+
+  async function writeUnipusSequence(context, fields, drafts) {
+    const first = fields[0];
+    const original = first.editor.order;
+    const desired = [...original];
+    let hasChanges = false;
+    for (const [index, field] of fields.entries()) {
+      const answer = drafts.get(field.id);
+      if (!answer) continue;
+      if (!matchesWorksheet(field, answer) || !Array.isArray(answer.previousOptions) ||
+          !sameSelection(currentSelection(field), new Set(answer.previousOptions))) return [];
+      const [option] = selectedOptions(field, answer);
+      if (!option) return [];
+      desired[index] = option.key;
+      hasChanges = true;
+    }
+    if (!hasChanges || new Set(desired).size !== original.length) return [];
+    const sameOrder = (actual, expected) => actual?.length === expected.length &&
+      expected.every((key, index) => actual[index] === key);
+    const liveEditor = () => first.worksheetActive() ? context.current(first)?.editor : null;
+    let expected = original;
+    for (const [newIndex, key] of desired.entries()) {
+      if (expected[newIndex] === key) continue;
+      const live = liveEditor();
+      if (!live?.reorder || !sameOrder(live.order, expected)) break;
+      const oldIndex = expected.indexOf(key);
+      const updated = [...expected];
+      updated.splice(newIndex, 0, updated.splice(oldIndex, 1)[0]);
+      try {
+        live.reorder({oldIndex, newIndex});
+      } catch (_) {
+        break;
+      }
+      if (!await unipusWait(context, () => sameOrder(liveEditor()?.order, updated))) break;
+      expected = updated;
+    }
+    const actual = liveEditor()?.order;
+    return sameOrder(actual, expected) ? fields.map((field, index) =>
+      ({id: field.id, selection: [actual[index]]})) : [];
+  }
+
+  if (operation === 'writeWorksheet') {
+    const drafts = new Map((Array.isArray(answers) ? answers : []).map(answer => [answer.id, answer]));
+    if (site === 'unipus') return (async () => {
+      const written = [];
+      const handledSequences = new Set();
+      for (const field of projected) {
+        const answer = drafts.get(field.id);
+        if (!matchesWorksheet(field, answer)) continue;
+        const context = unipusGroups.get(field.group);
+        if (field.editor.mode === 'sequence') {
+          if (handledSequences.has(field.group)) continue;
+          handledSequences.add(field.group);
+          const fields = projected.filter(row => row.group === field.group);
+          written.push(...await writeUnipusSequence(context, fields, drafts));
+          continue;
+        }
+        const actual = await editUnipus(context, field, answer);
+        if (actual && field.worksheetActive()) written.push({id: field.id, ...actual});
+      }
+      return written;
+    })();
+    const written = [];
+    for (const field of projected) {
+      const answer = drafts.get(field.id);
+      if (!matchesWorksheet(field, answer)) continue;
+      if (field.choice) {
+        const desired = resolveOptions(field, answer, true);
+        if (!desired || !Array.isArray(answer.previousOptions) ||
+            !sameSelection(currentSelection(field), new Set(answer.previousOptions))) continue;
+        field.editor.apply(desired, true);
+        const selection = currentSelection(field);
+        if (selection !== null && field.worksheetActive()) written.push({id: field.id, selection});
+      } else if (validWorksheetText(field, answer)) {
+        field.editor.write(answer.value);
+        if (field.worksheetActive()) written.push({id: field.id, value: field.editor.read()});
+      }
+    }
+    return written;
+  }
+
   const undo = operation === "undoFill" && site === "classviva";
   if (operation !== "fill" && !undo) return 0;
   if (site === 'unipus') return (async () => {
@@ -1446,12 +2274,16 @@
     return filled;
   })();
   const filled = [];
+  const retryFilled = quizInstance ? questionDocuments[0]?.doc.studyAlarmQuiz?.filled : null;
   for (const field of projected) {
     const answer = matchingAnswer(field);
     if (!answer) continue;
     if (field.choice) {
       const picked = selectedOptions(field, answer);
-      if (field.editor.empty() && picked.length && field.editor.apply(picked)) filled.push({id: field.id});
+      if (field.editor.empty() && picked.length && field.editor.apply(picked)) {
+        retryFilled?.add(retryAnswerKey(field, field.number));
+        filled.push({id: field.id});
+      }
       continue;
     }
     if (typeof answer.value !== "string" || (!undo && !answer.value.trim())) continue;
@@ -1461,6 +2293,7 @@
     } else if (undo || !field.editor.empty()) continue;
     if (answer.value.length > field.maxLength) continue;
     field.editor.write(answer.value);
+    retryFilled?.add(retryAnswerKey(field, field.number));
     if (site !== "classviva" || field.editor.read() === answer.value) {
       filled.push({id: field.id, previous});
     }

@@ -106,6 +106,40 @@ class AppUpdate {
   }
 }
 
+enum AndroidUpdatePhase { queued, active, paused, ready, failed }
+
+class AndroidUpdateStatus {
+  AndroidUpdateStatus(this.update, this.phase, this.received);
+
+  factory AndroidUpdateStatus.fromChannel(Map<String, dynamic> state) {
+    final data =
+        jsonDecode(state['metadata'] as String) as Map<String, dynamic>;
+    return AndroidUpdateStatus(
+      AppUpdate(
+        data['version'] as String,
+        data['notes'] as String,
+        _https(data['url']),
+        data['size'] as int,
+        data['sha256'] as String,
+        data['build'] as int,
+      ),
+      AndroidUpdatePhase.values.byName(state['phase'] as String),
+      state['received'] as int,
+    );
+  }
+
+  final AppUpdate update;
+  final AndroidUpdatePhase phase;
+  final int received;
+
+  bool get inProgress =>
+      phase == AndroidUpdatePhase.queued ||
+      phase == AndroidUpdatePhase.active ||
+      phase == AndroidUpdatePhase.paused;
+
+  double get progress => (received / update.size).clamp(0.0, 1.0);
+}
+
 class AppUpdater {
   AppUpdater({Uri? site, HttpClient Function()? client})
     : site = site ?? Uri.parse(_site),
@@ -160,9 +194,8 @@ class AppUpdater {
     }
   }
 
-  Future<File> download(
+  Future<File> downloadWindows(
     AppUpdate update,
-    InstalledRelease installed,
     void Function(double) onProgress,
   ) async {
     final cache = await getTemporaryDirectory();
@@ -172,12 +205,11 @@ class AppUpdater {
     await downloads.create(recursive: true);
     // A separate staging directory also lets a Windows helper own one download.
     final staging = await downloads.createTemp('update-');
-    final extension = installed.os == 'android' ? 'apk' : 'zip';
     final partial = File.fromUri(staging.uri.resolve('download.part'));
     try {
       await saveVerified(update, partial, onProgress);
       return await partial.rename(
-        File.fromUri(staging.uri.resolve('update.$extension')).path,
+        File.fromUri(staging.uri.resolve('update.zip')).path,
       );
     } catch (_) {
       await discard(staging);
@@ -231,11 +263,30 @@ class AppUpdater {
     }
   }
 
-  Future<bool> installAndroid(File file, int build) async {
-    return (await _channel.invokeMethod<bool>('installApk', {
-      'path': file.path,
-      'build': build,
-    }))!;
+  Future<AndroidUpdateStatus?> androidUpdateStatus() async {
+    final state = await _channel.invokeMapMethod<String, dynamic>(
+      'androidUpdateStatus',
+    );
+    return state == null ? null : AndroidUpdateStatus.fromChannel(state);
+  }
+
+  Future<AndroidUpdateStatus> downloadAndroid(AppUpdate update) async {
+    final state = await _channel.invokeMapMethod<String, dynamic>(
+      'downloadAndroidUpdate',
+      jsonEncode({
+        'version': update.version,
+        'notes': update.notes,
+        'url': update.url.toString(),
+        'size': update.size,
+        'sha256': update.sha256,
+        'build': update.build,
+      }),
+    );
+    return AndroidUpdateStatus.fromChannel(state!);
+  }
+
+  Future<bool> installAndroid(int build) async {
+    return (await _channel.invokeMethod<bool>('installApk', {'build': build}))!;
   }
 
   Future<void> startWindowsInstaller(File file) async {

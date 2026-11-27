@@ -149,12 +149,14 @@ class SiteSync {
   const SiteSync({
     this.timetable,
     this.work = const [],
+    this.catalog = const [],
     this.failures = 0,
     this.workCount = 0,
     this.excludedWork = const {},
   });
   final Timetable? timetable;
   final List<Work> work;
+  final List<Work> catalog;
   final int failures;
   final int workCount;
   final Set<String> excludedWork;

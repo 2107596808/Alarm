@@ -1,10 +1,10 @@
-import 'dart:convert';
-
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'answer.dart';
 import 'materials.dart';
+import 'study.dart';
 
 const _sampleTitle = '端午节补充阅读 · Smithsonian Magazine';
 const _sampleChapter = 'Unit 3 · Holidays and Traditions · Text B';
@@ -14,11 +14,13 @@ class MaterialsPage extends StatefulWidget {
     super.key,
     required this.library,
     required this.courseId,
+    required this.readAiSettings,
     this.courseTitle,
   });
 
   final MaterialLibrary library;
   final String courseId;
+  final Future<AiSettings?> Function() readAiSettings;
   final String? courseTitle;
 
   @override
@@ -29,6 +31,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
   List<CourseMaterial> materials = [];
   bool busy = false;
   String? error;
+  String? notice;
 
   @override
   void initState() {
@@ -41,6 +44,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
     setState(() {
       busy = true;
       error = null;
+      notice = null;
     });
     try {
       await change?.call();
@@ -62,7 +66,17 @@ class _MaterialsPageState extends State<MaterialsPage> {
     try {
       file = await openFile(
         acceptedTypeGroups: const [
-          XTypeGroup(label: '课程资料', extensions: ['pdf', 'txt', 'md']),
+          XTypeGroup(
+            label: '课程资料',
+            extensions: ['pdf', 'docx', 'pptx', 'txt', 'md'],
+            mimeTypes: [
+              'application/pdf',
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+              'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+              'text/plain',
+              'text/markdown',
+            ],
+          ),
         ],
       );
     } catch (_) {
@@ -74,26 +88,48 @@ class _MaterialsPageState extends State<MaterialsPage> {
   }
 
   Future<void> _add([XFile? file]) async {
+    final ext = file?.name.split('.').last.toLowerCase();
+    final settings = const {'pdf', 'docx', 'pptx'}.contains(ext)
+        ? await widget.readAiSettings().onError((_, _) => null)
+        : null;
+    if (!mounted) return;
     final selected = await showDialog<_MaterialInput>(
       context: context,
-      builder: (_) => _MaterialEditor(file: file),
+      builder: (_) =>
+          _MaterialEditor(file: file, canRecognize: settings?.vision == true),
     );
     if (!mounted || selected == null) return;
     await _update(() async {
-      final List<MaterialExcerpt> excerpts;
-      if (file == null) {
-        excerpts = textExcerpts(selected.text);
-      } else {
-        if (await file.length() > materialFileLimit) {
-          throw const MaterialProblem('文件超过 32 MB，请按章节分开导入。');
+      if (file != null && await file.length() > materialFileLimit) {
+        throw const MaterialProblem('文件超过 32 MB，请按章节分开导入。');
+      }
+      final content = file == null
+          ? MaterialContent(textExcerpts(selected.text), [])
+          : await readMaterialFile(
+              await file.readAsBytes(),
+              ext!,
+              imageLimit: selected.recognize ? 18 : 0,
+              isCurrent: () => mounted,
+            );
+      final excerpts = [...content.excerpts];
+      final issues = [?content.notice];
+      if (settings != null) {
+        for (final page in content.images) {
+          if (!mounted) return;
+          try {
+            excerpts.addAll(await recognizeMaterialImage(settings, page));
+          } on MaterialProblem catch (problem) {
+            issues.add(problem.message);
+          } catch (_) {
+            issues.add('${page.location}识别失败。');
+          }
         }
-        final bytes = await file.readAsBytes();
-        final ext = file.name.split('.').last.toLowerCase();
-        excerpts = switch (ext) {
-          'pdf' => await pdfExcerpts(bytes),
-          'txt' || 'md' => textExcerpts(utf8.decode(bytes)),
-          _ => throw const MaterialProblem('请选择 PDF、UTF-8 TXT 或 Markdown 文件。'),
-        };
+      }
+      if (!mounted) return;
+      if (excerpts.isEmpty && issues.isNotEmpty) {
+        throw MaterialProblem(
+          '${issues.join('。')}。${selected.recognize ? '可按章节分开导入。' : '可在导入时开启扫描页和插图识别。'}',
+        );
       }
       await widget.library.add(
         widget.courseId,
@@ -101,6 +137,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
         chapter: selected.chapter,
         excerpts: excerpts,
       );
+      if (issues.isNotEmpty) notice = issues.join('。');
     });
   }
 
@@ -156,7 +193,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  '支持有文字层的 PDF、UTF-8 TXT、Markdown 和摘录。AI 填答时只发送匹配到的片段。',
+                  '可导入 PDF、DOCX、PPTX、UTF-8 TXT、Markdown 或摘录。AI 填答时会使用匹配到的片段。',
                 ),
                 const SizedBox(height: 16),
                 Wrap(
@@ -181,8 +218,12 @@ class _MaterialsPageState extends State<MaterialsPage> {
                   ],
                 ),
                 const SizedBox(height: 14),
-                if (busy) const LinearProgressIndicator(),
+                if (busy) ...[
+                  const LinearProgressIndicator(),
+                  const Text('正在准备课程资料…'),
+                ],
                 if (error != null) Text(error!),
+                if (notice != null) Text(notice!),
                 if (!busy && error == null && materials.isEmpty)
                   const Text('这门课程还没有资料。'),
                 for (final material in materials)
@@ -211,11 +252,17 @@ class _MaterialsPageState extends State<MaterialsPage> {
   }
 }
 
-typedef _MaterialInput = ({String title, String chapter, String text});
+typedef _MaterialInput = ({
+  String title,
+  String chapter,
+  String text,
+  bool recognize,
+});
 
 class _MaterialEditor extends StatefulWidget {
-  const _MaterialEditor({this.file});
+  const _MaterialEditor({this.file, required this.canRecognize});
   final XFile? file;
+  final bool canRecognize;
 
   @override
   State<_MaterialEditor> createState() => _MaterialEditorState();
@@ -226,6 +273,7 @@ class _MaterialEditorState extends State<_MaterialEditor> {
   final chapter = TextEditingController();
   final text = TextEditingController();
   final form = GlobalKey<FormState>();
+  bool recognize = false;
 
   @override
   void dispose() {
@@ -271,6 +319,14 @@ class _MaterialEditorState extends State<_MaterialEditor> {
                 validator: (value) => value!.trim().isEmpty ? '请粘贴摘录' : null,
               ),
             ],
+            if (widget.canRecognize)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('识别扫描页和插图'),
+                subtitle: const Text('将选中的资料图片发送到 AI 配置中的图片模型，每份最多 18 张。'),
+                value: recognize,
+                onChanged: (value) => setState(() => recognize = value),
+              ),
           ],
         ),
       ),
@@ -287,6 +343,7 @@ class _MaterialEditorState extends State<_MaterialEditor> {
               title: title.text,
               chapter: chapter.text,
               text: text.text,
+              recognize: recognize,
             ));
           }
         },
