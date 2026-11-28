@@ -1,6 +1,6 @@
 (request, {
   site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
-  editPath, reviewPath, unipusStatus, unipusParts, visible, fingerprint, verify
+  editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, visible, fingerprint, verify
 }) => {
   function nodes(root, selector) {
     return [...(root?.querySelectorAll(selector) ?? [])].filter(visible);
@@ -134,17 +134,37 @@
     const params = new URLSearchParams(doc.location.search);
     const quiz = quizPage(doc);
     const task = params.get('jobid')?.trim();
+    const chapterTask = task && !/^(?:0|null|undefined)$/i.test(task);
     const panel = doc.querySelector('#RightCon');
     if (!quiz || !visible(panel)) return null;
     const form = panel.querySelector('form#form1');
-    const attempt = params.get('workAnswerId') || formValue(form, 'workAnswerId');
+    const attempt = params.get('workAnswerId') || formValue(form, 'workAnswerId') ||
+      doc.querySelector('input#workAnswerId')?.value;
     if (!/^\d{1,20}$/.test(attempt ?? '')) return null;
-    const page = {key: `chaoxing:${quiz.quizKey}:${quiz.slot}`, attempt,
+    const page = {key: `chaoxing:${quiz.quizKey}:${quiz.slot}`, attempt, quiz,
       title: text(panel.querySelector('.ceyan_name h3'), 180)};
+    const popup = one(doc, '#workpop') ??
+      (request?.key && doc.studyAlarmWorksheetSubmit ? one(document, '#workpop') : null);
+    const notice = text(popup?.querySelector('#popcontent'));
+    const popupActions = {confirm: one(popup, '#popok'), cancel: one(popup, '#popno')};
+    const previousToast = doc.studyAlarmWorksheetToast;
+    const toast = request?.poll ? one(doc, '#dialogToast', node =>
+      (node !== previousToast?.node || text(node) !== previousToast?.message) &&
+      (node.querySelector('.popicon img[src*="/wrong.png"]') ||
+        /失败|异常|请刷新|已截止|次数|字数|不允许|无法/.test(text(node)))) : null;
+    const failure = text(toast);
     if (doc.location.pathname === editPath) {
-      if (!task || /^(?:0|null|undefined)$/i.test(task) || !visible(form)) return null;
-      if (one(doc, '#verifyCodeWin, #verifyCodeTipWin')) {
+      if (!chapterTask || !visible(form) ||
+          request?.transition === 'editor' && doc.readyState === 'loading') return null;
+      if (nodes(doc, '#verifyCodeWin, #verifyCodeTipWin').length) {
         return {...page, phase: 'blocked', scope: form, message: '超星要求完成验证码验证。'};
+      }
+      if (notice && /(?:确认|确定)\s*(?:要\s*)?提交/.test(notice)) {
+        return {...page, phase: 'confirm', scope: popup, message: notice, actions: popupActions};
+      }
+      if (notice && request?.transition === 'review' && /任务点|未达|返回章节/.test(notice)) {
+        return {...page, phase: 'receipt', scope: popup, message: notice,
+          actions: {review: popupActions.cancel}};
       }
       const confirm = one(doc, '#confirmSubWin');
       if (confirm) {
@@ -152,12 +172,8 @@
           actions: {confirm: one(confirm, 'a[onclick^="submitCheckTimes("]'),
             cancel: one(confirm, '#nextFocusButton, .btnGray_1[onclick^="hideWindow("]')}};
       }
-      const popup = one(doc, '#workpop') ?? one(document, '#workpop');
-      const notice = text(popup?.querySelector('#popcontent'));
-      if (notice && /任务点|未达|返回章节/.test(notice) && !/确认提交/.test(notice)) {
-        return {...page, phase: 'receipt', scope: popup, message: notice,
-          actions: {review: one(popup, '#popno')}};
-      }
+      if (failure) return {...page, phase: 'blocked', scope: toast, message: failure, rejected: true};
+      if (notice) return {...page, phase: 'blocked', scope: popup, message: notice};
       const submit = post(form, doc, '/mooc-ans/work/addStudentWorkNewWeb') ||
           post(form, doc, '/mooc-ans/work/addStudentWorkNewWebV2')
         ? one(panel, 'a.btnSubmit[onclick^="btnBlueSubmit("], form#form1 button.btnSubmit',
@@ -166,6 +182,11 @@
     }
     if (doc.location.pathname !== reviewPath) return null;
     const published = readPublishedReview(doc);
+    if (chapterTask && notice && /(?:确认|确定)\s*(?:要\s*)?重做/.test(notice)) {
+      return {...page, phase: 'redoConfirm', scope: popup, message: notice, published,
+        actions: popupActions};
+    }
+    if (failure) return {...page, phase: 'blocked', scope: toast, message: failure, rejected: true};
     const rawScore = text(panel.querySelector('.DividerBox .achievement, .ceyan_name .achievement'), 120);
     const score = scoreNumber(rawScore);
     const maxScore = text(panel.querySelector('.ceyan_name')).match(/满分\s*[:：]?\s*(\d+(?:\.\d+)?)/)?.[1];
@@ -201,6 +222,8 @@
     return {...page, phase: 'review', scope: panel,
       score: score ? maxScore ? `${score} / ${maxScore}` : `${score} 分` : rawScore,
       message, rows, published,
+      actions: {redo: chapterTask && published?.remaining !== 0
+        ? one(panel, retryControls, retryControl) : null},
       summary: published?.attempt ? [{label: '作答次数', value: `第 ${published.attempt} 次`}] : []};
   }
 
@@ -254,10 +277,12 @@
     }};
   }
 
-  const candidates = (site === 'chaoxing' ? visibleQuizDocuments() : documents).flatMap(({doc}) => {
+  const candidates = (site === 'chaoxing' ? visibleQuizDocuments({all: !!request?.key}) : documents).flatMap(({doc}) => {
     const page = site === 'chaoxing' ? chaoxing(doc) : site === 'classviva' ? moodle(doc) : unipus(doc);
-    if (!page || request?.key && page.key !== request.key ||
-        request?.attempt && page.attempt !== request.attempt) return [];
+    if (!page || request?.key && page.key !== request.key) return [];
+    if (request?.attempt && page.attempt !== request.attempt &&
+        (request.action || !request.instance || page.quiz?.instance === request.instance ||
+          page.phase !== request.transition)) return [];
     const source = worksheetBinding(doc, page.scope).worksheetInstance;
     if (request?.source && (page.phase !== 'editor' || request.source !== source)) return [];
     const editorText = site === 'unipus' && page.phase === 'editor'
@@ -274,6 +299,11 @@
     if (!request.key || !request.ticket || tickets[request.action] !== request.ticket ||
         page.version !== request.version || !available(actions[request.action])) return false;
     if (verify && (page.phase !== 'editor' || !verify(page.source))) return false;
+    if (site === 'chaoxing') {
+      const toast = one(doc, '#dialogToast');
+      doc.studyAlarmWorksheetToast = {node: toast, message: text(toast)};
+      if (request.action === 'submit') doc.studyAlarmWorksheetSubmit = true;
+    }
     actions[request.action].click();
     return true;
   }

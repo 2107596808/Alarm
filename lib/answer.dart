@@ -182,6 +182,7 @@ class DraftAnswer {
     this.transcriptCitations = const [],
     this.chosenOptions = const [],
     this.publishedOptions = const [],
+    this.usesPublishedChoiceLetters = false,
     this.previousValue,
   });
   final Blank blank;
@@ -195,6 +196,7 @@ class DraftAnswer {
   final List<TranscriptCitation> transcriptCitations;
   final List<ChoiceOption> chosenOptions;
   final List<String> publishedOptions;
+  final bool usesPublishedChoiceLetters;
   final String? previousValue;
 
   Map<String, Object> toJson() => {

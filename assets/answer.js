@@ -501,10 +501,10 @@
       params.get(name) === work || doc.querySelector(`input[name="${name}"]`)?.value === work);
   }
 
-  function visibleQuizDocuments() {
+  function visibleQuizDocuments({all = false} = {}) {
     const quizzes = documents.filter(({doc}) => workPages.has(doc.location.pathname) &&
       visible(doc.querySelector('#RightCon')) && matchesQuiz(doc));
-    if (targetQuizKey || quizzes.length < 2) return quizzes;
+    if (all || targetQuizKey || quizzes.length < 2) return quizzes;
     function visibleHeight(doc) {
       let frame = doc.defaultView.frameElement;
       const panel = doc.querySelector('#RightCon').getBoundingClientRect();
@@ -1044,27 +1044,23 @@
       empty: () => !answer.value.trim(),
       selected: () => hiddenSelection(answer.value, options, judgment),
       apply(selected, replace = false) {
-        const desired = selected.map(option => option.key);
-        const previous = replace ? hiddenSelection(answer.value, options, judgment) : [];
-        if (previous === null) return false;
-        const changes = type === 1 && replace
-          ? options.filter(option => previous.includes(option.key) !== desired.includes(option.key))
-          : selected;
+        const desired = new Set(selected.map(option => option.key));
+        const previous = hiddenSelection(answer.value, options, judgment);
+        if (previous === null || (!replace && previous.length !== 0)) return false;
         const expected = new Set(previous);
+        const changes = type === 1 && replace
+          ? options.filter(option => expected.has(option.key) !== desired.has(option.key))
+          : selected;
         for (const option of changes) {
-          if (!question.contains(option.control) || !unipusClickable(option.control)) return false;
-          const before = answer.value;
-          option.control.click();
-          if (!replace) {
-            if (!answer.value.trim() || answer.value === before) return false;
-            continue;
-          }
+          if (!answer.isConnected || answer.disabled || !question.isConnected ||
+              !question.contains(option.control) || !unipusClickable(option.control)) return false;
           if (type !== 1) expected.clear();
-          if (desired.includes(option.key)) expected.add(option.key);
+          if (desired.has(option.key)) expected.add(option.key);
           else expected.delete(option.key);
+          option.control.click();
           if (!sameSelection(hiddenSelection(answer.value, options, judgment), expected)) return false;
         }
-        return true;
+        return answer.isConnected && sameSelection(hiddenSelection(answer.value, options, judgment), desired);
       }
     });
   }
@@ -1273,7 +1269,7 @@
   function readWorksheetFlow(verify) {
     return worksheetFlow(flow, {
       site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
-      editPath, reviewPath, unipusStatus, unipusParts, visible, fingerprint, verify
+      editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, visible, fingerprint, verify
     });
   }
   if (operation === 'worksheetFlow' && !answers && typeof worksheetFlow === 'function') {

@@ -41,6 +41,10 @@ Future<InAppWebViewController> _open(
 }) async {
   final profile = await Directory.systemTemp.createTemp('study-worksheet-');
   final session = await SchoolSession.open(profile);
+  final store = aiPort == null
+      ? StudyStore(supportDirectory: profile)
+      : (PreviewStore(aiPort, supportDirectory: profile)..vision = vision);
+  await store.open();
   final browser = Completer<InAppWebViewController>();
   await tester.pumpWidget(
     MaterialApp(
@@ -49,10 +53,7 @@ Future<InAppWebViewController> _open(
         entry: entry,
         preferWorksheet: preferWorksheet,
         targetQuizKey: targetQuizKey,
-        store: aiPort == null
-            ? StudyStore(supportDirectory: profile)
-            : (PreviewStore(aiPort, supportDirectory: profile)
-                ..vision = vision),
+        store: store,
         environment: session.environment,
         onBrowserCreated: browser.complete,
         interceptRequest: (request) async =>
@@ -282,38 +283,58 @@ void registerWorksheetTests() {
     );
   }
 
-  testWidgets('统一提交超星章节任务点，原生确认后显示本次成绩和逐题分数', (tester) async {
-    final entry = Uri.https(
-      'mooc1.chaoxing.com',
-      '/ananas/modules/work/index.html',
-    );
-    final parameters = {
-      'courseId': '1',
-      'classId': '2',
-      'knowledgeid': '3',
-      'oldWorkId': '4',
-      'workId': '5',
-      'workAnswerId': '6',
-      'jobid': '7',
-    };
-    final work = entry.replace(
-      path: '/mooc-ans/work/doHomeWorkNew',
-      queryParameters: parameters,
-    );
-    final review = work.replace(
-      path: '/mooc-ans/work/selectWorkQuestionYiPiYue',
-    );
-    final other = review.replace(
-      queryParameters: {...parameters, 'oldWorkId': '88'},
-    );
-    final browser = await _open(tester, Site.chaoxing, entry, {
-      entry:
-          '''
-        <iframe src="$work" style="height:450px;width:98%"></iframe>
-        <iframe src="$other" style="height:110px;width:98%"></iframe>
-      ''',
-      work:
-          '''
+  for (final popup in ['章节外层', '测验内层', '旧版确认框']) {
+    testWidgets('统一提交超星章节任务点，$popup 确认后显示成绩和重做次数', (tester) async {
+      final topPopup = popup == '章节外层';
+      final legacy = popup == '旧版确认框';
+      final entry = Uri.https(
+        'mooc1.chaoxing.com',
+        '/ananas/modules/work/index.html',
+      );
+      final parameters = {
+        'courseId': '1',
+        'classId': '2',
+        'knowledgeid': '3',
+        'oldWorkId': '4',
+        'workId': '5',
+        'workAnswerId': '6',
+        'jobid': '7',
+      };
+      final work = entry.replace(
+        path: '/mooc-ans/work/doHomeWorkNew',
+        queryParameters: parameters,
+      );
+      final review = work.replace(
+        path: '/mooc-ans/work/selectWorkQuestionYiPiYue',
+        queryParameters: {...parameters, 'workAnswerId': '12'},
+      );
+      final other = review.replace(
+        queryParameters: {...parameters, 'workAnswerId': '99'},
+      );
+      final retry = work.replace(
+        queryParameters: {...parameters, 'workAnswerId': '13'},
+      );
+      const workPopup = '''
+        <div id="workpop" class="maskDiv" style="display:none">
+          <p id="popcontent"></p>
+          <a id="popok" href="javascript:;" role="button">确定</a>
+          <a id="popno" href="javascript:;" role="button">取消</a>
+        </div>
+        <script>
+          function workPop(message, accept, cancel, onAccept, onCancel) {
+            const popup = document.querySelector('#workpop');
+            popup.querySelector('#popcontent').textContent = message;
+            const ok = popup.querySelector('#popok');
+            const no = popup.querySelector('#popno');
+            ok.textContent = accept;
+            no.textContent = cancel;
+            ok.onclick = () => { onAccept?.(); popup.style.display = 'none'; };
+            no.onclick = () => { onCancel?.(); popup.style.display = 'none'; };
+            popup.style.display = 'block';
+          }
+        </script>
+      ''';
+      const editor = '''
         <div id="RightCon"><div class="ceyan_name"><h3>章节任务点</h3></div>
           <form id="form1" method="post" action="addStudentWorkNewWeb">
             <div class="TiMu" data="2">
@@ -323,55 +344,133 @@ void registerWorksheetTests() {
           </form>
           <a class="btnSubmit" href="javascript:void(0)" onclick="btnBlueSubmit()">提交</a>
         </div>
-        <div id="confirmSubWin" hidden>
-          <p id="tipContent">确认提交？</p>
-          <a href="javascript:void(0)" onclick="submitCheckTimes()">确定</a>
-          <button id="nextFocusButton" onclick="this.parentElement.hidden=true;">取消</button>
-        </div>
-        <script>
-          function btnBlueSubmit(){document.querySelector('#confirmSubWin').hidden=false;}
-          function submitCheckTimes(){
-            top.submitted=(top.submitted ?? 0)+1;
-            top.given=document.querySelector('#answerEditor1').value;
-            location.href=${jsonEncode('$review')};
-          }
-        </script>
-      ''',
-      review: '''
-        <div id="RightCon"><div class="ceyan_name"><h3>章节任务点</h3></div>
-          <div class="DividerBox"><span class="ans_number">第2次作答</span>
-            <span class="achievement">本次成绩<i>10</i>分</span></div>
-          <div class="TiMu" data="2">
-            <div class="Zy_TItle"><i class="fl">1</i><div>Complete the sentence.（16.0分）</div></div>
-            <div class="newAnswerScore"><span class="scoreNum">10.0</span>分</div>
-            <div class="CorrectOrNot"><span class="marking_dui"></span></div>
+      ''';
+      final browser = await _open(tester, Site.chaoxing, entry, {
+        entry:
+            '''
+          ${topPopup ? workPopup : ''}
+          <iframe src="$work" style="height:450px;width:98%"></iframe>
+          <iframe src="$other" style="height:110px;width:98%"></iframe>
+        ''',
+        work:
+            '''
+          $editor
+          $workPopup
+          <div id="confirmSubWin" hidden>
+            <p id="tipContent">确认提交？</p>
+            <a href="javascript:void(0)" onclick="submitCheckTimes()">确定</a>
+            <button id="nextFocusButton" onclick="this.parentElement.hidden=true;">取消</button>
           </div>
-        </div>
-      ''',
-      other: '<div id="RightCon"><div class="DividerBox"><span class="achievement">本次成绩99分</span></div></div>',
+          <script>
+            const showWorkPop = ${topPopup ? 'top.workPop' : 'workPop'};
+            function btnBlueSubmit() {
+              setTimeout(() => {
+                if (document.querySelector('#answerEditor1').value === 'too long') {
+                  const toast = document.createElement('div');
+                  toast.id = 'dialogToast';
+                  toast.textContent = '提交失败，简答题字数超出范围！';
+                  document.body.append(toast);
+                  setTimeout(() => toast.remove(), 2000);
+                  return;
+                }
+                ${legacy ? "document.querySelector('#confirmSubWin').hidden = false" : "showWorkPop('您还有未做完的填空题，确认提交吗？', '提交', '取消', submitCheckTimes)"};
+              }, 60);
+            }
+            function submitCheckTimes() {
+              top.submitted = (top.submitted ?? 0) + 1;
+              top.given = document.querySelector('#answerEditor1').value;
+              const review = () => location.href = ${jsonEncode('$review')};
+              ${topPopup ? "setTimeout(() => showWorkPop('未达到及格线，请重做', '确定', '取消', () => top.left = true, review), 60)" : 'review()'};
+            }
+          </script>
+        ''',
+        review:
+            '''
+          $workPopup
+          <div id="RightCon"><div class="ceyan_name"><h3>章节任务点</h3></div>
+            <div class="DividerBox"><span class="ans_number">第2次作答</span>
+              <span class="achievement">本次成绩<i>10</i>分</span>
+              ${legacy ? '' : '<span>还可重做 ${topPopup ? 1 : 0} 次</span>'}</div>
+            <a href="javascript:;" onclick="redoTest()">重做</a>
+            <div class="TiMu" data="2">
+              <div class="Zy_TItle"><i class="fl">1</i><p>Complete the sentence.（16.0分）</p></div>
+              <div class="newAnswerScore"><span class="scoreNum">10.0</span>分</div>
+              <div class="CorrectOrNot"><span class="marking_dui"></span></div>
+              <div class="correctAnswerBx"><div class="correctAnswer"><span>第一空：</span><p>published answer</p></div></div>
+            </div>
+          </div>
+          <script>
+            function redoTest() {
+              workPop('之前答题内容会保留，确认重做？', '确定', '取消', () => {
+                top.restarted = (top.restarted ?? 0) + 1;
+                setTimeout(() => location.href = ${jsonEncode('$retry')}, 550);
+              });
+            }
+          </script>
+        ''',
+        other: '<div id="RightCon"><div class="DividerBox"><span class="achievement">本次成绩99分</span></div></div>',
+        retry: editor,
+      });
+      await _startWorksheet(tester);
+      final field = find.byType(TextFormField);
+      Future<void> submit() async {
+        await _press(tester, '提交作答');
+        await _press(tester, '确认提交');
+      }
+
+      if (topPopup) {
+        await tester.enterText(field, 'too long');
+        await submit();
+        await _until(
+          tester,
+          () => find.text('提交失败，简答题字数超出范围！').evaluate().isNotEmpty,
+          '原站校验错误',
+        );
+        await _press(tester, '继续作答');
+        expect(await _read(browser, 'window.submitted ?? 0'), 0);
+      }
+      await tester.enterText(field, 'my answer');
+      await submit();
+      await _press(tester, '取消提交');
+      await _until(tester, () => field.evaluate().isNotEmpty, '取消后返回作答');
+      expect(find.text('my answer'), findsOneWidget);
+      expect(await _read(browser, 'window.submitted ?? 0'), 0);
+      await submit();
+      await _press(tester, '确认平台提示并提交');
+      if (topPopup) await _press(tester, '查看本次成绩');
+      await _until(
+        tester,
+        () => find.text('本次得分 10 分').evaluate().isNotEmpty,
+        '测验成绩',
+      );
+      expect(await _read(browser, 'window.given'), 'my answer');
+      expect(await _read(browser, 'window.submitted'), 1);
+      expect(await _read(browser, 'window.left ?? false'), false);
+      expect(find.text('部分正确'), findsOneWidget);
+      expect(find.text('10.0 / 16.0'), findsOneWidget);
+      expect(find.textContaining('99 分'), findsNothing);
+      final remaining = legacy ? '剩余重做次数待确认' : '剩余重做 ${topPopup ? 1 : 0} 次';
+      expect(find.text(remaining), findsOneWidget);
+      if (!topPopup) {
+        expect(find.text('重做'), legacy ? findsOneWidget : findsNothing);
+        return;
+      }
+      await _press(tester, '重做');
+      await _press(tester, '返回批阅');
+      await _until(
+        tester,
+        () => find.text(remaining).evaluate().isNotEmpty,
+        '原批阅页',
+      );
+      expect(await _read(browser, 'window.restarted ?? 0'), 0);
+      await _press(tester, '重做');
+      await _press(tester, '确认重做');
+      await _until(tester, () => field.evaluate().isNotEmpty, '重做后打开统一作答');
+      expect(find.text('published answer'), findsOneWidget);
+      expect(await _read(browser, 'window.restarted'), 1);
+      expect(await _read(browser, 'window.submitted'), 1);
     });
-    await _startWorksheet(tester);
-    await tester.enterText(find.byType(TextFormField), 'my answer');
-    await _press(tester, '提交作答');
-    await _press(tester, '确认提交');
-    await _until(
-      tester,
-      () => find.text('确认平台提示并提交').evaluate().isNotEmpty,
-      '超星确认',
-    );
-    expect(await _read(browser, 'window.submitted ?? 0'), 0);
-    await _press(tester, '确认平台提示并提交');
-    await _until(
-      tester,
-      () => find.text('本次得分 10 分').evaluate().isNotEmpty,
-      '测验成绩',
-    );
-    expect(await _read(browser, 'window.given'), 'my answer');
-    expect(await _read(browser, 'window.submitted'), 1);
-    expect(find.text('部分正确'), findsOneWidget);
-    expect(find.text('10.0 / 16.0'), findsOneWidget);
-    expect(find.textContaining('99 分'), findsNothing);
-  });
+  }
 
   testWidgets('统一提交 U校园必修，用提交入口并显示答题小结', (tester) async {
     final entry = Uri.https(
@@ -557,6 +656,119 @@ void registerWorksheetTests() {
       '旧测验草稿拒写',
     );
     expect(await _read(browser, picked), ['a']);
+  });
+
+  testWidgets('超星公布字母的多选答案可在原站和统一作答中核对填入', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-letters-');
+    final session = await SchoolSession.open(profile);
+    final store = StudyStore(supportDirectory: profile);
+    await store.open();
+    final review = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/selectWorkQuestionYiPiYue',
+      {'courseId': '11', 'classId': '22', 'knowledgeid': '33', 'workId': '44'},
+    );
+    final work = review.replace(path: '/mooc-ans/work/doHomeWorkNew');
+    const stem = '<div class="Zy_TItle">Choose all examples.</div>';
+    final rows = 'ABCDEFGH'
+        .split('')
+        .map(
+          (letter) =>
+              '''
+            <li onclick="toggle('$letter')">
+              <span class="answerBg">$letter</span><p>Example $letter</p>
+            </li>''',
+        )
+        .join();
+    final pages = {
+      review:
+          '''
+        <div id="RightCon"><div class="TiMu" id="question100" data="1">
+          $stem<div class="correctAnswer">正确答案：BCEH</div>
+        </div></div>
+      ''',
+      work:
+          '''
+        <div id="RightCon"><form id="form1" onsubmit="submissions++; return false">
+          <div class="TiMu" id="question100" data="1">
+            $stem<input type="hidden" name="answer100" id="answer100">
+            <ul class="Zy_ulTop">$rows</ul>
+          </div><button type="submit">提交</button>
+        </form></div>
+        <script>
+          window.submissions = 0;
+          function toggle(letter) {
+            const input = document.querySelector('#answer100');
+            const selected = new Set(input.value);
+            if (!selected.delete(letter)) selected.add(letter);
+            input.value = [...selected].sort().join('');
+          }
+        </script>
+      ''',
+    };
+    final created = Completer<InAppWebViewController>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.chaoxing,
+          entry: review,
+          store: store,
+          environment: session.environment,
+          readPublishedAnswers: true,
+          targetQuizKey: '11:22:33:44',
+          onBrowserCreated: created.complete,
+          interceptRequest: (request) async =>
+              localPage(pages[request.url.uriValue]),
+        ),
+      ),
+    );
+    final browser = await created.future;
+    final saved = find.text('公布答案与作答次数');
+    await _until(tester, () => saved.evaluate().isNotEmpty, '公布选项已保存');
+    expect(find.text('BCEH'), findsOneWidget);
+    await tester.tap(find.text('返回题页'));
+    await browser.loadUrl(urlRequest: URLRequest(url: WebUri('$work')));
+    const current = 'document.querySelector("#answer100")?.value';
+    await _until(
+      tester,
+      () async => await _read(browser, current) == '',
+      '作答页',
+    );
+
+    final getAnswers = find.byTooltip('获取答案');
+    final orderNotice = find.textContaining('本机只保存了选项字母 BCEH');
+    await tester.tap(getAnswers);
+    await _until(tester, () => orderNotice.evaluate().isNotEmpty, '核对四个公布选项');
+    expect(
+      find.text('B. Example B\nC. Example C\nE. Example E\nH. Example H'),
+      findsOneWidget,
+    );
+    expect(await _read(browser, current), '');
+    await tester.tap(find.text('填入原站'));
+    await _until(
+      tester,
+      () async => await _read(browser, current) == 'BCEH',
+      '四个选项写入',
+    );
+    expect(await _read(browser, 'window.submissions'), 0);
+
+    await _read(
+      browser,
+      '$current; document.querySelector("#answer100").value=""',
+    );
+    await _startWorksheet(tester);
+    await tester.tap(getAnswers);
+    await _until(tester, () => orderNotice.evaluate().isNotEmpty, '统一作答核对');
+    await tester.tap(find.text('添加到草稿'));
+    await _until(
+      tester,
+      () => find.textContaining('已添加 1 项公布答案').evaluate().isNotEmpty,
+      '公布答案进入草稿',
+    );
+    expect(await _read(browser, current), '');
+    await _write(tester, 1);
+    expect(await _read(browser, current), 'BCEH');
+    expect(await _read(browser, 'window.submissions'), 0);
   });
 
   testWidgets('统一作答 超星目录等待编辑器并读取前一测验的表格', (tester) async {

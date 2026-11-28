@@ -86,12 +86,15 @@ class PublishedChoice {
     if (text is! String || text.trim().isEmpty || text.length > 1200) {
       return null;
     }
+    if (!data.containsKey('options') && !data.containsKey('selected')) {
+      return PublishedChoice(text, const [], const []);
+    }
     final options = _keys(data['options']);
     final selected = _keys(data['selected']);
     if (options.length < 2 ||
         selected.isEmpty ||
         !selected.every(options.contains)) {
-      return PublishedChoice(text, const [], const []);
+      return null;
     }
     return PublishedChoice(text, options, selected);
   }
@@ -244,8 +247,9 @@ class PublishedReviewLibrary {
 
 AnswerPreview publishedAnswers(
   List<Blank> blanks,
-  Map<String, PublishedReview> reviews,
-) {
+  Map<String, PublishedReview> reviews, {
+  bool allowLetterMatch = false,
+}) {
   final drafts = <DraftAnswer>[];
   final skipped = <Blank, String>{};
   for (final blank in blanks) {
@@ -259,25 +263,23 @@ AnswerPreview publishedAnswers(
     if (blank.isChoice) {
       final choice = question?.choice;
       if (choice == null) continue;
-      final current = blank.options.map((option) => option.reviewKey).toSet();
+      final useLetters = allowLetterMatch && choice.selected.isEmpty;
+      final selected = useLetters
+          ? _matchChoiceLetters(blank.options, choice.text)
+          : _matchChoiceContents(blank.options, choice);
       if (blank.choiceFilled ||
-          choice.selected.isEmpty ||
-          (blank.kind != 'multiple' && choice.selected.length != 1) ||
-          blank.options.length != choice.options.length ||
-          current.length != choice.options.length ||
-          !current.containsAll(choice.options)) {
+          selected.isEmpty ||
+          (blank.kind != 'multiple' && selected.length != 1)) {
         skipped[blank] = '原站公布答案：${choice.text}。请核对当前选项。';
         continue;
       }
-      final selected = blank.options
-          .where((option) => choice.selected.contains(option.reviewKey))
-          .toList();
       drafts.add(
         DraftAnswer(
           blank,
           selected.map((option) => option.display).join('\n'),
           chosenOptions: selected,
           publishedOptions: [choice.text],
+          usesPublishedChoiceLetters: useLetters,
         ),
       );
       continue;
@@ -298,4 +300,36 @@ AnswerPreview publishedAnswers(
     );
   }
   return AnswerPreview(drafts, skipped);
+}
+
+List<ChoiceOption> _matchChoiceContents(
+  List<ChoiceOption> options,
+  PublishedChoice choice,
+) {
+  final current = options.map((option) => option.reviewKey).toSet();
+  if (options.length != choice.options.length ||
+      current.length != choice.options.length ||
+      !current.containsAll(choice.options)) {
+    return const [];
+  }
+  return options
+      .where((option) => choice.selected.contains(option.reviewKey))
+      .toList();
+}
+
+List<ChoiceOption> _matchChoiceLetters(
+  List<ChoiceOption> options,
+  String text,
+) {
+  final code = text.toUpperCase().replaceAll(RegExp(r'[\s,，、;；]+'), '');
+  if (!RegExp(r'^[A-Z]{1,26}$').hasMatch(code)) return const [];
+  final letters = code.split('').toSet();
+  final current = options.map((option) => option.label).toSet();
+  if (letters.length != code.length ||
+      current.length != options.length ||
+      !current.every(RegExp(r'^[A-Z]$').hasMatch) ||
+      !current.containsAll(letters)) {
+    return const [];
+  }
+  return options.where((option) => letters.contains(option.label)).toList();
 }

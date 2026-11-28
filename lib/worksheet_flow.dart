@@ -13,9 +13,20 @@ enum WorksheetAction {
   resume,
   review,
   allResults,
+  redo,
 }
 
-enum WorksheetPhase { editor, summary, confirm, receipt, review, blocked }
+enum WorksheetPhase {
+  editor,
+  summary,
+  confirm,
+  receipt,
+  review,
+  redoConfirm,
+  blocked,
+}
+
+typedef WorksheetQuiz = ({String key, String slot, String instance});
 
 typedef _ReviewRow = ({
   String number,
@@ -39,6 +50,8 @@ class WorksheetFlowPage {
     required this.message,
     required this.summary,
     required this.published,
+    required this.quiz,
+    required this.rejected,
   });
 
   final String key, attempt, source, version, title, score, message;
@@ -47,12 +60,15 @@ class WorksheetFlowPage {
   final List<({String label, String value})> summary;
   final List<_ReviewRow> _rows;
   final PublishedReview? published;
+  final WorksheetQuiz? quiz;
+  final bool rejected;
 
   bool supports(WorksheetAction action) => tickets.containsKey(action);
 
   Map<String, Object> toRequest([WorksheetAction? action]) => {
     'key': key,
     'attempt': attempt,
+    if (quiz case final quiz?) 'instance': quiz.instance,
     if (action != null) ...{
       'action': action.name,
       'ticket': tickets[action]!,
@@ -113,6 +129,16 @@ class WorksheetFlowPage {
       published: data['published'] is Map
           ? PublishedReview.fromJson(data['published'] as Map)
           : null,
+      quiz: switch (data['quiz']) {
+        {
+          'quizKey': final String key,
+          'slot': final String slot,
+          'instance': final String instance,
+        } =>
+          (key: key, slot: slot, instance: instance),
+        _ => null,
+      },
+      rejected: data['rejected'] == true,
     );
   }
 }
@@ -122,14 +148,14 @@ class WorksheetOutcomeView extends StatelessWidget {
     super.key,
     required this.title,
     required this.page,
-    required this.waiting,
+    required this.waitingMessage,
     required this.problem,
     required this.actions,
   });
 
   final String title;
   final WorksheetFlowPage? page;
-  final bool waiting;
+  final String? waitingMessage;
   final String? problem;
   final List<Widget> actions;
 
@@ -176,11 +202,11 @@ class WorksheetOutcomeView extends StatelessWidget {
                 fontWeight: FontWeight.w700,
               ),
             ),
-            if (waiting) ...[
+            if (waitingMessage case final message?) ...[
               const SizedBox(height: 12),
-              const LinearProgressIndicator(semanticsLabel: '正在等待平台反馈'),
+              LinearProgressIndicator(semanticsLabel: message),
               const SizedBox(height: 8),
-              const Text('正在等待平台反馈…'),
+              Text(message),
             ],
             if (problem case final message?)
               Padding(
@@ -204,6 +230,15 @@ class WorksheetOutcomeView extends StatelessWidget {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
+                ),
+              if (result.quiz != null &&
+                  (review || result.phase == WorksheetPhase.redoConfirm))
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(switch (result.published?.progress.remaining) {
+                    final int remaining => '剩余重做 $remaining 次',
+                    _ => '剩余重做次数待确认',
+                  }),
                 ),
               if (result.message.isNotEmpty)
                 Padding(

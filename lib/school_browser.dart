@@ -126,8 +126,10 @@ class _WorksheetSubmission {
   final WorksheetFlowPage origin;
   final String title;
   WorksheetFlowPage? page;
-  bool waiting = false;
+  String? waitingMessage;
+  bool get waiting => waitingMessage != null;
   bool sentForGrading = false;
+  _ChaoxingRedo? redo;
   int? httpStatus;
   String? problem;
 }
@@ -1031,12 +1033,19 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     String? quizKey,
     WorksheetFlowPage? page,
     WorksheetAction? action,
+    WorksheetPhase? transition,
     List<WorksheetDraft>? drafts,
+    bool poll = false,
     bool currentPage = true,
   }) => _operate(browser, {
     'operation': 'worksheetFlow',
     'targetQuizKey': ?quizKey,
-    'flow': {...?page?.toRequest(action), 'source': ?source},
+    'flow': {
+      ...?page?.toRequest(action),
+      'source': ?source,
+      'transition': ?transition?.name,
+      if (poll) 'poll': true,
+    },
     if (drafts != null)
       'answers': drafts.map((draft) => draft.toSubmissionCheck()).toList(),
   }, currentPage: currentPage).timeout(const Duration(seconds: 5));
@@ -1065,6 +1074,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   Future<void> _openWorksheet({
     bool fromCatalog = false,
     Duration? readTimeout,
+    WorksheetFlowPage? editor,
   }) async {
     final browser = controller;
     if (browser == null ||
@@ -1078,10 +1088,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     final page = currentPage;
     final request = _beginAnswer(stage: _AnswerStage.worksheet);
     final elapsed = Stopwatch()..start();
+    final targetQuizKey = editor?.quiz?.key;
     final waitForChapterEditor =
+        editor != null ||
         fromCatalog &&
-        widget.site == Site.chaoxing &&
-        widget.targetQuizKey != null;
+            widget.site == Site.chaoxing &&
+            widget.targetQuizKey != null;
     final deadline =
         readTimeout ?? (waitForChapterEditor ? _questionReadTimeout : null);
     Duration remaining(Duration fallback) =>
@@ -1106,19 +1118,31 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         if (timeout <= Duration.zero) break;
         final data = await _operate(browser, {
           'operation': 'worksheet',
+          'targetQuizKey': ?targetQuizKey,
         }, currentPage: !fromCatalog).timeout(timeout);
         if (!active()) return;
         drafts = _readWorksheetDrafts(data);
+        if (editor != null) {
+          drafts = drafts
+              .where((draft) => draft.instance == editor.source)
+              .toList();
+        }
         if (drafts.isNotEmpty) break;
         final flow = WorksheetFlowPage.fromWeb(
-          await _worksheetFlow(browser, currentPage: !fromCatalog),
+          await _worksheetFlow(
+            browser,
+            page: editor,
+            currentPage: !fromCatalog,
+          ),
         );
         if (!active()) return;
-        if (flow != null &&
+        if (editor == null &&
+            flow != null &&
             const {
               WorksheetPhase.summary,
               WorksheetPhase.confirm,
               WorksheetPhase.review,
+              WorksheetPhase.redoConfirm,
             }.contains(flow.phase)) {
           await _showWorksheetResult(
             _WorksheetSubmission(flow, _worksheetTitle(flow), page: flow),
@@ -1127,6 +1151,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         }
         final result = await _operate(browser, {
           'operation': 'status',
+          'targetQuizKey': ?targetQuizKey,
         }, currentPage: !fromCatalog).timeout(remaining(_questionReadTimeout));
         if (!active()) return;
         status = result is List ? result.firstOrNull : result;
@@ -1155,6 +1180,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 browser,
                 source: drafts.first.instance,
                 quizKey: sheet.quizKey,
+                page: editor,
               ),
             );
           } catch (_) {}
@@ -1561,13 +1587,29 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         action != null && !before.supports(action)) {
       return;
     }
+    final chaoxing = widget.site == Site.chaoxing;
+    final redoConfirmation = before.phase == WorksheetPhase.redoConfirm;
+    final verifyingRedo =
+        action == WorksheetAction.redo || redoConfirmation || flow.redo != null;
     setState(() {
-      flow.waiting = true;
+      flow.waitingMessage = switch (action) {
+        WorksheetAction.submit when chaoxing => '正在校验答案…',
+        WorksheetAction.redo => '正在打开重做确认…',
+        WorksheetAction.confirm when redoConfirmation => '正在打开重做题目…',
+        _ when verifyingRedo => '正在核对重做状态…',
+        _ => '正在等待平台反馈…',
+      };
       flow.problem = null;
       flow.httpStatus = null;
     });
     bool active() => mounted && _worksheetSubmission == flow;
     final wasSent = flow.sentForGrading;
+    final pendingRedo = flow.redo;
+    WorksheetPhase? transition() => switch (flow.redo) {
+      _ChaoxingRedo() => WorksheetPhase.editor,
+      _ when chaoxing && flow.sentForGrading => WorksheetPhase.review,
+      _ => null,
+    };
     try {
       if (reviewPage != null) {
         try {
@@ -1580,12 +1622,17 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         }
       }
       if (action != null) {
+        if (before.quiz case final quiz?
+            when action == WorksheetAction.confirm && redoConfirmation) {
+          flow.redo = _ChaoxingRedo(quiz.key, quiz.slot, quiz.instance);
+        }
         flow.sentForGrading =
-            wasSent ||
-            action == WorksheetAction.finish ||
-            action == WorksheetAction.confirm ||
-            action == WorksheetAction.step ||
-            action == WorksheetAction.submit && widget.site != Site.classviva;
+            !verifyingRedo &&
+            (wasSent ||
+                action == WorksheetAction.finish ||
+                action == WorksheetAction.confirm ||
+                action == WorksheetAction.step ||
+                action == WorksheetAction.submit && widget.site == Site.unipus);
         Object? clicked;
         try {
           clicked = await _worksheetFlow(
@@ -1593,6 +1640,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             quizKey: sheet?.quizKey,
             page: before,
             action: action,
+            transition: transition(),
             drafts: sheet?.drafts,
           );
         } catch (_) {
@@ -1601,6 +1649,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         if (!active()) return;
         if (clicked == false) {
           flow.sentForGrading = wasSent;
+          flow.redo = pendingRedo;
           setState(() {
             if (sheet != null && _currentWorksheet(sheet)) {
               _worksheetSubmission = null;
@@ -1618,7 +1667,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         if (flow.httpStatus case final status?) {
           setState(
             () => flow.problem =
-                '${widget.site.title} 返回 HTTP $status。请核对本次作答的结果。',
+                '${widget.site.title} 返回 HTTP $status。'
+                '${verifyingRedo ? '请核对重做状态。' : '请核对本次作答的结果。'}',
           );
           return;
         }
@@ -1633,7 +1683,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               await _worksheetFlow(
                 browser,
                 quizKey: sheet?.quizKey ?? _worksheet?.quizKey,
-                page: flow.origin,
+                page: before,
+                transition: transition(),
+                poll: true,
               ),
             );
           } catch (_) {}
@@ -1643,6 +1695,35 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               (result.version != before.version || action == null);
           if (result != null && changed) {
             if (result.phase == WorksheetPhase.editor) {
+              if (flow.redo case final redo?
+                  when result.quiz != null &&
+                      result.quiz!.instance != redo.reviewInstance) {
+                final quiz = result.quiz!;
+                try {
+                  await _fillChaoxingRedo(
+                    browser,
+                    [
+                      {
+                        'quizKey': quiz.key,
+                        'slot': quiz.slot,
+                        'instance': quiz.instance,
+                      },
+                    ],
+                    pageGeneration,
+                    requested: redo,
+                  ).timeout(_questionReadTimeout);
+                } catch (_) {
+                  if (active()) feedback('公布答案暂未填入，请用「获取答案」核对。');
+                }
+                if (!active()) return;
+                _worksheet?.images.cancel();
+                setState(() {
+                  _worksheet = null;
+                  _worksheetSubmission = null;
+                });
+                await _openWorksheet(editor: result);
+                return;
+              }
               if (const {
                 WorksheetAction.next,
                 WorksheetAction.previous,
@@ -1651,16 +1732,18 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 WorksheetAction.step,
               }.contains(action)) {
                 setState(() => _worksheetSubmission = null);
-                await _openWorksheet();
+                await _openWorksheet(editor: chaoxing ? result : null);
                 return;
               }
               if (action == null &&
-                  widget.site == Site.classviva &&
-                  !classvivaSaveForbidden) {
+                  (widget.site == Site.classviva && !classvivaSaveForbidden ||
+                      chaoxing &&
+                          !flow.sentForGrading &&
+                          flow.origin.phase == WorksheetPhase.editor)) {
                 setState(() {
                   _worksheetSubmission = null;
                 });
-                await _openWorksheet();
+                await _openWorksheet(editor: chaoxing ? result : null);
                 if (_worksheet case final reopened?
                     when mounted && _currentWorksheet(reopened)) {
                   setState(() {
@@ -1669,15 +1752,26 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 }
                 return;
               }
-            } else if (result.phase == WorksheetPhase.review ||
-                result.phase == WorksheetPhase.receipt ||
-                result.phase == WorksheetPhase.blocked ||
-                (!flow.sentForGrading ||
-                        action != null && result.version != before.version) &&
-                    !(result.phase == WorksheetPhase.summary &&
-                        action == WorksheetAction.confirm)) {
+            } else if (switch (result.phase) {
+              WorksheetPhase.review ||
+              WorksheetPhase.redoConfirm when flow.redo != null => false,
+              WorksheetPhase.confirm when chaoxing && flow.sentForGrading =>
+                false,
+              WorksheetPhase.review ||
+              WorksheetPhase.receipt ||
+              WorksheetPhase.blocked => true,
+              WorksheetPhase.summary when action == WorksheetAction.confirm =>
+                false,
+              _ =>
+                !flow.sentForGrading ||
+                    action != null && result.version != before.version,
+            }) {
               if (result.phase == WorksheetPhase.confirm) {
                 flow.sentForGrading = false;
+              }
+              if (result.rejected) {
+                flow.sentForGrading = false;
+                flow.redo = null;
               }
               flow.page = result;
               await _showWorksheetResult(flow);
@@ -1688,10 +1782,14 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         await Future<void>.delayed(const Duration(milliseconds: 300));
       }
       if (active()) {
-        setState(() => flow.problem = '暂未收到平台反馈。可核对结果后再决定下一步。');
+        setState(
+          () => flow.problem = verifyingRedo
+              ? '暂未收到重做结果。可以继续核对当前状态。'
+              : '暂未收到平台反馈。可核对结果后再决定下一步。',
+        );
       }
     } finally {
-      if (active()) setState(() => flow.waiting = false);
+      if (active()) setState(() => flow.waitingMessage = null);
     }
   }
 
@@ -2160,6 +2258,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           ]:
             final review = PublishedReview.fromJson(row);
             if (review == null || review.quizKey != quizKey) return;
+            if (_worksheetSubmission?.redo case final pending?
+                when pending.quizKey == quizKey &&
+                    pending.slot == slot &&
+                    pending.reviewInstance == instance) {
+              return;
+            }
             _redo = _ChaoxingRedo(quizKey, slot, instance);
             await _rememberPublishedReview(review);
           case [_, 'edit', final List pages] when generation == pageGeneration:
@@ -2184,12 +2288,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   Future<void> _fillChaoxingRedo(
     InAppWebViewController browser,
     List<Object?> pages,
-    int generation,
-  ) async {
-    final redo = _redo;
+    int generation, {
+    _ChaoxingRedo? requested,
+  }) async {
+    final redo = requested ?? _redo;
     if (redo == null) return;
     if (!DateTime.now().isBefore(redo.expires)) {
-      _redo = null;
+      if (identical(redo, _redo)) _redo = null;
       return;
     }
     final instances = [
@@ -2236,12 +2341,65 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     }
   }
 
-  Future<void> _publishedAnswers({bool currentPage = true}) async {
+  Future<void> _publishedWorksheetAnswers(
+    InAppWebViewController browser,
+    _Worksheet sheet,
+  ) async {
+    if (!_currentWorksheet(sheet)) return;
+    final candidates = {
+      for (final draft in sheet.drafts)
+        if (draft.canUseSuggestion) draft.blank.id: draft,
+    };
+    if (candidates.isEmpty) {
+      feedback('当前没有可填入公布答案的空白题。');
+      return;
+    }
+    final saved = await _publishedReviews.load();
+    if (!_currentWorksheet(sheet)) return;
+    final preview = publishedAnswers(
+      candidates.values.map((draft) => draft.blank).toList(),
+      saved,
+      allowLetterMatch: true,
+    );
+    if (preview.answers.isEmpty) {
+      feedback('本机还没有与当前未答题匹配的公布答案，请先查看超星批阅结果。');
+      return;
+    }
+    await _applyPreview(
+      browser,
+      preview,
+      sheet.generation,
+      keepDrafts: (accepted) async {
+        if (!_currentWorksheet(sheet)) return;
+        var added = 0;
+        setState(() {
+          for (final suggestion in accepted.answers) {
+            if (candidates[suggestion.blank.id]?.useSuggestion(suggestion) ==
+                true) {
+              added++;
+            }
+          }
+          if (added > 0) {
+            sheet.status = '已添加 $added 项公布答案，请核对草稿。';
+          }
+        });
+      },
+    );
+  }
+
+  Future<void> _publishedAnswers({
+    bool currentPage = true,
+    _Worksheet? sheet,
+  }) async {
     final browser = controller;
     if (browser == null || busy) return;
     final generation = pageGeneration;
     setState(() => busy = true);
     try {
+      if (sheet != null) {
+        await _publishedWorksheetAnswers(browser, sheet);
+        return;
+      }
       final result = await _operate(browser, {
         'operation': 'review',
       }, currentPage: currentPage);
@@ -2288,7 +2446,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             .join('\n');
       });
       if (blanks.isNotEmpty) {
-        final preview = publishedAnswers(blanks, saved);
+        final preview = publishedAnswers(blanks, saved, allowLetterMatch: true);
         if (preview.answers.isNotEmpty) {
           await _applyPreview(
             browser,
@@ -2350,13 +2508,14 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                           ),
                       ],
                     const SizedBox(height: 8),
-                    Text(
-                      review.progress.exhausted
-                          ? '已达到已知作答上限。'
-                          : review.progress.retryAvailable
-                          ? '在原站确认「重做」后，学习台会填入可匹配的公布答案。'
-                          : '当前未读到可用的重做入口。能否重做以原站显示为准。',
-                    ),
+                    if (!blanks.any((blank) => blank.quizKey == review.quizKey))
+                      Text(
+                        review.progress.exhausted
+                            ? '已达到已知作答上限。'
+                            : review.progress.retryAvailable
+                            ? '在原站确认「重做」后，学习台会填入可匹配的公布答案。'
+                            : '当前未读到可用的重做入口。能否重做以原站显示为准。',
+                      ),
                     const SizedBox(height: 16),
                   ],
                 ],
@@ -3186,6 +3345,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         title != widget.site.title &&
         MediaQuery.textScalerOf(context).scale(16) <= 22;
     final canAnswer = !loading && !busy && _currentWorksheet(sheet);
+    final readPublished = canAnswer
+        ? () => _publishedAnswers(sheet: sheet)
+        : null;
     return AppBar(
       backgroundColor: color.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
@@ -3231,6 +3393,27 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             onPressed: busy ? null : _returnToSource,
             icon: const Icon(Icons.open_in_browser_outlined),
           ),
+        if (widget.site == Site.chaoxing)
+          compact
+              ? IconButton(
+                  tooltip: '获取答案',
+                  onPressed: readPublished,
+                  icon: const Icon(Icons.assignment_turned_in_outlined),
+                )
+              : Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Tooltip(
+                    message: '获取答案',
+                    child: OutlinedButton.icon(
+                      onPressed: readPublished,
+                      icon: const Icon(
+                        Icons.assignment_turned_in_outlined,
+                        size: 17,
+                      ),
+                      label: const Text('获取答案'),
+                    ),
+                  ),
+                ),
         if (compact)
           Padding(
             padding: const EdgeInsets.only(right: 8),
@@ -3267,6 +3450,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   Widget _submissionView(_WorksheetSubmission flow) {
     final page = flow.page;
     final ready = !flow.waiting && flow.problem == null;
+    final needsCheck =
+        !flow.waiting &&
+        (flow.problem != null ||
+            widget.site == Site.chaoxing &&
+                page?.phase == WorksheetPhase.blocked);
     VoidCallback? run(WorksheetAction action) =>
         ready && page?.supports(action) == true
         ? () => _advanceWorksheetFlow(flow, action)
@@ -3275,19 +3463,25 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       WorksheetPhase.summary => (WorksheetAction.finish, '确认交卷'),
       WorksheetPhase.confirm => (WorksheetAction.confirm, '确认平台提示并提交'),
       WorksheetPhase.receipt => (WorksheetAction.review, '查看本次成绩'),
+      WorksheetPhase.review when page?.quiz != null => (
+        WorksheetAction.redo,
+        '重做',
+      ),
       WorksheetPhase.review => (WorksheetAction.allResults, '查看全部题目'),
+      WorksheetPhase.redoConfirm => (WorksheetAction.confirm, '确认重做'),
       _ => null,
     };
     final secondary = switch (page?.phase) {
       WorksheetPhase.summary => (WorksheetAction.resume, '继续作答'),
       WorksheetPhase.confirm => (WorksheetAction.cancel, '取消提交'),
+      WorksheetPhase.redoConfirm => (WorksheetAction.cancel, '返回批阅'),
       WorksheetPhase.blocked => (WorksheetAction.cancel, '返回作答'),
       _ => null,
     };
     return WorksheetOutcomeView(
       title: flow.title,
       page: page,
-      waiting: flow.waiting,
+      waitingMessage: flow.waitingMessage,
       problem: flow.problem,
       actions: [
         if (primary != null && page?.supports(primary.$1) == true)
@@ -3297,7 +3491,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             onPressed: run(secondary.$1),
             child: Text(secondary.$2),
           ),
-        if (flow.problem != null && !flow.waiting) ...[
+        if (needsCheck) ...[
           if (currentPage case final url? when isLoginUrl(widget.site, url))
             FilledButton(
               onPressed: signingIn ? null : _showInAppLogin,
@@ -3305,10 +3499,18 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             ),
           OutlinedButton(
             onPressed: () => _checkWorksheetResult(flow),
-            child: const Text('核对提交结果'),
+            child: Text(
+              flow.redo != null || page?.phase == WorksheetPhase.redoConfirm
+                  ? '核对重做状态'
+                  : '核对提交结果',
+            ),
           ),
           if (_worksheet case final sheet?
-              when !flow.sentForGrading && _currentWorksheet(sheet))
+              when !flow.sentForGrading &&
+                  flow.redo == null &&
+                  (page == null ||
+                      page.quiz?.instance == flow.origin.quiz?.instance) &&
+                  _currentWorksheet(sheet))
             OutlinedButton(
               onPressed: () => setState(() => _worksheetSubmission = null),
               child: const Text('继续作答'),
@@ -3928,7 +4130,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                           status >= 400 &&
                           widget.site.permits(url) &&
                           (request.isForMainFrame == true ||
-                              url.path.endsWith('/work/addStudentWorkNewWeb') ||
+                              widget.site == Site.chaoxing &&
+                                  const {
+                                    '/mooc-ans/work/validate',
+                                    '/mooc-ans/work/addStudentWorkNewWeb',
+                                    '/mooc-ans/work/addStudentWorkNewWebV2',
+                                    '/mooc-ans/work/retest',
+                                  }.contains(url.path) ||
                               url.path ==
                                   '/course/api/v3/newExploration/submit')) {
                         flow.httpStatus = status;
@@ -4131,7 +4339,11 @@ class _AnswerReview extends StatelessWidget {
                     if (draft.publishedOptions.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       const Text('依据：原站公布答案'),
-                      if (draft.publishedOptions.length > 1)
+                      if (draft.usesPublishedChoiceLetters)
+                        Text(
+                          '本机只保存了选项字母 ${draft.publishedOptions.single}，请核对当前选项内容。',
+                        )
+                      else if (draft.publishedOptions.length > 1)
                         Text('接受的词形：${draft.publishedOptions.join('；')}'),
                     ],
                     if (draft.previousValue?.trim().isNotEmpty == true)

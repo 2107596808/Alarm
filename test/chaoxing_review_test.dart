@@ -192,11 +192,72 @@ void main() {
       hasLength(1),
     );
     expect(
-      publishedAnswers([
-        question(options: const [blue, green]),
-      ], saved).answers,
+      publishedAnswers(
+        [
+          question(options: const [blue, green]),
+        ],
+        saved,
+        allowLetterMatch: true,
+      ).answers,
       isEmpty,
     );
+  });
+
+  test('旧版只保存字母的多选题需要手动核对后填入', () {
+    final review = PublishedReview.fromJson({
+      'quizKey': '11:22:33:44',
+      'questions': [
+        {
+          'questionId': '99',
+          'questionSignature': '1234abcd',
+          'answers': [],
+          'choice': {'text': 'BCEH'},
+        },
+      ],
+    })!;
+    final saved = {review.quizKey: review};
+    final options = [
+      for (final letter in 'ABCDEFGH'.split(''))
+        ChoiceOption('option-$letter', '选项 $letter', label: letter),
+    ];
+    Blank question({
+      bool filled = false,
+      String signature = '1234abcd',
+      List<ChoiceOption>? choices,
+    }) => Blank(
+      'choice',
+      '第 1 题',
+      '选择全部正确选项。',
+      1,
+      1,
+      quizKey: review.quizKey,
+      questionId: '99',
+      questionSignature: signature,
+      kind: 'multiple',
+      options: choices ?? options,
+      choiceFilled: filled,
+    );
+    expect(publishedAnswers([question()], saved).answers, isEmpty);
+    final preview = publishedAnswers(
+      [
+        question(),
+        question(filled: true),
+        question(signature: '8765dcba'),
+        question(choices: options.take(7).toList()),
+        question(choices: [...options, options.first]),
+      ],
+      saved,
+      allowLetterMatch: true,
+    );
+    final draft = preview.answers.single;
+    expect(draft.usesPublishedChoiceLetters, isTrue);
+    expect(draft.toJson()['optionKeys'], [
+      'option-B',
+      'option-C',
+      'option-E',
+      'option-H',
+    ]);
+    expect(preview.skipped, hasLength(3));
   });
 
   test('保存后重开仍可匹配；查看较早记录不会减少已知作答次数', () async {
