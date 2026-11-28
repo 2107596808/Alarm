@@ -13,14 +13,9 @@ import 'school_login.dart';
 import 'settings.dart';
 import 'sites.dart';
 import 'study.dart';
+import 'study_ui.dart';
 import 'unipus.dart';
 import 'update_dialog.dart';
-
-const ink = Color(0xff152925);
-const pine = Color(0xff1d4539);
-const mist = Color(0xfff2f5ee);
-const lime = Color(0xffddf3a4);
-const muted = Color(0xff5e7068);
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -36,40 +31,41 @@ class StudyApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: '学习台',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      useMaterial3: true,
-      colorScheme: ColorScheme.fromSeed(seedColor: pine, surface: mist),
-      scaffoldBackgroundColor: mist,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: mist,
-        foregroundColor: ink,
-      ),
-      inputDecorationTheme: const InputDecorationTheme(
-        border: OutlineInputBorder(),
-      ),
-      snackBarTheme: const SnackBarThemeData(
-        behavior: SnackBarBehavior.floating,
-      ),
-    ),
+    theme: studyTheme(),
     home: home,
   );
 }
 
 enum Shelf {
-  home('工作台', Icons.space_dashboard_outlined),
-  timetable('课表', Icons.calendar_view_week_outlined),
-  work('作业', Icons.fact_check_outlined),
-  catalog('目录', Icons.folder_open_outlined),
-  platforms('平台', Icons.hub_outlined),
-  ai('AI 配置', Icons.auto_awesome_outlined);
+  home('工作台', Icons.space_dashboard_outlined, Icons.space_dashboard_rounded),
+  timetable('课表', Icons.calendar_view_week_outlined, Icons.calendar_view_week),
+  work(
+    '作业',
+    Icons.fact_check_outlined,
+    Icons.fact_check_rounded,
+    title: '我的作业',
+  ),
+  catalog(
+    '目录',
+    Icons.folder_outlined,
+    Icons.folder_open_rounded,
+    title: '统一目录',
+  ),
+  platforms('平台', Icons.hub_outlined, Icons.hub_rounded, title: '学习平台'),
+  ai('AI 配置', Icons.auto_awesome_outlined, Icons.auto_awesome_rounded);
 
-  const Shelf(this.label, this.icon);
+  const Shelf(this.label, this.icon, this.selectedIcon, {String? title})
+    : title = title ?? label;
   final String label;
+  final String title;
   final IconData icon;
+  final IconData selectedIcon;
 }
 
 enum WorkFilter {
   all('全部'),
+  upcoming('待办'),
+  near('临期'),
   pending('待完成'),
   below('未满分'),
   full('已满分');
@@ -77,9 +73,15 @@ enum WorkFilter {
   const WorkFilter(this.label);
   final String label;
 
-  bool allows(Work work, {required bool expired}) => switch (this) {
+  bool allows(Work work, StudyData data, DateTime now) => switch (this) {
     all => true,
-    pending => work.incomplete && !expired,
+    upcoming =>
+      data.isDueSoon(work, now) ||
+          (work.needsAttention &&
+              !work.full &&
+              (data.reminderDeadline(work, now)?.isAfter(now) ?? true)),
+    near => data.isDueSoon(work, now),
+    pending => work.incomplete && !data.isExpired(work, now),
     below => work.below,
     full => work.full,
   };
@@ -133,7 +135,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   WorkFilter filter = WorkFilter.all;
   Site? selectedSite;
   Site? _catalogSite;
-  String _catalogQuery = '';
+  final _catalogSearch = TextEditingController();
   ({String directory, String unit, String title})? _catalogUnit;
   int? selectedWeek;
   bool ready = false;
@@ -153,6 +155,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _catalogSearch.dispose();
     for (final run in inFlight.values) {
       run.cancel();
     }
@@ -507,7 +510,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         setState(() {
           shelf = Shelf.catalog;
           _catalogSite = Site.unipus;
-          _catalogQuery = '';
+          _catalogSearch.clear();
           _catalogUnit = (
             directory: resolved.path,
             unit: unit,
@@ -599,14 +602,11 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     final chosen = await showDialog<Notice>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('提醒'),
+        title: const SectionHeading('提醒', icon: Icons.notifications_outlined),
         content: SizedBox(
-          width: 520,
+          width: 540,
           child: data.notices.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 14),
-                  child: Text('暂无提醒'),
-                )
+              ? const InlineStatus('暂无提醒', icon: Icons.notifications_none)
               : ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 430),
                   child: ListView.separated(
@@ -616,13 +616,19 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                     itemBuilder: (context, index) {
                       final notice = data.notices[index];
                       final read = data.read.contains(notice.id);
+                      final colors = Theme.of(context).colorScheme;
                       return ListTile(
-                        contentPadding: EdgeInsets.zero,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 6,
+                        ),
                         leading: Icon(
                           notice.workKey == null
                               ? Icons.event_note_outlined
                               : Icons.schedule_outlined,
-                          color: read ? muted : pine,
+                          color: read
+                              ? colors.onSurfaceVariant
+                              : colors.primary,
                         ),
                         title: Text(
                           notice.title,
@@ -691,21 +697,29 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, bounds) {
       final desktop = bounds.maxWidth >= 850;
+      final colors = Theme.of(context).colorScheme;
       return Scaffold(
         bottomNavigationBar: desktop
             ? null
-            : NavigationBar(
-                height: 65,
-                selectedIndex: shelf.index,
-                onDestinationSelected: (index) =>
-                    setState(() => shelf = Shelf.values[index]),
-                destinations: [
-                  for (final page in Shelf.values)
-                    NavigationDestination(
-                      icon: Icon(page.icon),
-                      label: page.label,
-                    ),
-                ],
+            : DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border(top: BorderSide(color: colors.outlineVariant)),
+                ),
+                position: DecorationPosition.foreground,
+                child: NavigationBar(
+                  height: 68,
+                  selectedIndex: shelf.index,
+                  onDestinationSelected: (index) =>
+                      setState(() => shelf = Shelf.values[index]),
+                  destinations: [
+                    for (final page in Shelf.values)
+                      NavigationDestination(
+                        icon: Icon(page.icon),
+                        label: page.label,
+                        tooltip: page.title,
+                      ),
+                  ],
+                ),
               ),
         body: SafeArea(
           bottom: desktop,
@@ -717,30 +731,34 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                   children: [
                     topBar(desktop),
                     if (running.isNotEmpty || !ready && startupError == null)
-                      const LinearProgressIndicator(minHeight: 2)
+                      const LinearProgressIndicator(
+                        minHeight: 2,
+                        semanticsLabel: '正在同步',
+                      )
                     else
-                      const Divider(height: 2, color: Color(0xffe1e8db)),
+                      const Divider(height: 2),
                     if (startupError != null)
                       Padding(
                         padding: const EdgeInsets.all(12),
-                        child: Text(startupError!),
+                        child: InlineStatus(startupError!, error: true),
                       ),
                     Expanded(
                       child: LayoutBuilder(
                         builder: (context, content) {
-                          final wideContent = content.maxWidth >= 960;
+                          final wideContent =
+                              desktop && content.maxWidth >= 860;
                           return SingleChildScrollView(
                             key: PageStorageKey(shelf),
                             padding: EdgeInsets.fromLTRB(
                               desktop ? 34 : 16,
-                              desktop ? 27 : 18,
+                              desktop ? 28 : 16,
                               desktop ? 34 : 16,
                               28,
                             ),
                             child: Center(
                               child: ConstrainedBox(
                                 constraints: const BoxConstraints(
-                                  maxWidth: 1330,
+                                  maxWidth: 1260,
                                 ),
                                 child: switch (shelf) {
                                   Shelf.home => overview(wideContent),
@@ -775,87 +793,91 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     },
   );
 
-  Widget sidebar() => SizedBox(
-    width: 211,
-    child: Material(
-      color: ink,
-      child: Padding(
-        padding: const EdgeInsets.all(17),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget sidebar() {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return SizedBox(
+      width: 208,
+      child: Material(
+        color: colors.surfaceContainerLowest,
+        shape: Border(right: BorderSide(color: colors.outlineVariant)),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(14, 16, 14, 16),
           children: [
-            const SizedBox(height: 13),
-            Row(
-              children: [
-                Container(
-                  width: 39,
-                  height: 39,
-                  decoration: BoxDecoration(
-                    color: lime,
-                    borderRadius: BorderRadius.circular(12),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 18),
+              child: Row(
+                children: [
+                  const StudyIcon(Icons.school_outlined),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Text(
+                      '学习台',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ),
-                  child: const Icon(
-                    Icons.school_outlined,
-                    color: ink,
-                    size: 22,
-                  ),
-                ),
-                const SizedBox(width: 11),
-                const Text(
-                  '学习台',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 23,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-            const SizedBox(height: 35),
+            const Divider(height: 1),
+            const SizedBox(height: 14),
             for (final page in Shelf.values)
               Padding(
-                padding: const EdgeInsets.only(bottom: 7),
+                padding: const EdgeInsets.only(bottom: 4),
                 child: ListTile(
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  leading: Icon(page.icon, size: 22),
-                  title: Text(page.label),
+                  minTileHeight: 48,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 13),
+                  horizontalTitleGap: 12,
+                  leading: Icon(
+                    shelf == page ? page.selectedIcon : page.icon,
+                    size: 21,
+                  ),
+                  title: Text(
+                    page.label,
+                    style: TextStyle(
+                      fontWeight: shelf == page
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                    ),
+                  ),
+                  selected: shelf == page,
+                  selectedTileColor: colors.primaryContainer,
+                  selectedColor: colors.onPrimaryContainer,
+                  textColor: colors.onSurfaceVariant,
                   mouseCursor: SystemMouseCursors.click,
-                  tileColor: shelf == page
-                      ? const Color(0xff2d4940)
-                      : Colors.transparent,
-                  textColor: shelf == page ? lime : const Color(0xffdde7de),
-                  iconColor: shelf == page ? lime : const Color(0xffb8cec1),
                   onTap: () => setState(() => shelf = page),
                 ),
               ),
           ],
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget topBar(bool desktop) {
+    final theme = Theme.of(context);
     final unread = data.unread.length;
-    return SizedBox(
-      height: 62,
+    return Material(
+      color: theme.colorScheme.surfaceContainerLowest,
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: desktop ? 30 : 12),
+        padding: EdgeInsets.symmetric(
+          horizontal: desktop ? 34 : 12,
+          vertical: desktop ? 12 : 7,
+        ),
         child: Row(
           children: [
-            if (!desktop)
-              const Padding(
-                padding: EdgeInsets.only(right: 8),
-                child: Icon(Icons.school_outlined, color: pine),
-              ),
             Expanded(
               child: Text(
-                desktop ? shelf.label : '学习台',
-                style: const TextStyle(
-                  fontSize: 21,
-                  color: ink,
-                  fontWeight: FontWeight.w700,
+                shelf.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w800,
                 ),
               ),
             ),
@@ -880,10 +902,11 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
               icon: Badge.count(
                 isLabelVisible: unread > 0,
                 count: unread,
+                backgroundColor: theme.colorScheme.primary,
                 child: const Icon(Icons.notifications_none_rounded),
               ),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: desktop ? 10 : 4),
             if (desktop)
               FilledButton.icon(
                 onPressed: ready && running.isEmpty ? () => sync() : null,
@@ -903,6 +926,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   }
 
   Widget overview(bool wide) {
+    final theme = Theme.of(context);
     final now = DateTime.now();
     final time = chinaTime(now);
     final today = time.toIso8601String().substring(0, 10);
@@ -915,101 +939,119 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         [];
     final upcoming = orderedWork(
       data.work.values.where(
-        (item) =>
-            data.isDueSoon(item, now) ||
-            (item.needsAttention &&
-                !item.full &&
-                (data.reminderDeadline(item, now)?.isAfter(now) ?? true)),
+        (item) => WorkFilter.upcoming.allows(item, data, now),
       ),
       now,
     );
     final near = upcoming.where((item) => data.isDueSoon(item, now)).length;
-    final subtitle =
+    final date =
         '${time.year}年${time.month}月${time.day}日 · '
         '星期${const ['一', '二', '三', '四', '五', '六', '日'][time.weekday - 1]}';
 
-    final day = section(
-      '今日课表',
-      Icons.calendar_today_outlined,
-      () => setState(() => shelf = Shelf.timetable),
-      lessons.isEmpty
-          ? [empty(calendar == null ? '登录广工教务后显示今日课程。' : '今天没有已同步的课程。')]
-          : lessons.map(lessonTile).toList(),
-    );
+    void openToday() => setState(() {
+      selectedWeek = calendar?.weekOn(now);
+      shelf = Shelf.timetable;
+    });
+    void openTasks(WorkFilter selected) => setState(() {
+      selectedSite = null;
+      filter = selected;
+      shelf = Shelf.work;
+    });
+
+    final day = section('今日课表', Icons.calendar_today_outlined, [
+      if (lessons.isEmpty)
+        empty(calendar == null ? '登录广工教务后显示今日课程。' : '今天没有已同步的课程。')
+      else
+        ...lessons.map(lessonTile),
+    ], action: TextButton(onPressed: openToday, child: const Text('查看课表')));
     final tasks = section(
       '作业待办',
       Icons.checklist_rounded,
-      () => setState(() => shelf = Shelf.work),
       upcoming.isEmpty
           ? [empty('暂无待办作业。')]
           : upcoming.take(5).map(workTile).toList(),
+      action: TextButton(
+        onPressed: () => openTasks(WorkFilter.upcoming),
+        child: const Text('查看待办'),
+      ),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          padding: EdgeInsets.all(wide ? 30 : 20),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(23),
-            gradient: const LinearGradient(
-              colors: [ink, pine],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
+        Panel(
+          padding: EdgeInsets.all(wide ? 24 : 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                subtitle,
-                style: const TextStyle(
-                  color: Color(0xffc1d8c5),
-                  fontWeight: FontWeight.w500,
-                ),
+                date,
+                style:
+                    (wide
+                            ? theme.textTheme.headlineSmall
+                            : theme.textTheme.titleLarge)
+                        ?.copyWith(fontWeight: FontWeight.w800),
               ),
-              const SizedBox(height: 9),
-              const Text(
-                '今日学习',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 36,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 20),
-              Wrap(
-                spacing: 12,
-                runSpacing: 10,
-                children: [
-                  heroCount(
-                    '${lessons.length}',
-                    '节课',
-                    Icons.calendar_today_outlined,
-                  ),
-                  heroCount(
-                    '${upcoming.length}',
-                    '项待办',
-                    Icons.checklist_rounded,
-                  ),
-                  heroCount('$near', '项临期', Icons.alarm_rounded),
-                ],
+              const SizedBox(height: 16),
+              LayoutBuilder(
+                builder: (context, bounds) {
+                  const gap = 8.0;
+                  final labelSize = MediaQuery.textScalerOf(context).scale(14);
+                  final width =
+                      bounds.maxWidth >= (labelSize * 4 + 28) * 3 + gap * 2
+                      ? (bounds.maxWidth - gap * 2) / 3
+                      : bounds.maxWidth;
+                  return Wrap(
+                    spacing: gap,
+                    runSpacing: gap,
+                    children: [
+                      SizedBox(
+                        width: width,
+                        child: overviewCount(
+                          lessons.length,
+                          '节课',
+                          Icons.calendar_today_outlined,
+                          openToday,
+                        ),
+                      ),
+                      SizedBox(
+                        width: width,
+                        child: overviewCount(
+                          upcoming.length,
+                          '项待办',
+                          Icons.checklist_rounded,
+                          () => openTasks(WorkFilter.upcoming),
+                        ),
+                      ),
+                      SizedBox(
+                        width: width,
+                        child: overviewCount(
+                          near,
+                          '项临期',
+                          Icons.alarm_rounded,
+                          () => openTasks(WorkFilter.near),
+                          urgent: near > 0,
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ],
           ),
         ),
-        const SizedBox(height: 21),
+        const SizedBox(height: 16),
         if (wide)
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(child: day),
-              const SizedBox(width: 18),
+              const SizedBox(width: 16),
               Expanded(child: tasks),
             ],
           )
         else ...[
           day,
-          const SizedBox(height: 15),
+          const SizedBox(height: 14),
           tasks,
         ],
         if (data.synced.length < Site.values.length && running.isEmpty) ...[
@@ -1017,13 +1059,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           section(
             '平台同步',
             Icons.hub_outlined,
-            () => setState(() => shelf = Shelf.platforms),
             [
               for (final site in Site.values.where(
                 (site) => !data.synced.containsKey(site),
               ))
                 ListTile(
-                  contentPadding: EdgeInsets.zero,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                   title: Text(site.title),
                   subtitle: Text(messages[site] ?? '等待首次同步'),
                   trailing: const Icon(Icons.chevron_right, size: 18),
@@ -1034,42 +1075,66 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                       : null,
                 ),
             ],
+            action: TextButton(
+              onPressed: () => setState(() => shelf = Shelf.platforms),
+              child: const Text('查看平台'),
+            ),
           ),
         ],
       ],
     );
   }
 
-  Widget heroCount(String count, String label, IconData icon) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-    decoration: BoxDecoration(
-      color: Colors.white.withValues(alpha: 0.08),
-      border: Border.all(color: Colors.white.withValues(alpha: 0.13)),
-      borderRadius: BorderRadius.circular(12),
-    ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, color: lime, size: 17),
-        const SizedBox(width: 8),
-        Text(
-          count,
-          style: const TextStyle(
-            color: lime,
-            fontSize: 19,
-            fontWeight: FontWeight.w700,
+  Widget overviewCount(
+    int count,
+    String label,
+    IconData icon,
+    VoidCallback onTap, {
+    bool urgent = false,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final foreground = urgent ? const Color(0xff7d480d) : colors.primary;
+    return Material(
+      color: urgent ? const Color(0xfffff0d7) : colors.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, color: foreground, size: 19),
+              const SizedBox(height: 7),
+              Wrap(
+                spacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '$count',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      color: foreground,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  Text(label, style: TextStyle(color: foreground)),
+                ],
+              ),
+            ],
           ),
         ),
-        const SizedBox(width: 6),
-        Text(label, style: const TextStyle(color: Colors.white)),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
   Widget timetable(bool wide) {
+    final theme = Theme.of(context);
+    final now = DateTime.now();
     final calendar = data.timetable;
-    if (calendar == null) {
-      return section('个人课表', Icons.calendar_view_week_outlined, null, [
+    if (calendar == null || calendar.weeks.isEmpty) {
+      return section('广工教务', Icons.calendar_view_week_outlined, [
         empty('连接广工教务，读取本周及接下来三周的安排。'),
         Align(
           alignment: Alignment.centerLeft,
@@ -1081,67 +1146,108 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       ]);
     }
     final available = calendar.weeks.keys.toList()..sort();
-    final current = calendar.weekOn(DateTime.now());
+    final current = calendar.weekOn(now);
     final fallback =
         current ??
         (calendar.weeks.containsKey(calendar.currentWeek)
             ? calendar.currentWeek
             : available.first);
     final week = available.contains(selectedWeek) ? selectedWeek! : fallback;
+    final position = available.indexOf(week);
     final selected = calendar.weeks[week]!;
+    final today = chinaTime(now).toIso8601String().substring(0, 10);
     const labels = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Wrap(
-          spacing: 20,
-          runSpacing: 12,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(
-              calendar.label,
-              style: const TextStyle(
-                fontSize: 28,
-                color: ink,
-                fontWeight: FontWeight.w700,
+        Panel(
+          child: Wrap(
+            spacing: 18,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                calendar.label,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            ),
-            DropdownButton<int>(
-              value: week,
-              onChanged: (value) => setState(() => selectedWeek = value),
-              items: [
-                for (final index in available)
-                  DropdownMenuItem(
-                    value: index,
-                    child: Text('第 $index 周${index == current ? ' · 本周' : ''}'),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton.outlined(
+                    tooltip: '上一周',
+                    onPressed: position == 0
+                        ? null
+                        : () => setState(
+                            () => selectedWeek = available[position - 1],
+                          ),
+                    icon: const Icon(Icons.chevron_left_rounded),
                   ),
-              ],
-            ),
-          ],
+                  Flexible(
+                    child: SizedBox(
+                      width: 160,
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<int>(
+                          value: week,
+                          isExpanded: true,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          onChanged: (value) =>
+                              setState(() => selectedWeek = value),
+                          items: [
+                            for (final index in available)
+                              DropdownMenuItem(
+                                value: index,
+                                child: Text(
+                                  '第 $index 周${index == current ? ' · 本周' : ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton.outlined(
+                    tooltip: '下一周',
+                    onPressed: position == available.length - 1
+                        ? null
+                        : () => setState(
+                            () => selectedWeek = available[position + 1],
+                          ),
+                    icon: const Icon(Icons.chevron_right_rounded),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
         LayoutBuilder(
           builder: (context, box) => Wrap(
-            spacing: 14,
+            spacing: 16,
             runSpacing: 14,
             children: [
-              for (var index = 0; index < selected.days.length; index++)
+              for (final (index, day) in selected.days.indexed)
                 SizedBox(
-                  width: wide ? (box.maxWidth - 14) / 2 : box.maxWidth,
+                  width: wide ? (box.maxWidth - 16) / 2 : box.maxWidth,
                   child: section(
-                    '${labels[index]} · ${selected.days[index].substring(5)}',
+                    '${labels[index]} · ${day.substring(5)}',
                     Icons.event_outlined,
-                    null,
-                    selected.lessons.any(
-                          (lesson) => lesson.date == selected.days[index],
-                        )
+                    selected.lessons.any((lesson) => lesson.date == day)
                         ? selected.lessons
-                              .where(
-                                (lesson) => lesson.date == selected.days[index],
-                              )
+                              .where((lesson) => lesson.date == day)
                               .map(lessonTile)
                               .toList()
                         : [empty('无课')],
+                    action: day == today
+                        ? StudyTag(
+                            '今天',
+                            background: theme.colorScheme.primaryContainer,
+                            foreground: theme.colorScheme.onPrimaryContainer,
+                          )
+                        : null,
                   ),
                 ),
             ],
@@ -1157,52 +1263,49 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       data.work.values.where(
         (item) =>
             (selectedSite == null || item.site == selectedSite) &&
-            filter.allows(item, expired: data.isExpired(item, now)),
+            filter.allows(item, data, now),
       ),
       now,
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text(
-          '我的作业',
-          style: TextStyle(
-            fontSize: 29,
-            fontWeight: FontWeight.w700,
-            color: ink,
+        Panel(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (final value in WorkFilter.values)
+                ChoiceChip(
+                  label: Text(value.label),
+                  selected: filter == value,
+                  onSelected: (_) => setState(() => filter = value),
+                ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<Site?>(
+                    value: selectedSite,
+                    items: [
+                      const DropdownMenuItem(value: null, child: Text('全部平台')),
+                      for (final site in Site.values.where(
+                        (site) => site != Site.gdut,
+                      ))
+                        DropdownMenuItem(value: site, child: Text(site.title)),
+                    ],
+                    onChanged: (value) => setState(() => selectedSite = value),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 14),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            for (final value in WorkFilter.values)
-              ChoiceChip(
-                label: Text(value.label),
-                selected: filter == value,
-                onSelected: (_) => setState(() => filter = value),
-              ),
-            const SizedBox(width: 4),
-            DropdownButton<Site?>(
-              value: selectedSite,
-              items: [
-                const DropdownMenuItem(value: null, child: Text('全部平台')),
-                for (final site in Site.values.where(
-                  (site) => site != Site.gdut,
-                ))
-                  DropdownMenuItem(value: site, child: Text(site.title)),
-              ],
-              onChanged: (value) => setState(() => selectedSite = value),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
         section(
           '${tasks.length} 项作业',
           Icons.fact_check_outlined,
-          null,
           tasks.isEmpty ? [empty('当前筛选下没有作业。')] : tasks.map(workTile).toList(),
         ),
       ],
@@ -1210,7 +1313,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   }
 
   Widget unifiedCatalog() {
-    final query = _catalogQuery.trim().toLowerCase();
+    final theme = Theme.of(context);
+    final now = DateTime.now();
+    final query = _catalogSearch.text.trim().toLowerCase();
     final unit = _catalogUnit;
     final courses = <Site, Map<String, List<Work>>>{};
     for (final item in [
@@ -1236,75 +1341,110 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('统一目录', style: Theme.of(context).textTheme.headlineMedium),
-        const SizedBox(height: 6),
-        TextFormField(
-          key: ValueKey(unit),
-          initialValue: _catalogQuery,
-          onChanged: (value) => setState(() => _catalogQuery = value),
-          decoration: const InputDecoration(
-            prefixIcon: Icon(Icons.search),
-            hintText: '搜索课程、章节或作业',
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _catalogSearch,
+                onChanged: (_) => setState(() {}),
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  hintText: '搜索课程、章节或作业',
+                  suffixIcon: _catalogSearch.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: '清除搜索',
+                          onPressed: () => setState(_catalogSearch.clear),
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 2,
+                children: [
+                  for (final site in <Site?>[
+                    null,
+                    ...Site.values.where((site) => site != Site.gdut),
+                  ])
+                    ChoiceChip(
+                      label: Text(site?.title ?? '全部作业'),
+                      selected: site == _catalogSite,
+                      onSelected: (_) => setState(() {
+                        _catalogSite = site;
+                        _catalogUnit = null;
+                      }),
+                    ),
+                  if (unit != null)
+                    InputChip(
+                      label: Text(unit.title),
+                      onDeleted: () => setState(() => _catalogUnit = null),
+                    ),
+                  ActionChip(
+                    avatar: const Icon(
+                      Icons.calendar_view_week_outlined,
+                      size: 17,
+                    ),
+                    label: const Text('广工课表'),
+                    onPressed: () => setState(() => shelf = Shelf.timetable),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 14),
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          children: [
-            for (final site in <Site?>[
-              null,
-              ...Site.values.where((site) => site != Site.gdut),
-            ])
-              ChoiceChip(
-                label: Text(site?.title ?? '全部作业'),
-                selected: site == _catalogSite,
-                onSelected: (_) => setState(() {
-                  _catalogSite = site;
-                  _catalogUnit = null;
-                }),
-              ),
-            if (unit != null)
-              InputChip(
-                label: Text(unit.title),
-                onDeleted: () => setState(() => _catalogUnit = null),
-              ),
-            ActionChip(
-              avatar: const Icon(Icons.calendar_view_week_outlined, size: 17),
-              label: const Text('广工课表'),
-              onPressed: () => setState(() => shelf = Shelf.timetable),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         if (courses.isEmpty)
-          empty(
-            query.isNotEmpty
-                ? '没有匹配的课程或作业。'
-                : unit != null
-                ? '尚未同步到本单元的必修任务。'
-                : '平台同步后，作业和必修任务会出现在这里。',
+          Panel(
+            child: empty(
+              query.isNotEmpty
+                  ? '没有匹配的课程或作业。'
+                  : unit != null
+                  ? '尚未同步到本单元的必修任务。'
+                  : '平台同步后，作业和必修任务会出现在这里。',
+            ),
           ),
         for (final site in Site.values)
-          if (courses[site] case final groups?)
-            section(site.title, Icons.folder_open_outlined, null, [
+          if (courses[site] case final groups?) ...[
+            section(site.title, Icons.folder_open_outlined, [
               for (final entry in groups.entries)
                 ExpansionTile(
                   key: PageStorageKey((site, entry.key, query.isNotEmpty)),
-                  tilePadding: EdgeInsets.zero,
+                  tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+                  shape: const Border(),
+                  collapsedShape: const Border(),
                   initiallyExpanded: groups.length == 1 || query.isNotEmpty,
-                  title: Text(entry.key),
+                  title: Text(
+                    entry.key,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                   subtitle: Text(
                     '${entry.value.length} 项${site == Site.unipus ? '必修任务' : '作业'}',
+                    style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
                   ),
+                  childrenPadding: const EdgeInsets.only(bottom: 8),
                   children: [
                     for (final task in entry.value)
                       ListTile(
-                        title: Text(task.title),
-                        subtitle: Text(
-                          '${task.status} · ${data.deadlineLabel(task, DateTime.now())}',
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
                         ),
-                        trailing: const Icon(Icons.chevron_right),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        tileColor: theme.colorScheme.surfaceContainerLow,
+                        title: Text(task.title),
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 5),
+                          child: workMetadata(task, now),
+                        ),
+                        trailing: const Icon(Icons.chevron_right, size: 18),
                         onTap: ready && task.url != null
                             ? () => openCatalogWork(task)
                             : null,
@@ -1312,6 +1452,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                   ],
                 ),
             ]),
+            const SizedBox(height: 14),
+          ],
       ],
     );
   }
@@ -1319,33 +1461,16 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   Widget section(
     String title,
     IconData icon,
-    VoidCallback? details,
-    List<Widget> content,
-  ) => Panel(
+    List<Widget> content, {
+    Widget? action,
+  }) => Panel(
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Icon(icon, color: pine, size: 20),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 17,
-                  color: ink,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            if (details != null)
-              TextButton(onPressed: details, child: const Text('查看全部')),
-          ],
-        ),
-        const SizedBox(height: 7),
+        SectionHeading(title, icon: icon, action: action),
+        const SizedBox(height: 8),
         for (var index = 0; index < content.length; index++) ...[
-          if (index > 0) const Divider(height: 1, color: Color(0xffeaf0e8)),
+          if (index > 0) const Divider(height: 1),
           content[index],
         ],
       ],
@@ -1353,67 +1478,89 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   );
 
   Widget empty(String message) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 16),
-    child: Text(message, style: const TextStyle(color: muted)),
+    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+    child: Text(
+      message,
+      style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+    ),
   );
 
   Widget lessonTile(Lesson lesson) => ListTile(
-    contentPadding: EdgeInsets.zero,
-    leading: statusTag(
-      '${lesson.periods.join('、')}节',
-      const Color(0xffe9f1e1),
-      pine,
-    ),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
     title: Text(
       lesson.title,
       style: const TextStyle(fontWeight: FontWeight.w600),
     ),
-    subtitle: [lesson.room, lesson.teacher].any((value) => value.isNotEmpty)
-        ? Text(
-            [
-              lesson.room,
-              lesson.teacher,
-            ].where((value) => value.isNotEmpty).join(' · '),
-          )
-        : null,
+    subtitle: Padding(
+      padding: const EdgeInsets.only(top: 5),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 5,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          StudyTag('${lesson.periods.join('、')}节'),
+          for (final text in [lesson.room, lesson.teacher])
+            if (text.isNotEmpty) Text(text),
+        ],
+      ),
+    ),
   );
 
-  Widget workTile(Work work) {
-    final now = DateTime.now();
+  Widget workMetadata(Work work, DateTime now) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final dueSoon = data.isDueSoon(work, now);
     final expired = work.needsAttention && data.isExpired(work, now);
-    final pendingColor = work.needsAttention || dueSoon
-        ? const Color(0xfff7efdb)
-        : const Color(0xffe7f0e3);
-    final score = work.score == null || work.maximum == null
-        ? ''
-        : ' · ${work.score}/${work.maximum}';
-    final due = data.deadlineLabel(work, now);
-    final localDue = data.localDeadline(work);
-    final canSetDeadline =
-        work.site == Site.unipus && (work.due == null || localDue != null);
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      title: Text(
-        work.title,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontWeight: FontWeight.w600),
+    final positive =
+        work.full || work.state == WorkState.submitted && !work.below;
+    final (background, foreground) = expired
+        ? (colors.errorContainer, colors.onErrorContainer)
+        : dueSoon || work.needsAttention
+        ? (const Color(0xfffff0d7), const Color(0xff75430d))
+        : positive
+        ? (colors.primaryContainer, colors.onPrimaryContainer)
+        : (null, null);
+    return DefaultTextStyle.merge(
+      style: theme.textTheme.bodySmall?.copyWith(
+        color: colors.onSurfaceVariant,
       ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          statusTag(
+          StudyTag(
             expired
                 ? '已截止'
                 : dueSoon
                 ? '临期 · ${work.status}'
                 : work.status,
-            pendingColor,
-            expired ? const Color(0xff994e25) : pine,
+            background: background,
+            foreground: foreground,
           ),
-          if (canSetDeadline)
-            PopupMenuButton<bool>(
+          Text(data.deadlineLabel(work, now)),
+          if (work.score != null && work.maximum != null)
+            Text('${work.score}/${work.maximum} 分'),
+          if (work.stale) const StudyTag('待刷新'),
+          if (work.progress case final progress?) Text(progress.label),
+        ],
+      ),
+    );
+  }
+
+  Widget workTile(Work work) {
+    final localDue = data.localDeadline(work);
+    final canSetDeadline =
+        work.site == Site.unipus && (work.due == null || localDue != null);
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 9),
+      horizontalTitleGap: 6,
+      title: Text(
+        work.title,
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+      trailing: canSetDeadline
+          ? PopupMenuButton<bool>(
               enabled: ready,
               tooltip: '本地截止时间',
               icon: const Icon(Icons.event_outlined, size: 19),
@@ -1426,49 +1573,33 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                 if (localDue != null)
                   const PopupMenuItem(value: false, child: Text('清除本地截止时间')),
               ],
-            ),
-        ],
-      ),
+            )
+          : ready
+          ? const Icon(Icons.chevron_right, size: 18)
+          : null,
       onTap: ready ? () => openWork(work) : null,
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          const SizedBox(height: 3),
           Text(
-            '${work.site.title} · ${work.course}\n$due$score${work.stale ? ' · 待刷新' : ''}'
-            '${work.progress == null ? '' : '\n${work.progress!.label}'}',
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
+            [
+              work.site.title,
+              work.course,
+            ].where((text) => text.isNotEmpty).join(' · '),
           ),
+          const SizedBox(height: 7),
+          workMetadata(work, DateTime.now()),
           if (work.site == Site.chaoxing)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: ready
-                    ? () => openWork(work, readPublishedAnswers: true)
-                    : null,
-                icon: const Icon(Icons.assignment_turned_in_outlined, size: 17),
-                label: const Text('获取答案'),
-              ),
+            TextButton.icon(
+              onPressed: ready
+                  ? () => openWork(work, readPublishedAnswers: true)
+                  : null,
+              icon: const Icon(Icons.assignment_turned_in_outlined, size: 17),
+              label: const Text('获取答案'),
             ),
         ],
       ),
     );
   }
-
-  Widget statusTag(String text, Color background, Color foreground) =>
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Text(
-          text,
-          style: TextStyle(
-            color: foreground,
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      );
 }

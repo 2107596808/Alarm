@@ -133,19 +133,49 @@ class WorksheetOutcomeView extends StatelessWidget {
   final String? problem;
   final List<Widget> actions;
 
+  Widget _reviewBadge(String outcome, ColorScheme color) {
+    final (label, background, foreground) = switch (outcome) {
+      'right' => ('正确', color.primaryContainer, color.onPrimaryContainer),
+      'wrong' => ('错误', color.errorContainer, color.onErrorContainer),
+      'partial' => ('部分正确', color.tertiaryContainer, color.onTertiaryContainer),
+      'pending' => ('待批阅', color.surfaceContainerHigh, color.onSurfaceVariant),
+      'unanswered' => (
+        '未作答',
+        color.surfaceContainerHigh,
+        color.onSurfaceVariant,
+      ),
+      _ => ('对错待确认', color.surfaceContainerHigh, color.onSurfaceVariant),
+    };
+    return Badge(
+      label: Text(label),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      backgroundColor: background,
+      textColor: foreground,
+      largeSize: 26,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final color = theme.colorScheme;
     final result = page;
     final review = result?.phase == WorksheetPhase.review;
     final rows = result?._rows ?? const <_ReviewRow>[];
-    return Center(
+    return Container(
+      alignment: Alignment.topCenter,
+      color: color.surfaceContainerLow,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 820),
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            Text(title, style: theme.textTheme.titleLarge),
+            Text(
+              title,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
             if (waiting) ...[
               const SizedBox(height: 12),
               const LinearProgressIndicator(semanticsLabel: '正在等待平台反馈'),
@@ -155,18 +185,24 @@ class WorksheetOutcomeView extends StatelessWidget {
             if (problem case final message?)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
-                child: Text(
-                  message,
-                  style: TextStyle(color: theme.colorScheme.error),
-                ),
+                child: Text(message, style: TextStyle(color: color.error)),
               ),
             if (result != null) ...[
               if (review)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
+                Container(
+                  margin: const EdgeInsets.only(top: 12),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: color.surfaceContainerLowest,
+                    border: Border.all(color: color.outlineVariant),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
                   child: Text(
                     result.score.isEmpty ? '平台暂未提供分数' : '本次得分 ${result.score}',
-                    style: theme.textTheme.titleMedium,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      color: color.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
               if (result.message.isNotEmpty)
@@ -191,7 +227,12 @@ class WorksheetOutcomeView extends StatelessWidget {
                 style: theme.textTheme.titleMedium,
               ),
               for (final row in rows)
-                Card(
+                Card.outlined(
+                  color: color.surfaceContainerLowest,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(color: color.outlineVariant),
+                  ),
                   margin: const EdgeInsets.only(top: 8),
                   child: Padding(
                     padding: const EdgeInsets.all(12),
@@ -203,15 +244,7 @@ class WorksheetOutcomeView extends StatelessWidget {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text('第 ${row.number} 题'),
-                            if (review)
-                              Text(switch (row.outcome) {
-                                'right' => '正确',
-                                'wrong' => '错误',
-                                'partial' => '部分正确',
-                                'pending' => '待批阅',
-                                'unanswered' => '未作答',
-                                _ => '对错待确认',
-                              }, style: theme.textTheme.labelLarge),
+                            if (review) _reviewBadge(row.outcome, color),
                             if (row.score.isNotEmpty) Text(row.score),
                           ],
                         ),

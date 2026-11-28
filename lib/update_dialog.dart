@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_update.dart';
+import 'study_ui.dart';
 
 class UpdateDialog extends StatefulWidget {
   const UpdateDialog({super.key, required this.beforeRestart, this.updater});
@@ -266,32 +267,53 @@ class _UpdateDialogState extends State<UpdateDialog> {
     final inProgress = androidDownload?.inProgress == true;
     final androidReady = androidDownload?.phase == AndroidUpdatePhase.ready;
     final isAndroid = installed?.os == 'android';
+    final downloadProgress = inProgress ? androidDownload!.progress : progress;
     return PopScope(
       canPop: !busy,
       child: AlertDialog(
-        title: const Text('检查更新'),
+        title: const SectionHeading(
+          '检查更新',
+          icon: Icons.system_update_alt_rounded,
+        ),
+        scrollable: true,
         content: SizedBox(
           width: 390,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (installed case final release?) Text('当前版本 ${release.name}'),
-                Text(status),
-                if (available case AppUpdate(:final notes)
-                    when notes.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(notes),
-                ],
-                if (busy || inProgress) ...[
-                  const SizedBox(height: 12),
-                  LinearProgressIndicator(
-                    value: inProgress ? androidDownload!.progress : progress,
-                  ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (installed case final release?) ...[
+                StudyTag('当前版本 ${release.name}'),
+                const SizedBox(height: 12),
+              ],
+              InlineStatus(
+                status,
+                icon: androidReady
+                    ? Icons.check_circle_outline
+                    : Icons.download_outlined,
+                error: androidDownload?.phase == AndroidUpdatePhase.failed,
+              ),
+              if (busy || inProgress) ...[
+                const SizedBox(height: 12),
+                LinearProgressIndicator(
+                  minHeight: 4,
+                  value: downloadProgress,
+                  semanticsLabel: '更新进度',
+                ),
+                if (!isAndroid && downloadProgress != null) ...[
+                  const SizedBox(height: 6),
+                  Text('${(downloadProgress * 100).floor()}%'),
                 ],
               ],
-            ),
+              if (available case AppUpdate(:final notes)
+                  when notes.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                const Divider(),
+                const SizedBox(height: 6),
+                const SectionHeading('更新内容'),
+                const SizedBox(height: 8),
+                Text(notes),
+              ],
+            ],
           ),
         ),
         actions: [

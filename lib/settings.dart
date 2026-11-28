@@ -1,27 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import 'ai_config.dart';
 import 'answer.dart';
 import 'question_media.dart';
 import 'school_login.dart';
 import 'school_session.dart';
 import 'sites.dart';
 import 'study.dart';
-
-class Panel extends StatelessWidget {
-  const Panel({super.key, required this.child});
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.white,
-    shape: RoundedRectangleBorder(
-      side: const BorderSide(color: Color(0xffdfe7da)),
-      borderRadius: BorderRadius.circular(17),
-    ),
-    child: Padding(padding: const EdgeInsets.all(17), child: child),
-  );
-}
+import 'study_ui.dart';
 
 class PlatformsPage extends StatelessWidget {
   const PlatformsPage({
@@ -63,97 +50,109 @@ class PlatformsPage extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Text('学习平台', style: Theme.of(context).textTheme.headlineMedium),
-      const SizedBox(height: 14),
-      for (final site in Site.values)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 13),
-          child: Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      const gap = 16.0;
+      final width = bounds.maxWidth >= 760
+          ? (bounds.maxWidth - gap) / 2
+          : bounds.maxWidth;
+      return Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        children: [
+          for (final site in Site.values)
+            SizedBox(width: width, child: _siteCard(context, site)),
+        ],
+      );
+    },
+  );
+
+  Widget _siteCard(BuildContext context, Site site) {
+    final theme = Theme.of(context);
+    final reading = running.contains(site);
+    final lastSync = synced[site];
+    final status = reading
+        ? '正在读取原站…'
+        : messages[site] ?? (lastSync == null ? '等待首次同步' : '已载入缓存');
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              StudyIcon(switch (site) {
+                Site.gdut => Icons.calendar_today_outlined,
+                Site.classviva => Icons.functions_rounded,
+                Site.chaoxing => Icons.menu_book_outlined,
+                Site.unipus => Icons.translate_rounded,
+              }),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    CircleAvatar(
-                      backgroundColor: const Color(0xffe9f1e1),
-                      foregroundColor: const Color(0xff1d4539),
-                      child: Icon(switch (site) {
-                        Site.gdut => Icons.calendar_today_outlined,
-                        Site.classviva => Icons.functions,
-                        Site.chaoxing => Icons.menu_book_outlined,
-                        Site.unipus => Icons.translate_rounded,
-                      }),
+                    Text(
+                      site.title,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            site.title,
-                            style: const TextStyle(
-                              fontSize: 19,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(site.subtitle),
-                        ],
+                    Text(
+                      site.subtitle,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 13),
-                Text(
-                  running.contains(site)
-                      ? '正在读取原站…'
-                      : messages[site] ??
-                            (synced.containsKey(site) ? '已载入缓存' : '等待首次同步'),
-                ),
-                if (synced[site] case final DateTime last)
-                  Text(
-                    '上次同步 ${formatChina(last)}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                const SizedBox(height: 11),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 7,
-                  children: [
-                    FilledButton.tonalIcon(
-                      onPressed: ready ? () => onLogin(site) : null,
-                      icon: const Icon(Icons.login, size: 16),
-                      label: const Text('登录'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: ready
-                          ? () => editAccount(context, site)
-                          : null,
-                      icon: const Icon(Icons.key_outlined, size: 16),
-                      label: const Text('账号设置'),
-                    ),
-                    TextButton.icon(
-                      onPressed: !ready || running.contains(site)
-                          ? null
-                          : () => onSync(site),
-                      icon: const Icon(Icons.sync_rounded, size: 16),
-                      label: const Text('同步'),
-                    ),
-                    TextButton.icon(
-                      onPressed: ready ? () => onOpen(site) : null,
-                      icon: const Icon(Icons.open_in_browser, size: 16),
-                      label: const Text('打开原站'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ),
-    ],
-  );
+          const SizedBox(height: 14),
+          InlineStatus(
+            status,
+            icon: reading ? Icons.sync_rounded : Icons.history_rounded,
+          ),
+          if (lastSync != null) ...[
+            const SizedBox(height: 7),
+            Text(
+              '上次同步 ${formatChina(lastSync)}',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: ready ? () => onLogin(site) : null,
+                icon: const Icon(Icons.login_rounded, size: 17),
+                label: const Text('登录'),
+              ),
+              OutlinedButton.icon(
+                onPressed: ready ? () => editAccount(context, site) : null,
+                icon: const Icon(Icons.key_outlined, size: 17),
+                label: const Text('账号设置'),
+              ),
+              TextButton.icon(
+                onPressed: !ready || reading ? null : () => onSync(site),
+                icon: const Icon(Icons.sync_rounded, size: 17),
+                label: const Text('同步'),
+              ),
+              TextButton.icon(
+                onPressed: ready ? () => onOpen(site) : null,
+                icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                label: const Text('打开原站'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _AccountEditor extends StatefulWidget {
@@ -221,59 +220,61 @@ class _AccountEditorState extends State<_AccountEditor> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text('${widget.site.title}账号'),
+    title: SectionHeading('${widget.site.title}账号', icon: Icons.key_outlined),
+    scrollable: true,
     content: SizedBox(
       width: 420,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: username,
-              decoration: const InputDecoration(labelText: '账号'),
-              autocorrect: false,
-              enableSuggestions: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: username,
+            decoration: const InputDecoration(labelText: '账号'),
+            textInputAction: TextInputAction.next,
+            autocorrect: false,
+            enableSuggestions: false,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: password,
+            decoration: InputDecoration(
+              labelText: '密码',
+              hintText: widget.account == null ? null : '留空保留已保存的密码',
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: password,
-              decoration: InputDecoration(
-                labelText: '密码',
-                hintText: widget.account == null ? null : '留空保留已保存的密码',
-              ),
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+          ),
+          const SizedBox(height: 8),
+          CheckboxListTile(
+            value: remember,
+            onChanged: busy
+                ? null
+                : (value) => setState(() => remember = value == true),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('在此设备记住账号和密码'),
+          ),
+          const Divider(height: 10),
+          SwitchListTile(
+            value: autoLogin,
+            onChanged: busy || !remember
+                ? null
+                : (value) => setState(() => autoLogin = value),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('失效后自动续登'),
+            subtitle: Text(
+              widget.site == Site.unipus
+                  ? '优先恢复本机会话。续登时使用已保存的账号密码，并勾选登录表单的常规协议。'
+                  : '优先恢复本机会话。验证码或二次验证在应用内完成。',
             ),
-            CheckboxListTile(
-              value: remember,
-              onChanged: busy
-                  ? null
-                  : (value) => setState(() => remember = value == true),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('在此设备记住账号和密码'),
-            ),
-            SwitchListTile(
-              value: autoLogin,
-              onChanged: busy || !remember
-                  ? null
-                  : (value) => setState(() => autoLogin = value),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('失效后自动续登'),
-              subtitle: Text(
-                widget.site == Site.unipus
-                    ? '优先恢复本机会话。续登时使用已保存的账号密码，并勾选登录表单的常规协议。'
-                    : '优先恢复本机会话。验证码或二次验证在应用内完成。',
-              ),
-            ),
-            const Text('登录状态和密码均只保存在此设备。'),
-            if (error != null)
-              Text(
-                error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
+          ),
+          const SizedBox(height: 12),
+          const InlineStatus('登录状态和密码均只保存在此设备。', icon: Icons.lock_outline),
+          if (error case final message?) ...[
+            const SizedBox(height: 8),
+            InlineStatus(message, error: true),
           ],
-        ),
+        ],
       ),
     ),
     actions: [
@@ -390,7 +391,10 @@ class _PlatformLoginPageState extends State<PlatformLoginPage> {
     children: [
       Padding(
         padding: const EdgeInsets.all(12),
-        child: Text(_message ?? '请完成平台要求的验证。'),
+        child: InlineStatus(
+          _message ?? '请完成平台要求的验证。',
+          icon: Icons.verified_user_outlined,
+        ),
       ),
       Expanded(
         child: InAppWebView(
@@ -441,63 +445,62 @@ class _PlatformLoginPageState extends State<PlatformLoginPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text('${widget.site.title}登录')),
-    body: _verifying
-        ? _verificationPage()
-        : Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460),
-              child: Panel(
-                child: _loading
-                    ? const Padding(
-                        padding: EdgeInsets.all(24),
-                        child: CircularProgressIndicator(),
-                      )
-                    : Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const Icon(Icons.account_circle_outlined, size: 42),
-                          const SizedBox(height: 12),
-                          Text(
-                            _account == null ? '保存平台账号' : _account!.username,
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            '账号和密码只保存在此设备。学习台优先恢复会话，失效后使用保存的账号继续登录。',
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 18),
-                          FilledButton.icon(
-                            onPressed: _busy ? null : _signIn,
-                            icon: const Icon(Icons.login),
-                            label: const Text('自动登录'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: _busy ? null : _edit,
-                            icon: const Icon(Icons.key_outlined),
-                            label: const Text('账号与自动登录'),
-                          ),
-                          TextButton(
-                            onPressed: _busy
-                                ? null
-                                : () => setState(() => _verifying = true),
-                            child: const Text('应用内验证登录'),
-                          ),
-                          if (_message != null)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 12),
-                              child: Text(
-                                _message!,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
+    body: SafeArea(
+      top: false,
+      child: _verifying
+          ? _verificationPage()
+          : Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: SizedBox(
+                  width: 460,
+                  child: Panel(
+                    padding: const EdgeInsets.all(22),
+                    child: _loading
+                        ? const Center(
+                            child: CircularProgressIndicator(
+                              semanticsLabel: '正在读取账号',
                             ),
-                        ],
-                      ),
+                          )
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              SectionHeading(
+                                _account?.username ?? '保存平台账号',
+                                icon: Icons.account_circle_outlined,
+                              ),
+                              const SizedBox(height: 10),
+                              const Text('学习台优先恢复会话，失效后使用保存的账号继续登录。'),
+                              const SizedBox(height: 18),
+                              FilledButton.icon(
+                                onPressed: _busy ? null : _signIn,
+                                icon: const Icon(Icons.login_rounded),
+                                label: Text(_busy ? '正在登录…' : '自动登录'),
+                              ),
+                              const SizedBox(height: 8),
+                              OutlinedButton.icon(
+                                onPressed: _busy ? null : _edit,
+                                icon: const Icon(Icons.key_outlined),
+                                label: const Text('账号与自动登录'),
+                              ),
+                              TextButton(
+                                onPressed: _busy
+                                    ? null
+                                    : () => setState(() => _verifying = true),
+                                child: const Text('应用内验证登录'),
+                              ),
+                              if (_message case final message?) ...[
+                                const SizedBox(height: 10),
+                                InlineStatus(message),
+                              ],
+                            ],
+                          ),
+                  ),
+                ),
               ),
             ),
-          ),
+    ),
   );
 }
 
@@ -530,6 +533,7 @@ class _AiPageState extends State<AiPage> {
   ReasoningLevel? reasoning;
   String? message;
   bool invalid = false;
+  AiSettings? _savedSettings;
 
   bool get usingMimo => audioProvider == TranscriptionProvider.mimo;
 
@@ -543,36 +547,38 @@ class _AiPageState extends State<AiPage> {
     try {
       final settings = await widget.store.aiSettings();
       if (!mounted) return;
-      address.text = settings?.baseUrl ?? '';
-      model.text = settings?.model ?? '';
-      secret.text = settings?.apiKey ?? '';
-      vision = settings?.vision ?? false;
-      reasoning = settings?.reasoning;
-      final audio = settings?.transcription;
-      transcription = audio != null;
-      if (audio != null) {
-        audioProvider = audio.provider;
-        if (usingMimo) {
-          mimoAddress.text = audio.baseUrl.isEmpty
-              ? mimoAsrDefaultUrl
-              : audio.baseUrl;
-          mimoModel.text = audio.model;
-          mimoSecret.text = audio.apiKey;
-          mimoLanguage = audio.mimoLanguage;
-        } else {
-          audioAddress.text = audio.baseUrl;
-          audioModel.text = audio.model;
-          audioSecret.text = audio.apiKey;
-          audioFormat = audio.format;
-          audioAutoChunking = audio.autoChunking;
-        }
-      }
+      _savedSettings = settings;
+      _fillSettings(settings);
     } catch (_) {
       invalid = true;
       message = '无法读取本机 AI 配置。';
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  void _fillSettings(AiSettings? settings) {
+    address.text = settings?.baseUrl ?? '';
+    model.text = settings?.model ?? '';
+    secret.text = settings?.apiKey ?? '';
+    vision = settings?.vision ?? false;
+    reasoning = settings?.reasoning;
+    final audio = settings?.transcription;
+    transcription = audio != null;
+    audioProvider = audio?.provider ?? TranscriptionProvider.compatible;
+    final compatible = usingMimo ? null : audio;
+    final mimo = usingMimo ? audio : null;
+    audioAddress.text = compatible?.baseUrl ?? '';
+    audioModel.text = compatible?.model ?? '';
+    audioSecret.text = compatible?.apiKey ?? '';
+    audioFormat = compatible?.format ?? TranscriptionFormat.json;
+    audioAutoChunking = compatible?.autoChunking ?? false;
+    mimoAddress.text = mimo == null || mimo.baseUrl.isEmpty
+        ? mimoAsrDefaultUrl
+        : mimo.baseUrl;
+    mimoModel.text = mimo?.model ?? mimoAsrDefaultModel;
+    mimoSecret.text = mimo?.apiKey ?? '';
+    mimoLanguage = mimo?.mimoLanguage ?? MimoAsrLanguage.auto;
   }
 
   @override
@@ -596,24 +602,8 @@ class _AiPageState extends State<AiPage> {
     try {
       await widget.store.saveAi(settings);
       if (!mounted) return;
-      if (clear) {
-        address.clear();
-        model.clear();
-        secret.clear();
-        vision = false;
-        reasoning = null;
-        transcription = false;
-        audioAddress.clear();
-        audioModel.clear();
-        audioSecret.clear();
-        mimoAddress.text = mimoAsrDefaultUrl;
-        mimoModel.text = mimoAsrDefaultModel;
-        mimoSecret.clear();
-        audioProvider = TranscriptionProvider.compatible;
-        mimoLanguage = MimoAsrLanguage.auto;
-        audioFormat = TranscriptionFormat.json;
-        audioAutoChunking = false;
-      }
+      _savedSettings = settings;
+      if (clear) _fillSettings(null);
       invalid = false;
       message = clear ? '已清除 AI 配置。' : 'AI 配置已保存到本机。';
     } catch (_) {
@@ -624,7 +614,75 @@ class _AiPageState extends State<AiPage> {
     }
   }
 
-  AiSettings? _readSettings() {
+  Future<void> _importConfig() async {
+    setState(() => busy = true);
+    try {
+      final settings = await importAiConfig(saved: _savedSettings);
+      if (settings == null || !mounted) return;
+      _fillSettings(settings);
+      invalid = false;
+      message = '已导入到表单。核对服务地址和 API Key 后，点击「保存 AI 配置」。';
+    } on FormatException catch (problem) {
+      invalid = true;
+      message = problem.message;
+    } catch (_) {
+      invalid = true;
+      message = '无法读取 AI 配置文件。';
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _exportConfig() async {
+    final settings = _readSettings(requireAudioKey: false);
+    if (settings == null) return;
+    setState(() => busy = true);
+    try {
+      var includeKeys = false;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => StatefulBuilder(
+          builder: (context, update) => AlertDialog(
+            scrollable: true,
+            title: const Text('导出 AI 配置'),
+            content: CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('包含 API Key'),
+              subtitle: const Text('勾选后，密钥会以明文写入 JSON 文件。'),
+              value: includeKeys,
+              onChanged: (value) => update(() => includeKeys = value == true),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('选择保存位置'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      if (await exportAiConfig(settings, includeApiKeys: includeKeys)) {
+        invalid = false;
+        message = 'AI 配置已导出。';
+      }
+    } on FormatException catch (problem) {
+      invalid = true;
+      message = problem.message;
+    } catch (_) {
+      invalid = true;
+      message = '无法导出 AI 配置文件，请检查保存位置。';
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  AiSettings? _readSettings({bool requireAudioKey = true}) {
     if (aiEndpoint(address.text) == null || model.text.trim().isEmpty) {
       setState(() {
         invalid = true;
@@ -632,7 +690,9 @@ class _AiPageState extends State<AiPage> {
       });
       return null;
     }
-    final audio = transcription ? _readAudioSettings() : null;
+    final audio = transcription
+        ? _readAudioSettings(requireKey: requireAudioKey)
+        : null;
     if (transcription && audio == null) return null;
     return AiSettings(
       address.text.trim(),
@@ -644,7 +704,7 @@ class _AiPageState extends State<AiPage> {
     );
   }
 
-  TranscriptionSettings? _readAudioSettings() {
+  TranscriptionSettings? _readAudioSettings({bool requireKey = true}) {
     final url = (usingMimo ? mimoAddress : audioAddress).text.trim();
     final name = (usingMimo ? mimoModel : audioModel).text.trim();
     final key = (usingMimo ? mimoSecret : audioSecret).text.trim();
@@ -654,7 +714,10 @@ class _AiPageState extends State<AiPage> {
     );
     if (name.isEmpty ||
         endpoint == null ||
-        usingMimo && endpoint.host == 'api.xiaomimimo.com' && key.isEmpty) {
+        requireKey &&
+            usingMimo &&
+            endpoint.host == 'api.xiaomimimo.com' &&
+            key.isEmpty) {
       setState(() {
         invalid = true;
         message = name.isEmpty || endpoint == null
@@ -744,272 +807,328 @@ class _AiPageState extends State<AiPage> {
   Widget build(BuildContext context) => Align(
     alignment: Alignment.topLeft,
     child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 650),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text('AI 配置', style: Theme.of(context).textTheme.headlineMedium),
-          const SizedBox(height: 14),
-          Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  '填写兼容 Chat Completions 的服务。点击「AI 填答」时，当前题目和相关课程资料摘录会发送到此地址。',
-                ),
-                const SizedBox(height: 18),
-                TextField(
-                  enabled: !busy,
-                  controller: address,
-                  keyboardType: TextInputType.url,
-                  decoration: const InputDecoration(
-                    labelText: '服务地址',
-                    hintText: 'https://api.example.com/v1',
-                  ),
-                ),
-                const SizedBox(height: 13),
-                TextField(
-                  enabled: !busy,
-                  controller: model,
-                  decoration: const InputDecoration(labelText: '模型名称'),
-                  autocorrect: false,
-                  enableSuggestions: false,
-                ),
-                const SizedBox(height: 13),
-                TextField(
-                  enabled: !busy,
-                  controller: secret,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'API Key',
-                    helperText: '服务无需密钥时可留空',
-                  ),
-                  autocorrect: false,
-                  enableSuggestions: false,
-                ),
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('模型支持图片输入'),
-                  subtitle: const Text('允许发送题图、文档图片页和视频抽帧，也可识别导入的扫描资料。'),
-                  value: vision,
-                  onChanged: busy
-                      ? null
-                      : (enabled) => setState(() => vision = enabled),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Reasoning mode'),
-                  subtitle: const Text(
-                    'Send reasoning_effort. Choose a level supported by your model.',
-                  ),
-                  value: reasoning != null,
-                  onChanged: busy
-                      ? null
-                      : (enabled) => setState(
-                          () => reasoning = enabled
-                              ? ReasoningLevel.medium
-                              : null,
-                        ),
-                ),
-                if (reasoning != null) ...[
-                  const SizedBox(height: 8),
-                  DropdownButtonFormField<ReasoningLevel>(
-                    initialValue: reasoning,
-                    decoration: const InputDecoration(
-                      labelText: 'Reasoning effort',
-                      helperText: 'minimal / low / medium / high / xhigh / max',
-                    ),
-                    items: [
-                      for (final level in ReasoningLevel.values)
-                        DropdownMenuItem(
-                          value: level,
-                          child: Text(
-                            level.value,
-                            style: const TextStyle(fontFamily: 'monospace'),
-                          ),
-                        ),
-                    ],
-                    onChanged: busy
-                        ? null
-                        : (value) => setState(() => reasoning = value),
-                  ),
-                ],
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('音视频转写'),
-                  subtitle: const Text(
-                    '优先读取原站字幕。缺字幕时发送音轨；使用说话人分段格式时，也可补充分角色对白。',
-                  ),
-                  value: transcription,
-                  onChanged: busy
-                      ? null
-                      : (enabled) => setState(() => transcription = enabled),
-                ),
-                if (transcription) ...[
-                  DropdownButtonFormField<TranscriptionProvider>(
-                    initialValue: audioProvider,
-                    decoration: const InputDecoration(labelText: '转写服务'),
-                    items: [
-                      for (final provider in TranscriptionProvider.values)
-                        DropdownMenuItem(
-                          value: provider,
-                          child: Text(provider.label),
-                        ),
-                    ],
-                    onChanged: busy
-                        ? null
-                        : (value) {
-                            if (value != null) {
-                              setState(() => audioProvider = value);
-                            }
-                          },
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: usingMimo ? mimoModel : audioModel,
-                    enabled: !busy,
-                    decoration: InputDecoration(
-                      labelText: '转写模型',
-                      hintText: usingMimo
-                          ? mimoAsrDefaultModel
-                          : '填写第三方服务提供的模型名称',
-                    ),
-                    autocorrect: false,
-                    enableSuggestions: false,
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: usingMimo ? mimoAddress : audioAddress,
-                    onChanged: usingMimo ? null : (_) => setState(() {}),
-                    enabled: !busy,
-                    keyboardType: TextInputType.url,
-                    decoration: InputDecoration(
-                      labelText: usingMimo ? 'MiMo 服务地址' : '独立转写服务地址（选填）',
-                      hintText: usingMimo ? mimoAsrDefaultUrl : null,
-                      helperText: usingMimo
-                          ? '留空使用 MiMo 官方地址'
-                          : '填写 API 基础地址或 /audio/transcriptions 完整地址',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  if (usingMimo || audioAddress.text.trim().isNotEmpty)
-                    TextField(
-                      key: ValueKey(audioProvider),
-                      controller: usingMimo ? mimoSecret : audioSecret,
-                      enabled: !busy,
-                      obscureText: true,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      decoration: InputDecoration(
-                        labelText: usingMimo ? 'MiMo API Key' : '转写服务 API Key',
-                        helperText: usingMimo
-                            ? '填写小米平台的 API Key'
-                            : '独立服务使用此密钥，免认证可留空',
-                      ),
-                    )
-                  else
-                    const Text('转写复用上方服务地址与 API Key。'),
-                  const SizedBox(height: 8),
-                  if (usingMimo)
-                    DropdownButtonFormField<MimoAsrLanguage>(
-                      initialValue: mimoLanguage,
-                      decoration: const InputDecoration(labelText: '识别语种'),
-                      items: [
-                        for (final language in MimoAsrLanguage.values)
-                          DropdownMenuItem(
-                            value: language,
-                            child: Text(language.label),
-                          ),
-                      ],
-                      onChanged: busy
-                          ? null
-                          : (value) {
-                              if (value != null) {
-                                setState(() => mimoLanguage = value);
-                              }
-                            },
-                    )
-                  else ...[
-                    DropdownButtonFormField<TranscriptionFormat>(
-                      key: ValueKey(audioFormat),
-                      initialValue: audioFormat,
-                      decoration: const InputDecoration(labelText: '转写响应格式'),
-                      items: [
-                        for (final format in TranscriptionFormat.values)
-                          DropdownMenuItem(
-                            value: format,
-                            child: Text(format.value),
-                          ),
-                      ],
-                      onChanged: busy
-                          ? null
-                          : (value) {
-                              if (value == null) return;
-                              setState(() {
-                                audioFormat = value;
-                                audioAutoChunking =
-                                    value == TranscriptionFormat.diarizedJson;
-                              });
-                            },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('服务端自动分段'),
-                      subtitle: const Text(
-                        '发送 chunking_strategy=auto。按转写服务要求开启。',
-                      ),
-                      value: audioAutoChunking,
-                      onChanged: busy
-                          ? null
-                          : (enabled) =>
-                                setState(() => audioAutoChunking = enabled),
-                    ),
-                  ],
-                ],
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
+      constraints: const BoxConstraints(maxWidth: 1040),
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          final modelSettings = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _connectionPanel(),
+              const SizedBox(height: 16),
+              _capabilitiesPanel(),
+            ],
+          );
+          final audio = _audioPanel();
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (bounds.maxWidth >= 800)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    FilledButton(
-                      onPressed: busy ? null : () => save(),
-                      child: const Text('保存 AI 配置'),
-                    ),
-                    OutlinedButton(
-                      onPressed: busy ? null : () => _testConnection(),
-                      child: Text(testing ? '测试中…' : '测试连接'),
-                    ),
-                    if (transcription)
-                      OutlinedButton(
-                        onPressed: busy
-                            ? null
-                            : () => _testConnection(audio: true),
-                        child: const Text('测试转写连接'),
-                      ),
-                    TextButton(
-                      onPressed: busy ? null : () => save(clear: true),
-                      child: const Text('清除配置'),
-                    ),
+                    Expanded(child: modelSettings),
+                    const SizedBox(width: 16),
+                    Expanded(child: audio),
                   ],
-                ),
-                if (message != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 9),
-                    child: Text(
-                      message!,
-                      style: TextStyle(
-                        color: invalid
-                            ? Theme.of(context).colorScheme.error
-                            : null,
-                      ),
-                    ),
-                  ),
+                )
+              else ...[
+                modelSettings,
+                const SizedBox(height: 16),
+                audio,
               ],
-            ),
+              const SizedBox(height: 16),
+              _actionsPanel(),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+
+  Widget _connectionPanel() => Panel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionHeading('答题模型', icon: Icons.hub_outlined),
+        const SizedBox(height: 8),
+        const Text('使用兼容 Chat Completions 的服务。AI 填答会向此服务发送题目和相关资料。'),
+        const SizedBox(height: 16),
+        TextField(
+          enabled: !busy,
+          controller: address,
+          keyboardType: TextInputType.url,
+          textInputAction: TextInputAction.next,
+          decoration: const InputDecoration(
+            labelText: '服务地址',
+            hintText: 'https://api.example.com/v1',
+            prefixIcon: Icon(Icons.link_rounded),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          enabled: !busy,
+          controller: model,
+          decoration: const InputDecoration(labelText: '模型名称'),
+          textInputAction: TextInputAction.next,
+          autocorrect: false,
+          enableSuggestions: false,
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          enabled: !busy,
+          controller: secret,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'API Key',
+            helperText: '服务无需密钥时可留空',
+          ),
+          autocorrect: false,
+          enableSuggestions: false,
+        ),
+      ],
+    ),
+  );
+
+  Widget _capabilitiesPanel() => Panel(
+    child: Column(
+      children: [
+        const SectionHeading('模型能力', icon: Icons.tune_rounded),
+        const SizedBox(height: 6),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('模型支持图片输入'),
+          subtitle: const Text('允许发送题图、文档图片页或视频抽帧，支持识别扫描资料。'),
+          value: vision,
+          onChanged: busy
+              ? null
+              : (enabled) => setState(() => vision = enabled),
+        ),
+        const Divider(height: 12),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Reasoning mode'),
+          subtitle: const Text(
+            'Send reasoning_effort with the selected level.',
+          ),
+          value: reasoning != null,
+          onChanged: busy
+              ? null
+              : (enabled) => setState(
+                  () => reasoning = enabled ? ReasoningLevel.medium : null,
+                ),
+        ),
+        if (reasoning != null) ...[
+          const SizedBox(height: 12),
+          DropdownButtonFormField<ReasoningLevel>(
+            initialValue: reasoning,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Reasoning effort'),
+            items: [
+              for (final level in ReasoningLevel.values)
+                DropdownMenuItem(
+                  value: level,
+                  child: Text(
+                    level.value,
+                    style: const TextStyle(fontFamily: 'monospace'),
+                  ),
+                ),
+            ],
+            onChanged: busy
+                ? null
+                : (value) => setState(() => reasoning = value),
           ),
         ],
-      ),
+      ],
+    ),
+  );
+
+  Widget _audioPanel() => Panel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionHeading('转写设置', icon: Icons.graphic_eq_rounded),
+        const SizedBox(height: 6),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('音视频转写'),
+          subtitle: const Text('优先读取原站字幕。缺字幕时发送音轨。使用说话人分段格式时，也可补充分角色对白。'),
+          value: transcription,
+          onChanged: busy
+              ? null
+              : (enabled) => setState(() => transcription = enabled),
+        ),
+        if (transcription) ...[
+          const SizedBox(height: 12),
+          DropdownButtonFormField<TranscriptionProvider>(
+            initialValue: audioProvider,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: '转写服务'),
+            items: [
+              for (final provider in TranscriptionProvider.values)
+                DropdownMenuItem(
+                  value: provider,
+                  child: Text(provider.label, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: busy
+                ? null
+                : (value) {
+                    if (value != null) setState(() => audioProvider = value);
+                  },
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: usingMimo ? mimoModel : audioModel,
+            enabled: !busy,
+            textInputAction: TextInputAction.next,
+            decoration: InputDecoration(
+              labelText: '转写模型',
+              hintText: usingMimo ? mimoAsrDefaultModel : '第三方服务的模型名称',
+            ),
+            autocorrect: false,
+            enableSuggestions: false,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: usingMimo ? mimoAddress : audioAddress,
+            onChanged: usingMimo ? null : (_) => setState(() {}),
+            enabled: !busy,
+            keyboardType: TextInputType.url,
+            textInputAction: TextInputAction.next,
+            decoration: InputDecoration(
+              labelText: usingMimo ? 'MiMo 服务地址' : '独立转写服务地址（选填）',
+              hintText: usingMimo ? mimoAsrDefaultUrl : null,
+              helperText: usingMimo
+                  ? '留空使用 MiMo 官方地址'
+                  : '填写 API 基础地址或 /audio/transcriptions 完整地址',
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (usingMimo || audioAddress.text.trim().isNotEmpty)
+            TextField(
+              key: ValueKey(audioProvider),
+              controller: usingMimo ? mimoSecret : audioSecret,
+              enabled: !busy,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: usingMimo ? 'MiMo API Key' : '转写服务 API Key',
+                helperText: usingMimo ? '填写小米平台的 API Key' : '独立服务使用此密钥，免认证可留空',
+              ),
+            )
+          else
+            const InlineStatus(
+              '转写复用答题模型的服务地址与 API Key。',
+              icon: Icons.link_rounded,
+            ),
+          const SizedBox(height: 12),
+          if (usingMimo)
+            DropdownButtonFormField<MimoAsrLanguage>(
+              initialValue: mimoLanguage,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: '识别语种'),
+              items: [
+                for (final language in MimoAsrLanguage.values)
+                  DropdownMenuItem(
+                    value: language,
+                    child: Text(language.label),
+                  ),
+              ],
+              onChanged: busy
+                  ? null
+                  : (value) {
+                      if (value != null) setState(() => mimoLanguage = value);
+                    },
+            )
+          else ...[
+            DropdownButtonFormField<TranscriptionFormat>(
+              key: ValueKey(audioFormat),
+              initialValue: audioFormat,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: '转写响应格式'),
+              items: [
+                for (final format in TranscriptionFormat.values)
+                  DropdownMenuItem(value: format, child: Text(format.value)),
+              ],
+              onChanged: busy
+                  ? null
+                  : (value) {
+                      if (value == null) return;
+                      setState(() {
+                        audioFormat = value;
+                        audioAutoChunking =
+                            value == TranscriptionFormat.diarizedJson;
+                      });
+                    },
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('服务端自动分段'),
+              subtitle: const Text('发送 chunking_strategy=auto。按转写服务要求开启。'),
+              value: audioAutoChunking,
+              onChanged: busy
+                  ? null
+                  : (enabled) => setState(() => audioAutoChunking = enabled),
+            ),
+          ],
+        ],
+      ],
+    ),
+  );
+
+  Widget _actionsPanel() => Panel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          children: [
+            FilledButton.icon(
+              onPressed: busy ? null : () => save(),
+              icon: const Icon(Icons.save_outlined, size: 18),
+              label: const Text('保存 AI 配置'),
+            ),
+            OutlinedButton(
+              onPressed: busy ? null : () => _testConnection(),
+              child: const Text('测试连接'),
+            ),
+            if (transcription)
+              OutlinedButton(
+                onPressed: busy ? null : () => _testConnection(audio: true),
+                child: const Text('测试转写连接'),
+              ),
+            OutlinedButton.icon(
+              onPressed: busy ? null : _importConfig,
+              icon: const Icon(Icons.file_open_outlined, size: 18),
+              label: const Text('导入配置'),
+            ),
+            OutlinedButton.icon(
+              onPressed: busy ? null : _exportConfig,
+              icon: const Icon(Icons.file_download_outlined, size: 18),
+              label: const Text('导出配置'),
+            ),
+            TextButton(
+              onPressed: busy ? null : () => save(clear: true),
+              child: const Text('清除配置'),
+            ),
+          ],
+        ),
+        if (testing) ...[
+          const SizedBox(height: 12),
+          const LinearProgressIndicator(minHeight: 3, semanticsLabel: '测试中…'),
+        ],
+        if (message case final status?) ...[
+          const SizedBox(height: 12),
+          InlineStatus(
+            status,
+            error: invalid,
+            icon: invalid ? null : Icons.check_circle_outline,
+          ),
+        ],
+      ],
     ),
   );
 }

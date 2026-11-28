@@ -25,6 +25,7 @@ import 'school_login.dart';
 import 'school_session.dart';
 import 'sites.dart';
 import 'study.dart';
+import 'study_ui.dart';
 import 'unipus.dart';
 import 'web_value.dart';
 import 'worksheet.dart';
@@ -3175,12 +3176,24 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
 
   AppBar? _worksheetAppBar(_Worksheet? sheet, bool compact) {
     if (sheet == null) return null;
+    final theme = Theme.of(context);
+    final color = theme.colorScheme;
     final workTitle = sheet.drafts.first.blank.workTitle;
-    final subtitle = workTitle.isNotEmpty
+    final title = workTitle.isNotEmpty
         ? workTitle
         : widget.chapterTitle ?? widget.site.title;
+    final showSite =
+        title != widget.site.title &&
+        MediaQuery.textScalerOf(context).scale(16) <= 22;
     final canAnswer = !loading && !busy && _currentWorksheet(sheet);
     return AppBar(
+      backgroundColor: color.surfaceContainerLowest,
+      surfaceTintColor: Colors.transparent,
+      titleSpacing: compact ? 0 : 12,
+      bottom: PreferredSize(
+        preferredSize: const Size.fromHeight(1),
+        child: Divider(height: 1, color: color.outlineVariant),
+      ),
       leading: IconButton(
         tooltip: widget.preferWorksheet ? '返回学习台' : '返回原站',
         onPressed: busy
@@ -3191,15 +3204,24 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         icon: const Icon(Icons.arrow_back_rounded),
       ),
       title: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('统一作答', style: TextStyle(fontSize: 18)),
           Text(
-            subtitle,
+            title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
           ),
+          if (showSite)
+            Text(
+              widget.site.title,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: color.onSurfaceVariant,
+              ),
+            ),
         ],
       ),
       actions: [
@@ -3210,10 +3232,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             icon: const Icon(Icons.open_in_browser_outlined),
           ),
         if (compact)
-          IconButton(
-            tooltip: 'AI 填答',
-            onPressed: canAnswer ? _answer : null,
-            icon: const Icon(Icons.auto_awesome_rounded),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: IconButton.filledTonal(
+              tooltip: 'AI 填答',
+              onPressed: canAnswer ? _answer : null,
+              icon: const Icon(Icons.auto_awesome_rounded, size: 20),
+            ),
           )
         else
           Padding(
@@ -3325,9 +3350,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    SectionHeading(
                       landing.title,
-                      style: Theme.of(context).textTheme.titleLarge,
+                      icon: Icons.functions_rounded,
                     ),
                     if (landing.information.isNotEmpty) ...[
                       const SizedBox(height: 12),
@@ -3394,42 +3419,59 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         )
       else if (_showCatalogStatus)
         Center(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (error == null && _catalogMessage == null)
-                  const CircularProgressIndicator(),
-                const SizedBox(height: 12),
-                Text(
-                  error == null ? _catalogMessage ?? '正在打开统一作答…' : '等待平台连接或验证。',
-                  textAlign: TextAlign.center,
-                ),
-                if (widget.site == Site.unipus &&
-                    _catalogMessage != null &&
-                    _canOpenWorksheet)
-                  TextButton(
-                    onPressed: loading || busy
-                        ? null
-                        : () {
-                            final browser = controller;
-                            if (browser == null) return;
-                            setState(() => _catalogMessage = null);
-                            unawaited(_openUnipusWorksheet(browser));
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Panel(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    InlineStatus(
+                      error == null
+                          ? _catalogMessage ?? '正在打开统一作答…'
+                          : '等待平台连接或验证。',
+                      icon: Icons.view_agenda_outlined,
+                    ),
+                    if (error == null && _catalogMessage == null) ...[
+                      const SizedBox(height: 12),
+                      const LinearProgressIndicator(minHeight: 3),
+                    ],
+                    const SizedBox(height: 12),
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (widget.site == Site.unipus &&
+                            _catalogMessage != null &&
+                            _canOpenWorksheet)
+                          FilledButton.tonal(
+                            onPressed: loading || busy
+                                ? null
+                                : () {
+                                    final browser = controller;
+                                    if (browser == null) return;
+                                    setState(() => _catalogMessage = null);
+                                    unawaited(_openUnipusWorksheet(browser));
+                                  },
+                            child: const Text('重试读取'),
+                          ),
+                        OutlinedButton(
+                          onPressed: () {
+                            setState(() => _showOriginalPage = true);
+                            if (_answerStage == _AnswerStage.worksheet) {
+                              _cancelAnswer();
+                            }
                           },
-                    child: const Text('重试读取'),
-                  ),
-                TextButton(
-                  onPressed: () {
-                    setState(() => _showOriginalPage = true);
-                    if (_answerStage == _AnswerStage.worksheet) {
-                      _cancelAnswer();
-                    }
-                  },
-                  child: const Text('查看原站'),
+                          child: const Text('查看原站'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -3449,11 +3491,54 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         _isClassvivaPage(currentPage) && currentPage?.path == _classvivaAttempt;
     final supportsAi =
         canCheckMath || widget.site == Site.chaoxing || unipusExercise;
+    final questionTools = [
+      if (courseId != null)
+        IconButton(
+          tooltip: '课程资料',
+          icon: const Icon(Icons.menu_book_outlined),
+          onPressed: loading || busy ? null : () => _openMaterials(courseId),
+        ),
+      if (widget.site == Site.chaoxing || unipusExercise || canCheckMath)
+        IconButton(
+          tooltip: '题目转写',
+          icon: const Icon(Icons.subtitles_outlined),
+          onPressed: loading || busy ? null : _showQuestionTranscripts,
+        ),
+      if (canCheckMath)
+        IconButton(
+          tooltip: '检查表达式',
+          icon: const Icon(Icons.fact_check_outlined),
+          onPressed: loading || busy ? null : _checkMath,
+        ),
+      if (widget.site == Site.chaoxing)
+        if (compact)
+          IconButton(
+            tooltip: '获取答案',
+            icon: const Icon(Icons.assignment_turned_in_outlined),
+            onPressed: loading || busy ? null : _publishedAnswers,
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: Tooltip(
+              message: '获取答案',
+              child: OutlinedButton.icon(
+                onPressed: loading || busy ? null : _publishedAnswers,
+                icon: const Icon(Icons.assignment_turned_in_outlined, size: 17),
+                label: const Text('获取答案'),
+              ),
+            ),
+          ),
+    ];
     final scaffold = Scaffold(
       appBar:
           (submission == null
               ? _worksheetAppBar(sheet, compact)
               : AppBar(
+                  backgroundColor: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerLowest,
+                  surfaceTintColor: Colors.transparent,
                   leading: IconButton(
                     tooltip: '返回学习台',
                     onPressed: submission.waiting ? null : _leaveBrowser,
@@ -3475,20 +3560,39 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(widget.site.title, style: const TextStyle(fontSize: 18)),
+                Text(
+                  widget.site.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
                 if (currentPage != null)
                   Text(
                     chapterStatus ??
                         '${currentPage!.host}${widget.site == Site.chaoxing ? ' · 最多 5 次（含首次）' : ''}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w400,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
               ],
             ),
+            bottom: compact && questionTools.isNotEmpty
+                ? PreferredSize(
+                    preferredSize: const Size.fromHeight(49),
+                    child: Column(
+                      children: [
+                        const Divider(height: 1),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: questionTools,
+                        ),
+                      ],
+                    ),
+                  )
+                : null,
             actions: [
               if (!compact && _canExportAssignment)
                 IconButton(
@@ -3501,50 +3605,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 icon: const Icon(Icons.key_outlined),
                 onPressed: loading ? null : _fillLogin,
               ),
-              if (courseId != null)
-                IconButton(
-                  tooltip: '课程资料',
-                  icon: const Icon(Icons.menu_book_outlined),
-                  onPressed: loading || busy
-                      ? null
-                      : () => _openMaterials(courseId),
-                ),
-              if (widget.site == Site.chaoxing ||
-                  unipusExercise ||
-                  canCheckMath)
-                IconButton(
-                  tooltip: '题目转写',
-                  icon: const Icon(Icons.subtitles_outlined),
-                  onPressed: loading || busy ? null : _showQuestionTranscripts,
-                ),
-              if (canCheckMath)
-                IconButton(
-                  tooltip: '检查表达式',
-                  icon: const Icon(Icons.fact_check_outlined),
-                  onPressed: loading || busy ? null : _checkMath,
-                ),
-              if (widget.site == Site.chaoxing)
-                if (!compact)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: Tooltip(
-                      message: '获取答案',
-                      child: OutlinedButton.icon(
-                        onPressed: loading || busy ? null : _publishedAnswers,
-                        icon: const Icon(
-                          Icons.assignment_turned_in_outlined,
-                          size: 17,
-                        ),
-                        label: const Text('获取答案'),
-                      ),
-                    ),
-                  )
-                else
-                  IconButton(
-                    tooltip: '获取答案',
-                    icon: const Icon(Icons.assignment_turned_in_outlined),
-                    onPressed: loading || busy ? null : _publishedAnswers,
-                  ),
+              if (!compact) ...questionTools,
               if (!compact) ...[
                 if (canUndoDrafts)
                   IconButton(

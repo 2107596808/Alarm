@@ -842,6 +842,15 @@ void registerWorksheetTests() {
     for (final draft in worksheet.drafts) {
       expect(draft.blank.clips.single.sources, contains(clip));
     }
+    final secondMarker = find.byTooltip('定位第 2 空');
+    expect(secondMarker, findsOneWidget);
+    await tester.tap(secondMarker);
+    await tester.pumpAndSettle();
+    final secondEditor = find.byType(EditableText).at(1);
+    expect(
+      tester.widget<EditableText>(secondEditor).focusNode.hasFocus,
+      isTrue,
+    );
     await tester.enterText(find.byType(TextFormField).first, 'example');
     final lastBlank = find.byType(TextFormField).last;
     await tester.ensureVisible(lastBlank);
@@ -933,7 +942,7 @@ void registerWorksheetTests() {
         <main class="question-abs-question"></main>
       ''',
     }, preferWorksheet: true);
-    final retry = find.widgetWithText(TextButton, '重试读取');
+    final retry = find.text('重试读取');
     await _until(tester, () => retry.evaluate().isNotEmpty, '题页读取失败后可重试');
     expect(find.text('正在打开统一作答…'), findsNothing);
     expect(find.text('查看原站'), findsOneWidget);

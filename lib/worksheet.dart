@@ -171,9 +171,24 @@ class WorksheetView extends StatefulWidget {
 }
 
 class _WorksheetViewState extends State<WorksheetView> {
+  static final _blankMarker = RegExp(r'【第\s*(\d+)\s*空】');
+  static final _trailingBlankLine = RegExp(
+    r'\n(?:[ \t]*【第\s*\d+\s*空】)+[ \t]*$',
+  );
+
   late final _questions = _groupQuestions();
   final _images = <int, Future<Map<String, Uint8List>>>{};
+  final _blankAnchors = <WorksheetDraft, GlobalKey>{};
+  final _blankFocus = <WorksheetDraft, FocusNode>{};
   int _index = 0;
+
+  @override
+  void dispose() {
+    for (final focus in _blankFocus.values) {
+      focus.dispose();
+    }
+    super.dispose();
+  }
 
   List<List<WorksheetDraft>> _groupQuestions() {
     final groups = <String, List<WorksheetDraft>>{};
@@ -187,6 +202,20 @@ class _WorksheetViewState extends State<WorksheetView> {
   void _select(int index) {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _index = index);
+  }
+
+  void _jumpToBlank(WorksheetDraft draft) {
+    final target = _blankAnchors[draft]?.currentContext;
+    if (target == null) return;
+    _blankFocus[draft]?.requestFocus();
+    unawaited(
+      Scrollable.ensureVisible(
+        target,
+        alignment: 0.25,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+      ),
+    );
   }
 
   void _selectSingle(WorksheetDraft draft, String? value) {
@@ -219,113 +248,185 @@ class _WorksheetViewState extends State<WorksheetView> {
 
   @override
   Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme;
     final changed = widget.drafts.where((draft) => draft.changed).length;
     final canAct =
         !widget.busy &&
         !widget.stale &&
         widget.drafts.every((draft) => !draft.changed || draft.valid);
     final canWrite = canAct && changed > 0;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 800;
-        final question = _questionCard(wide);
-        return Column(
-          children: [
-            if (widget.stale)
-              MaterialBanner(
-                content: const Text('原站题页已切换。请重新读取当前题目。'),
-                actions: [
-                  TextButton(
-                    onPressed: widget.onSource,
-                    child: const Text('重新读取'),
-                  ),
-                ],
-              ),
-            if (widget.status case final message?
-                when !widget.stale && constraints.maxHeight >= 240)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Semantics(liveRegion: true, child: Text(message)),
-              ),
-            Expanded(
-              child: wide
-                  ? Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        SizedBox(
-                          width: 224,
-                          child: _QuestionNavigation(
-                            questions: _questions,
-                            current: _index,
-                            onSelect: _select,
-                          ),
-                        ),
-                        const VerticalDivider(width: 1),
-                        Expanded(child: question),
-                      ],
-                    )
-                  : question,
-            ),
-            if (constraints.maxHeight >= 150)
-              Material(
-                color: Theme.of(context).colorScheme.surfaceContainer,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        tooltip: '上一题',
-                        onPressed: _index == 0
-                            ? (canAct ? widget.onPreviousPage : null)
-                            : () => _select(_index - 1),
-                        icon: const Icon(Icons.chevron_left_rounded),
-                      ),
-                      TextButton(
-                        onPressed: _pickQuestion,
-                        child: Text('${_index + 1} / ${_questions.length}'),
-                      ),
-                      IconButton(
-                        tooltip: '下一题',
-                        onPressed: _index + 1 == _questions.length
-                            ? (canAct ? widget.onNextPage : null)
-                            : () => _select(_index + 1),
-                        icon: const Icon(Icons.chevron_right_rounded),
-                      ),
-                      const Spacer(),
-                      if (wide && changed > 0)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 12),
-                          child: Text('$changed 项待写入'),
-                        ),
-                      if (widget.onSubmit case final submit?) ...[
-                        IconButton(
-                          tooltip: '写入原站',
-                          constraints: const BoxConstraints.tightFor(width: 36),
-                          onPressed: canWrite ? widget.onWrite : null,
-                          icon: const Icon(Icons.save_outlined),
-                        ),
-                        FilledButton(
-                          onPressed: canAct ? submit : null,
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                          ),
-                          child: Text(widget.submitLabel),
-                        ),
-                      ] else
-                        FilledButton(
-                          onPressed: canWrite ? widget.onWrite : null,
-                          child: const Text('写入原站'),
-                        ),
-                    ],
+    return ColoredBox(
+      color: color.surfaceContainerLow,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 800;
+          final keyboardOpen = View.of(context).viewInsets.bottom > 0;
+          final question = _questionCard(wide);
+          final workspace = Column(
+            children: [
+              if (widget.stale)
+                MaterialBanner(
+                  content: const Text('原站题页已切换。请重新读取当前题目。'),
+                  actions: [
+                    TextButton(
+                      onPressed: widget.onSource,
+                      child: const Text('重新读取'),
+                    ),
+                  ],
+                ),
+              if (widget.status case final message?
+                  when !widget.stale &&
+                      !keyboardOpen &&
+                      constraints.maxHeight >= 240)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      message,
+                      style: TextStyle(color: color.onSurfaceVariant),
+                    ),
                   ),
                 ),
-              ),
-          ],
-        );
-      },
+              Expanded(child: question),
+              if (constraints.maxHeight >= (keyboardOpen ? 260 : 150))
+                _actionBar(wide, canAct, canWrite, changed),
+            ],
+          );
+          return wide && _questions.length > 1
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(
+                      width: 216,
+                      child: ColoredBox(
+                        color: color.surfaceContainerLowest,
+                        child: _QuestionNavigation(
+                          questions: _questions,
+                          current: _index,
+                          onSelect: _select,
+                        ),
+                      ),
+                    ),
+                    VerticalDivider(width: 1, color: color.outlineVariant),
+                    Expanded(child: workspace),
+                  ],
+                )
+              : workspace;
+        },
+      ),
+    );
+  }
+
+  Widget _actionBar(bool wide, bool canAct, bool canWrite, int changed) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme;
+    final navigationStyle = IconButton.styleFrom(
+      minimumSize: const Size.square(44),
+      padding: const EdgeInsets.all(8),
+    );
+    final actionStyle = FilledButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      minimumSize: const Size(0, 44),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    );
+    return Material(
+      color: color.surfaceContainerLowest,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: color.outlineVariant)),
+        ),
+        child: Center(
+          heightFactor: 1,
+          child: Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(maxWidth: 912),
+            padding: EdgeInsets.symmetric(
+              horizontal: wide ? 24 : 8,
+              vertical: 8,
+            ),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    IconButton(
+                      tooltip: '上一题',
+                      style: navigationStyle,
+                      onPressed: _index == 0
+                          ? (canAct ? widget.onPreviousPage : null)
+                          : () => _select(_index - 1),
+                      icon: const Icon(Icons.chevron_left_rounded),
+                    ),
+                    Tooltip(
+                      message: '选择题目',
+                      child: TextButton(
+                        onPressed: _pickQuestion,
+                        style: TextButton.styleFrom(
+                          backgroundColor: color.surfaceContainer,
+                          foregroundColor: color.onSurface,
+                          minimumSize: const Size(44, 40),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        child: Text('${_index + 1} / ${_questions.length}'),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '下一题',
+                      style: navigationStyle,
+                      onPressed: _index + 1 == _questions.length
+                          ? (canAct ? widget.onNextPage : null)
+                          : () => _select(_index + 1),
+                      icon: const Icon(Icons.chevron_right_rounded),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (wide && changed > 0)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: Text(
+                          '$changed 项待写入',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: color.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    if (widget.onSubmit case final submit?) ...[
+                      IconButton(
+                        tooltip: '写入原站',
+                        style: navigationStyle,
+                        onPressed: canWrite ? widget.onWrite : null,
+                        icon: const Icon(Icons.save_outlined, size: 20),
+                      ),
+                      FilledButton(
+                        onPressed: canAct ? submit : null,
+                        style: actionStyle,
+                        child: Text(widget.submitLabel),
+                      ),
+                    ] else
+                      FilledButton(
+                        onPressed: canWrite ? widget.onWrite : null,
+                        style: actionStyle,
+                        child: const Text('写入原站'),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -333,43 +434,67 @@ class _WorksheetViewState extends State<WorksheetView> {
     final drafts = _questions[_index];
     final question = drafts.first.blank;
     final theme = Theme.of(context);
+    final color = theme.colorScheme;
     final figureData = question.images.isEmpty || widget.stale
         ? null
         : _images.putIfAbsent(_index, () => widget.readImages(question.images));
     final hasMaterials =
-        question.clips.isNotEmpty ||
-        question.documents.isNotEmpty ||
-        question.images.isNotEmpty;
+        question.clips.isNotEmpty || question.documents.isNotEmpty;
+    final answered = drafts.where((draft) => draft.answered).length;
     return SingleChildScrollView(
       key: PageStorageKey(('worksheet-question', _index)),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: EdgeInsets.all(wide ? 24 : 12),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 780),
+          constraints: const BoxConstraints(maxWidth: 864),
           child: SizedBox(
             width: double.infinity,
-            child: Card(
-              margin: EdgeInsets.zero,
-              color: theme.colorScheme.surfaceContainerLow,
+            child: Material(
+              color: color.surfaceContainerLowest,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: BorderSide(color: color.outlineVariant),
+              ),
               child: Padding(
-                padding: EdgeInsets.all(wide ? 24 : 16),
+                padding: EdgeInsets.all(wide ? 26 : 16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      '第 ${_index + 1} 题',
-                      style: theme.textTheme.titleMedium,
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '第 ${_index + 1} 题',
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        if (drafts.length > 1)
+                          Text(
+                            '已答 $answered / ${drafts.length} 项',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: color.onSurfaceVariant,
+                            ),
+                          )
+                        else if (answered == 1)
+                          Tooltip(
+                            message: '已答',
+                            child: Icon(
+                              Icons.check_circle_outline_rounded,
+                              size: 21,
+                              color: color.primary,
+                            ),
+                          ),
+                      ],
                     ),
-                    const SizedBox(height: 10),
-                    SelectableText(
-                      question.prompt,
-                      style: theme.textTheme.bodyLarge?.copyWith(height: 1.45),
-                    ),
+                    const SizedBox(height: 14),
+                    _prompt(question, drafts),
                     if (figureData != null)
                       _WorksheetFigures(question.images, figureData),
                     if (hasMaterials && widget.showMaterials) ...[
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 16),
                       _WorksheetMaterials(
                         key: ValueKey(_index),
                         clips: question.clips,
@@ -380,13 +505,17 @@ class _WorksheetViewState extends State<WorksheetView> {
                         environment: widget.environment,
                       ),
                     ],
-                    const SizedBox(height: 16),
-                    if (drafts.first.sequence && drafts.first.editable)
-                      const Text('每个选项使用一次。改选时会交换两项的位置。'),
-                    for (final draft in drafts) ...[
-                      if (draft != drafts.first) const SizedBox(height: 14),
-                      _control(draft),
+                    Divider(height: 32, color: color.outlineVariant),
+                    if (drafts.first.sequence && drafts.first.editable) ...[
+                      Text(
+                        '每个选项使用一次。改选时会交换两项的位置。',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: color.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
                     ],
+                    _answerControls(drafts),
                   ],
                 ),
               ),
@@ -397,67 +526,160 @@ class _WorksheetViewState extends State<WorksheetView> {
     );
   }
 
+  Widget _prompt(Blank question, List<WorksheetDraft> drafts) {
+    final prompt = question.appendedBlankMarkers
+        ? question.prompt.replaceFirst(_trailingBlankLine, '').trimRight()
+        : question.prompt;
+    final numbers = {
+      for (final draft in drafts)
+        if (!draft.blank.isChoice) draft.blank.number: draft,
+    };
+    final style = Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.6);
+    final spans = <InlineSpan>[];
+    var offset = 0;
+    for (final match in _blankMarker.allMatches(prompt)) {
+      final number = int.tryParse(match[1]!);
+      final draft = numbers[number];
+      if (number == null || draft == null) continue;
+      if (offset < match.start) {
+        spans.add(TextSpan(text: prompt.substring(offset, match.start)));
+      }
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: MediaQuery.withNoTextScaling(
+            child: _BlankNumber(
+              number: number,
+              answered: draft.answered,
+              onTap: widget.busy || widget.stale
+                  ? null
+                  : () => _jumpToBlank(draft),
+            ),
+          ),
+        ),
+      );
+      offset = match.end;
+    }
+    if (spans.isEmpty) return SelectableText(prompt, style: style);
+    if (offset < prompt.length) {
+      spans.add(TextSpan(text: prompt.substring(offset)));
+    }
+    return SelectionArea(
+      child: Text.rich(TextSpan(children: spans), style: style),
+    );
+  }
+
+  Widget _answerControls(List<WorksheetDraft> drafts) {
+    final shortAnswers =
+        drafts.length > 1 &&
+        drafts.every((draft) => !draft.blank.isChoice && !draft.blank.isEssay);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = shortAnswers && constraints.maxWidth >= 520 ? 2 : 1;
+        const gap = 12.0;
+        final width = (constraints.maxWidth - (columns - 1) * gap) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final draft in drafts)
+              SizedBox(
+                key: _blankAnchors.putIfAbsent(draft, GlobalKey.new),
+                width: width,
+                child: _control(draft),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
   Widget _control(WorksheetDraft draft) {
     final blank = draft.blank;
     final enabled = draft.editable && !widget.stale && !widget.busy;
+    final theme = Theme.of(context);
+    final color = theme.colorScheme;
     if (!blank.isChoice) {
-      return TextFormField(
-        key: ValueKey((blank.id, draft.textRevision)),
-        initialValue: draft.text,
-        enabled: enabled,
-        minLines: blank.isEssay ? 4 : 1,
-        maxLines: blank.isEssay ? 12 : 1,
-        maxLength: blank.maxLength > 0 ? blank.maxLength : null,
-        autocorrect: blank.isEssay,
-        decoration: InputDecoration(
-          labelText: blank.isEssay ? blank.label : '第 ${blank.number} 空',
-          border: const OutlineInputBorder(),
-          counterText: '',
-          errorText: draft.valid ? null : '超出原站输入长度',
+      final border = OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: color.outlineVariant),
+      );
+      final showNumber =
+          !blank.isEssay &&
+          (blank.total > 1 || _blankMarker.hasMatch(blank.prompt));
+      return Semantics(
+        label: blank.isEssay ? blank.label : '第 ${blank.number} 空',
+        child: TextFormField(
+          key: ValueKey((blank.id, draft.textRevision)),
+          focusNode: _blankFocus.putIfAbsent(draft, FocusNode.new),
+          initialValue: draft.text,
+          enabled: enabled,
+          minLines: blank.isEssay ? 4 : 1,
+          maxLines: blank.isEssay ? 12 : 1,
+          maxLength: blank.maxLength > 0 ? blank.maxLength : null,
+          autocorrect: blank.isEssay,
+          style: theme.textTheme.bodyLarge,
+          decoration: InputDecoration(
+            hintText: blank.isEssay
+                ? '输入作答内容'
+                : showNumber
+                ? null
+                : '输入答案',
+            hintStyle: TextStyle(color: color.onSurfaceVariant),
+            filled: true,
+            fillColor: color.surfaceContainerLow,
+            border: border,
+            enabledBorder: border,
+            disabledBorder: border,
+            focusedBorder: border.copyWith(
+              borderSide: BorderSide(color: color.primary, width: 1.5),
+            ),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 14,
+            ),
+            prefixIconConstraints: const BoxConstraints(minWidth: 50),
+            prefixIcon: showNumber
+                ? ExcludeSemantics(
+                    child: Center(
+                      widthFactor: 1,
+                      child: _BlankNumber(
+                        number: blank.number,
+                        answered: draft.answered,
+                      ),
+                    ),
+                  )
+                : null,
+            counterText: '',
+            errorText: draft.valid ? null : '超出原站输入长度',
+          ),
+          onChanged: (value) => setState(() => draft.text = value),
         ),
-        onChanged: (value) => setState(() => draft.text = value),
       );
     }
     final multiple = blank.kind == 'multiple';
-    final title = blank.total > 1
-        ? '第 ${blank.number} 项'
-        : switch (blank.kind) {
-            'multiple' => '多选题',
-            'boolean' => '判断题',
-            _ => '单选题',
-          };
     final options = Column(
       children: [
         for (final option in blank.options)
-          if (multiple)
-            CheckboxListTile(
-              title: Text(option.display),
-              value: draft.selection.contains(option.key),
-              controlAffinity: ListTileControlAffinity.leading,
-              onChanged: !enabled
-                  ? null
-                  : (selected) => setState(() {
-                      if (selected == true) {
-                        draft.selection.add(option.key);
-                      } else {
-                        draft.selection.remove(option.key);
-                      }
-                    }),
-            )
-          else
-            RadioListTile<String>(
-              value: option.key,
-              title: Text(option.display),
-              enabled: enabled,
-              toggleable: draft.canClearSingle,
-            ),
+          _optionTile(option, draft, enabled, multiple),
       ],
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(title, style: Theme.of(context).textTheme.labelLarge),
+        if (blank.total > 1)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: _BlankNumber(number: blank.number, answered: draft.answered),
+          )
+        else
+          Text(switch (blank.kind) {
+            'multiple' => '多选题',
+            'boolean' => '判断题',
+            _ => '单选题',
+          }, style: theme.textTheme.labelLarge),
         if (!draft.editable) const Text('这项答案需在原站修改。'),
+        const SizedBox(height: 8),
         if (multiple)
           options
         else
@@ -470,6 +692,95 @@ class _WorksheetViewState extends State<WorksheetView> {
           ),
       ],
     );
+  }
+
+  Widget _optionTile(
+    ChoiceOption option,
+    WorksheetDraft draft,
+    bool enabled,
+    bool multiple,
+  ) {
+    final color = Theme.of(context).colorScheme;
+    final selected = draft.selection.contains(option.key);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: selected ? color.primaryContainer : color.surfaceContainerLowest,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(
+            color: selected ? color.primary : color.outlineVariant,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: multiple
+            ? CheckboxListTile(
+                title: Text(option.display),
+                value: selected,
+                controlAffinity: ListTileControlAffinity.leading,
+                onChanged: !enabled
+                    ? null
+                    : (checked) => setState(() {
+                        if (checked == true) {
+                          draft.selection.add(option.key);
+                        } else {
+                          draft.selection.remove(option.key);
+                        }
+                      }),
+              )
+            : RadioListTile<String>(
+                value: option.key,
+                title: Text(option.display),
+                enabled: enabled,
+                toggleable: draft.canClearSingle,
+              ),
+      ),
+    );
+  }
+}
+
+class _BlankNumber extends StatelessWidget {
+  const _BlankNumber({
+    required this.number,
+    required this.answered,
+    this.onTap,
+  });
+
+  final int number;
+  final bool answered;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme;
+    final radius = BorderRadius.circular(6);
+    final digit = ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        child: Center(
+          widthFactor: 1,
+          child: Text(
+            '$number',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: answered ? color.onPrimaryContainer : color.primary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ),
+    );
+    final badge = Material(
+      color: answered ? color.primaryContainer : color.surfaceContainerHigh,
+      borderRadius: radius,
+      child: onTap == null
+          ? digit
+          : InkWell(borderRadius: radius, onTap: onTap, child: digit),
+    );
+    return onTap == null
+        ? badge
+        : Tooltip(message: '定位第 $number 空', child: badge);
   }
 }
 
@@ -487,17 +798,34 @@ class _QuestionNavigation extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final filled = questions.where(
-      (row) => row.every((draft) => draft.answered),
-    );
+    final color = theme.colorScheme;
+    final filled = questions
+        .where((row) => row.every((draft) => draft.answered))
+        .toSet();
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      padding: const EdgeInsets.fromLTRB(18, 20, 18, 20),
       children: [
         Text(
-          '已答 ${filled.length} / ${questions.length} 题',
-          style: theme.textTheme.titleSmall,
+          '题目导航',
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 6),
+        Text(
+          '已答 ${filled.length} / ${questions.length} 题',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: color.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 10),
+        LinearProgressIndicator(
+          value: filled.length / questions.length,
+          minHeight: 4,
+          borderRadius: BorderRadius.circular(4),
+          backgroundColor: color.surfaceContainerHigh,
+        ),
+        const SizedBox(height: 18),
         Wrap(
           spacing: 6,
           runSpacing: 6,
@@ -508,13 +836,26 @@ class _QuestionNavigation extends StatelessWidget {
                 label: '第 ${index + 1} 题${filled.contains(row) ? '，已答' : ''}',
                 child: OutlinedButton(
                   style: OutlinedButton.styleFrom(
-                    backgroundColor: index == current
-                        ? theme.colorScheme.primaryContainer
+                    foregroundColor: index == current
+                        ? color.onPrimary
                         : filled.contains(row)
-                        ? theme.colorScheme.secondaryContainer
-                        : null,
-                    minimumSize: const Size(46, 44),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ? color.onPrimaryContainer
+                        : color.onSurfaceVariant,
+                    backgroundColor: index == current
+                        ? color.primary
+                        : filled.contains(row)
+                        ? color.primaryContainer
+                        : color.surfaceContainerLowest,
+                    minimumSize: const Size.square(44),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    side: BorderSide(
+                      color: index == current || filled.contains(row)
+                          ? Colors.transparent
+                          : color.outlineVariant,
+                    ),
                   ),
                   onPressed: () => onSelect(index),
                   child: Text('${index + 1}'),
@@ -661,9 +1002,12 @@ class _WorksheetMaterialsState extends State<_WorksheetMaterials> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final frames = _media?.frames ?? const [];
-    return Card(
+    return Card.filled(
       margin: EdgeInsets.zero,
+      color: theme.colorScheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -671,12 +1015,18 @@ class _WorksheetMaterialsState extends State<_WorksheetMaterials> {
           children: [
             Row(
               children: [
-                const Icon(Icons.headphones, size: 18),
+                Icon(
+                  widget.clips.isEmpty
+                      ? Icons.description_outlined
+                      : Icons.headphones_rounded,
+                  size: 18,
+                  color: theme.colorScheme.primary,
+                ),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
                     widget.clips.isEmpty ? '配套材料' : '题干音视频',
-                    style: Theme.of(context).textTheme.titleSmall,
+                    style: theme.textTheme.titleSmall,
                   ),
                 ),
               ],

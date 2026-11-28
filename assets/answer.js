@@ -1962,7 +1962,8 @@
           });
           return;
         }
-        if (!essay && stem !== question && details.prompt) {
+        const appendedBlankMarkers = !essay && stem !== question && Boolean(details.prompt);
+        if (appendedBlankMarkers) {
           details.prompt += `\n${fields.map((_, fieldIndex) => `【第 ${fieldIndex + 1} 空】`).join(" ")}`;
         }
         fields.forEach((field, fieldIndex) => {
@@ -1973,6 +1974,7 @@
               !untouchedRetryText(field, editor))) return;
           if (editor && details.prompt) projected.push({
             ...details, ...binding, id, missingReferencedTable,
+            ...(worksheet && appendedBlankMarkers ? {appendedBlankMarkers: true} : {}),
             label: essay
               ? `第 ${index + 1} 题${typeLabel ? ` · ${typeLabel}` : ""}`
               : `第 ${index + 1} 题 · 第 ${fieldIndex + 1} 空`,

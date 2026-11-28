@@ -15,9 +15,17 @@ void main() {
     addTearDown(tester.view.reset);
     final drafts = [
       for (var number = 1; number <= 2; number++)
-        WorksheetDraft(Blank('$number', '第 $number 题', '题干 $number', 1, 1), {
-          'worksheetInstance': 'test-attempt',
-        }),
+        WorksheetDraft(
+          Blank(
+            '$number',
+            '第 $number 题',
+            '题干 $number',
+            1,
+            1,
+            kind: number == 1 ? 'blank' : 'essay',
+          ),
+          {'worksheetInstance': 'test-attempt'},
+        ),
     ];
     var writes = 0;
     await tester.pumpWidget(
@@ -42,6 +50,11 @@ void main() {
     await tester.tap(find.widgetWithText(OutlinedButton, '2'));
     await tester.pump();
     expect(find.text('题干 2'), findsOneWidget);
+    final longAnswer = find.descendant(
+      of: editor,
+      matching: find.byType(EditableText),
+    );
+    expect(tester.widget<EditableText>(longAnswer).minLines, 4);
 
     tester.view.physicalSize = const Size(320, 620);
     await tester.pumpAndSettle();
@@ -56,6 +69,93 @@ void main() {
     expect(writes, 1);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('题干数字定位输入框，窄屏大字体和键盘弹出时仍可作答', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 720);
+    addTearDown(tester.view.reset);
+    const prompt = 'I listened to 【第 1 空】.\n【第 2 空】\n【第 1 空】 【第 2 空】';
+    final drafts = [
+      for (var number = 1; number <= 2; number++)
+        WorksheetDraft(
+          Blank(
+            'blank-$number',
+            '第 $number 空',
+            prompt,
+            number,
+            2,
+            group: 'listening',
+            appendedBlankMarkers: true,
+          ),
+          {'worksheetInstance': 'test-attempt'},
+        ),
+    ];
+    var submissions = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: WorksheetView(
+            drafts: drafts,
+            busy: false,
+            stale: false,
+            onWrite: () {},
+            onSubmit: () => submissions++,
+            onSource: () {},
+            readImages: (_) async => {},
+          ),
+        ),
+      ),
+    );
+
+    final firstMarker = find.byTooltip('定位第 1 空');
+    final secondMarker = find.byTooltip('定位第 2 空');
+    final fields = find.byType(TextFormField);
+    final submit = find.widgetWithText(FilledButton, '提交作答');
+    expect(find.textContaining('【第'), findsNothing);
+    expect(firstMarker, findsOneWidget);
+    expect(secondMarker, findsOneWidget);
+    expect(
+      tester.getTopLeft(fields.first).dy,
+      tester.getTopLeft(fields.last).dy,
+    );
+    await tester.tap(secondMarker);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<EditableText>(find.byType(EditableText).last)
+          .focusNode
+          .hasFocus,
+      isTrue,
+    );
+    await tester.enterText(fields.last, 'a podcast');
+    await tester.pump();
+    expect(find.text('已答 1 / 2 项'), findsOneWidget);
+
+    tester.view.physicalSize = const Size(320, 620);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 380);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(fields.first).dy,
+      lessThan(tester.getTopLeft(fields.last).dy),
+    );
+    expect(find.text('a podcast'), findsOneWidget);
+    expect(submit, findsNothing);
+    expect(tester.takeException(), isNull);
+
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(drafts.last.blank.prompt, prompt);
+    expect(drafts.last.text, 'a podcast');
+    await tester.tap(submit);
+    expect(submissions, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('统一作答显示题干音视频和文档，保留题目输入', (tester) async {
     final directory = Directory.systemTemp.createTempSync('worksheet-media-');
     addTearDown(() {

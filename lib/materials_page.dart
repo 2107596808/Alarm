@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'answer.dart';
 import 'materials.dart';
 import 'study.dart';
+import 'study_ui.dart';
 
 const _sampleTitle = '端午节补充阅读 · Smithsonian Magazine';
 const _sampleChapter = 'Unit 3 · Holidays and Traditions · Text B';
@@ -181,68 +182,112 @@ class _MaterialsPageState extends State<MaterialsPage> {
     return Scaffold(
       appBar: AppBar(title: const Text('课程资料')),
       body: SafeArea(
+        top: false,
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 700),
             child: ListView(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(16),
               children: [
-                Text(
-                  widget.courseTitle ?? '超星课程 ${widget.courseId}',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  '可导入 PDF、DOCX、PPTX、UTF-8 TXT、Markdown 或摘录。AI 填答时会使用匹配到的片段。',
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.tonalIcon(
-                      onPressed: busy ? null : _addFile,
-                      icon: const Icon(Icons.upload_file),
-                      label: const Text('导入文件'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: busy ? null : () => _add(),
-                      icon: const Icon(Icons.edit_note),
-                      label: const Text('粘贴摘录'),
-                    ),
-                    if (canAddSample)
-                      TextButton(
-                        onPressed: busy ? null : _addSample,
-                        child: const Text('添加第三单元补充阅读'),
+                Panel(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SectionHeading(
+                        widget.courseTitle ?? '超星课程 ${widget.courseId}',
+                        icon: Icons.menu_book_outlined,
                       ),
-                  ],
+                      const SizedBox(height: 8),
+                      const Text(
+                        '导入 PDF、DOCX、PPTX、UTF-8 TXT、Markdown 或粘贴摘录。AI 填答时会使用匹配的片段。',
+                      ),
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: busy ? null : _addFile,
+                            icon: const Icon(
+                              Icons.upload_file_rounded,
+                              size: 18,
+                            ),
+                            label: const Text('导入文件'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: busy ? null : () => _add(),
+                            icon: const Icon(Icons.edit_note_rounded, size: 18),
+                            label: const Text('粘贴摘录'),
+                          ),
+                          if (canAddSample)
+                            TextButton(
+                              onPressed: busy ? null : _addSample,
+                              child: const Text('添加第三单元补充阅读'),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 14),
-                if (busy) ...[
-                  const LinearProgressIndicator(),
-                  const Text('正在准备课程资料…'),
-                ],
-                if (error != null) Text(error!),
-                if (notice != null) Text(notice!),
-                if (!busy && error == null && materials.isEmpty)
-                  const Text('这门课程还没有资料。'),
-                for (final material in materials)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.description_outlined),
-                    title: Text(material.title),
-                    subtitle: Text(
-                      [
-                        if (material.chapter.isNotEmpty) material.chapter,
-                        '${material.excerpts.length} 个可检索片段',
-                      ].join(' · '),
-                    ),
-                    trailing: IconButton(
-                      tooltip: '移除 ${material.title}',
-                      onPressed: busy ? null : () => _remove(material),
-                      icon: const Icon(Icons.delete_outline),
+                if (busy ||
+                    error != null ||
+                    notice != null ||
+                    materials.isEmpty) ...[
+                  const SizedBox(height: 14),
+                  Panel(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (busy) ...[
+                          const LinearProgressIndicator(minHeight: 3),
+                          const SizedBox(height: 8),
+                          const InlineStatus('正在准备课程资料…'),
+                        ],
+                        if (error case final problem?)
+                          InlineStatus(problem, error: true),
+                        if (notice case final result?) InlineStatus(result),
+                        if (!busy && error == null && materials.isEmpty)
+                          const InlineStatus('这门课程还没有资料。'),
+                      ],
                     ),
                   ),
+                ],
+                if (materials.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Panel(
+                    child: Column(
+                      children: [
+                        SectionHeading(
+                          '${materials.length} 份资料',
+                          icon: Icons.folder_outlined,
+                        ),
+                        const SizedBox(height: 8),
+                        for (final (index, material) in materials.indexed) ...[
+                          if (index > 0) const Divider(height: 1),
+                          ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 5,
+                            ),
+                            leading: const Icon(Icons.description_outlined),
+                            title: Text(material.title),
+                            subtitle: Text(
+                              [
+                                if (material.chapter.isNotEmpty)
+                                  material.chapter,
+                                '${material.excerpts.length} 个可检索片段',
+                              ].join(' · '),
+                            ),
+                            trailing: IconButton(
+                              tooltip: '移除 ${material.title}',
+                              onPressed: busy ? null : () => _remove(material),
+                              icon: const Icon(Icons.delete_outline),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -285,7 +330,12 @@ class _MaterialEditorState extends State<_MaterialEditor> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.file == null ? '粘贴课程摘录' : '导入课程资料'),
+    title: SectionHeading(
+      widget.file == null ? '粘贴课程摘录' : '导入课程资料',
+      icon: widget.file == null
+          ? Icons.edit_note_rounded
+          : Icons.upload_file_outlined,
+    ),
     scrollable: true,
     content: SizedBox(
       width: 500,

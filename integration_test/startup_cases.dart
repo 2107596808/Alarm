@@ -8,10 +8,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/main.dart';
 import 'package:study_alarm/question_media.dart';
-import 'package:study_alarm/settings.dart';
 import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/sites.dart';
 import 'package:study_alarm/study.dart';
+import 'package:study_alarm/study_ui.dart';
 import 'package:study_alarm/unipus.dart';
 
 const _pendingTitle = '练习一';
@@ -393,6 +393,118 @@ void registerStartupTests() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('学习台在窄屏大字体下可导航、筛选作业并配置 AI', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 680);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final profile = await Directory.systemTemp.createTemp('study-narrow-ui-');
+    final store = StudyStore(supportDirectory: profile);
+    final snapshot = await store.open();
+    final now = DateTime.now();
+    final today = chinaTime(now);
+    final monday = today.subtract(Duration(days: today.weekday - 1));
+    List<String> weekDates(int offset) => [
+      for (var day = 0; day < 7; day++)
+        monday
+            .add(Duration(days: offset + day))
+            .toIso8601String()
+            .substring(0, 10),
+    ];
+    for (final site in Site.values) {
+      snapshot.synced[site] = now;
+    }
+    snapshot.timetable = Timetable('1', '2026 学年第一学期', 5, {
+      5: WeekSchedule(weekDates(0), []),
+      6: WeekSchedule(weekDates(7), []),
+    });
+    final upcoming = Work(
+      id: 'long-title',
+      site: Site.classviva,
+      title: '微积分第十二章复习练习：指数函数、分部积分和微分方程综合练习',
+      course: '高等数学 · 必修练习',
+      state: WorkState.pending,
+      due: now.add(const Duration(hours: 8)),
+    );
+    const finished = Work(
+      id: 'finished',
+      site: Site.classviva,
+      title: '已完成的第一章复习',
+      course: '高等数学',
+      state: WorkState.submitted,
+      score: 10,
+      maximum: 10,
+    );
+    snapshot.mergeWork([upcoming, finished]);
+    await store.save(snapshot);
+    await tester.pumpWidget(
+      StudyApp(
+        home: StudyHome(store: StudyStore(supportDirectory: profile)),
+      ),
+    );
+    await _waitFor(
+      tester,
+      () => find.text(upcoming.title).evaluate().isNotEmpty,
+      '工作台显示缓存作业',
+    );
+
+    Future<void> navigate(Shelf shelf) => _tap(
+      tester,
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text(shelf.label),
+      ),
+    );
+
+    await _tap(tester, find.text('项临期'));
+    expect(
+      tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '临期')).selected,
+      isTrue,
+    );
+    expect(find.text(finished.title), findsNothing);
+    expect(tester.getSize(find.text(upcoming.title)).height, greaterThan(48));
+    expect(find.text('临期 · 待完成'), findsOneWidget);
+
+    await navigate(Shelf.timetable);
+    expect(find.text('今天'), findsOneWidget);
+    await _tap(tester, find.byTooltip('下一周'));
+    expect(find.text('今天'), findsNothing);
+    await _tap(tester, find.byTooltip('上一周'));
+    expect(find.text('今天'), findsOneWidget);
+
+    await navigate(Shelf.catalog);
+    await tester.enterText(find.byType(TextField), '分部积分');
+    await tester.pumpAndSettle();
+    expect(find.text(upcoming.title), findsOneWidget);
+    expect(find.text(finished.title), findsNothing);
+    await _tap(tester, find.byTooltip('清除搜索'));
+    expect(find.text('高等数学'), findsOneWidget);
+
+    await navigate(Shelf.platforms);
+    final platform = find.ancestor(
+      of: find.text(Site.gdut.title),
+      matching: find.byType(Panel),
+    );
+    await _tap(
+      tester,
+      find.descendant(of: platform, matching: find.text('账号设置')),
+    );
+    expect(find.widgetWithText(TextField, '账号'), findsOneWidget);
+    await _tap(tester, find.text('取消'));
+
+    await navigate(Shelf.ai);
+    await _tap(tester, find.text('Reasoning mode'));
+    await _tap(tester, find.byType(DropdownButtonFormField<ReasoningLevel>));
+    await _tap(tester, find.text('xhigh').last);
+    await _tap(tester, find.text('音视频转写'));
+    await tester.ensureVisible(find.text('保存 AI 配置'));
+    expect(find.text('xhigh'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('重启后直接打开缓存的超星作业并定位对应卡片', (tester) async {
     final profile = await Directory.systemTemp.createTemp(
       'study-chapter-cache-',
@@ -528,9 +640,7 @@ void registerStartupTests() {
 
     await launch();
     expect(fixture.started, containsAll(Site.values));
-    final counter = find
-        .ancestor(of: find.text('项临期'), matching: find.byType(Row))
-        .first;
+    final counter = find.widgetWithText(InkWell, '项临期');
     expect(
       find.descendant(of: counter, matching: find.text('4')),
       findsOneWidget,

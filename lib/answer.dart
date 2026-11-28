@@ -73,6 +73,7 @@ class Blank {
     this.clips = const [],
     this.documents = const [],
     this.missingReferencedTable = false,
+    this.appendedBlankMarkers = false,
     this.courseId,
     this.chapter = '',
     this.workTitle = '',
@@ -97,6 +98,7 @@ class Blank {
   final List<QuestionMedia> clips;
   final List<QuestionDocument> documents;
   final bool missingReferencedTable;
+  final bool appendedBlankMarkers;
   final String? courseId;
   final String chapter;
   final String workTitle;
@@ -139,6 +141,7 @@ class Blank {
               QuestionDocument.fromJson(row),
         ],
         missingReferencedTable: data['missingReferencedTable'] == true,
+        appendedBlankMarkers: data['appendedBlankMarkers'] == true,
         courseId: validCourseId(data['courseId'] as String?),
         chapter: chapter,
         workTitle: data['workTitle'] as String? ?? '',

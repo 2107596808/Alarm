@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -27,8 +28,15 @@ import java.io.IOException
 class MainActivity : FlutterActivity() {
     private val microphoneRequestCode = 27318
     private var microphoneResult: MethodChannel.Result? = null
-    private val assignmentRequestCode = 27319
-    private var pendingAssignmentSave: Pair<File, MethodChannel.Result>? = null
+    private val documentRequestCode = 27319
+    private var pendingDocument: DocumentRequest? = null
+    private val aiConfigLimit = 64 * 1024
+
+    private class DocumentRequest(
+        val result: MethodChannel.Result,
+        val cancelled: Any?,
+        val io: (Uri) -> Any,
+    )
 
     override fun onPause() {
         CookieManager.getInstance().flush()
@@ -45,6 +53,14 @@ class MainActivity : FlutterActivity() {
                     chooseAssignmentDestination(call.argument<String>("path"), result)
                 } else {
                     result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "study_alarm/ai_config")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "open" -> chooseAiConfig(result)
+                    "save" -> chooseAiConfigDestination(call.arguments as? ByteArray, result)
+                    else -> result.notImplemented()
                 }
             }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "study_alarm/web_view")
@@ -89,49 +105,108 @@ class MainActivity : FlutterActivity() {
             result.error("ASSIGNMENT", "Missing assignment archive", null)
             return
         }
-        if (pendingAssignmentSave != null || isFinishing || isDestroyed) {
-            result.success(false)
-            return
-        }
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "application/zip"
             putExtra(Intent.EXTRA_TITLE, file.name)
         }
-        pendingAssignmentSave = file to result
+        chooseDocument(intent, result, cancelled = false) { uri ->
+            val output = contentResolver.openOutputStream(uri, "w") ?: throw IOException()
+            output.use { stream -> file.inputStream().use { input -> input.copyTo(stream) } }
+            true
+        }
+    }
+
+    private fun chooseAiConfig(result: MethodChannel.Result) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("application/json", "text/plain", "application/octet-stream"),
+            )
+        }
+        chooseDocument(intent, result, cancelled = null) { uri ->
+            val input = contentResolver.openInputStream(uri) ?: throw IOException()
+            val bytes = ByteArray(aiConfigLimit + 1)
+            var length = 0
+            input.use {
+                while (length < bytes.size) {
+                    val read = it.read(bytes, length, bytes.size - length)
+                    if (read <= 0) break
+                    length += read
+                }
+            }
+            bytes.copyOf(length)
+        }
+    }
+
+    private fun chooseAiConfigDestination(bytes: ByteArray?, result: MethodChannel.Result) {
+        if (bytes == null || bytes.isEmpty() || bytes.size > aiConfigLimit) {
+            result.error("AI_CONFIG", "Invalid AI configuration file size", null)
+            return
+        }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "StudyAlarm-AI.json")
+        }
+        chooseDocument(intent, result, cancelled = false) { uri ->
+            val output = contentResolver.openOutputStream(uri, "wt") ?: throw IOException()
+            output.use { it.write(bytes) }
+            true
+        }
+    }
+
+    private fun chooseDocument(
+        intent: Intent,
+        result: MethodChannel.Result,
+        cancelled: Any?,
+        io: (Uri) -> Any,
+    ) {
+        if (pendingDocument != null || isFinishing || isDestroyed) {
+            result.success(cancelled)
+            return
+        }
+        pendingDocument = DocumentRequest(result, cancelled, io)
         try {
-            startActivityForResult(intent, assignmentRequestCode)
+            startActivityForResult(intent, documentRequestCode)
         } catch (_: ActivityNotFoundException) {
-            pendingAssignmentSave = null
-            result.error("ASSIGNMENT", "No document picker available", null)
+            pendingDocument = null
+            result.error("DOCUMENT", "No document picker available", null)
+        } catch (_: SecurityException) {
+            pendingDocument = null
+            result.error("DOCUMENT", "Could not open document picker", null)
         }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != assignmentRequestCode) return
-        val (file, result) = pendingAssignmentSave ?: return
-        pendingAssignmentSave = null
+        if (requestCode != documentRequestCode) return
+        val request = pendingDocument ?: return
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null) {
-            result.success(false)
+            pendingDocument = null
+            request.result.success(request.cancelled)
             return
         }
         Thread {
-            val saved = try {
-                contentResolver.openOutputStream(uri, "w")?.use { output ->
-                    file.inputStream().use { input -> input.copyTo(output) }
-                } != null
+            val value = try {
+                request.io(uri)
             } catch (_: IOException) {
-                false
+                null
             } catch (_: SecurityException) {
-                false
+                null
+            } catch (_: IllegalArgumentException) {
+                null
             }
             runOnUiThread {
-                if (saved) {
-                    result.success(true)
+                if (pendingDocument !== request) return@runOnUiThread
+                pendingDocument = null
+                if (value != null) {
+                    request.result.success(value)
                 } else {
-                    result.error("ASSIGNMENT", "Could not write assignment archive", null)
+                    request.result.error("DOCUMENT", "Could not read or write document", null)
                 }
             }
         }.start()
@@ -170,8 +245,8 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         microphoneResult?.success(false)
         microphoneResult = null
-        pendingAssignmentSave?.second?.success(false)
-        pendingAssignmentSave = null
+        pendingDocument?.let { it.result.success(it.cancelled) }
+        pendingDocument = null
         super.onDestroy()
     }
 
