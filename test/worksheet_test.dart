@@ -9,6 +9,43 @@ import 'package:study_alarm/question_media.dart';
 import 'package:study_alarm/worksheet.dart';
 
 void main() {
+  test('配对题可在原站绑定变化后刷新来源并继续作为草稿', () {
+    const options = [
+      ChoiceOption('a', 'The library', label: 'A'),
+      ChoiceOption('b', 'The station', label: 'B'),
+    ];
+    Blank blank(String id) => Blank(
+      id,
+      '配对 $id',
+      '把左右两栏配对',
+      1,
+      2,
+      group: 'sequence',
+      options: options,
+      sequence: true,
+      kind: 'single',
+    );
+    final draft = WorksheetDraft(blank('1'), {
+      'worksheetInstance': 'old-page',
+      'selection': ['a'],
+      'initialOnly': false,
+    });
+    final current = WorksheetDraft(blank('1'), {
+      'worksheetInstance': 'new-page',
+      'selection': ['b'],
+      'initialOnly': false,
+    });
+
+    expect(draft.sameQuestion(current), isTrue);
+    expect(draft.sameSource(current), isFalse);
+    draft.refreshSource(current);
+
+    expect(draft.sameSource(current), isTrue);
+    expect(draft.selection, {'b'});
+    expect(draft.changed, isFalse);
+    expect(draft.canUseSuggestion, isTrue);
+  });
+
   testWidgets('统一作答随窗宽切换导航，切题和缩放保留草稿', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1100, 720);

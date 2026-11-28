@@ -130,7 +130,7 @@ class PublishedReview {
   Map<String, Object?> toJson() => {
     'quizKey': quizKey,
     'title': title,
-    'attempt': progress.lastAttempt,
+    ...progress.toJson(),
     'captured': captured.toIso8601String(),
     'questions': questions.map((question) => question.toJson()).toList(),
   };
@@ -212,6 +212,13 @@ class PublishedReviewLibrary {
           ?previous?.progress.lastAttempt,
           ?review.progress.lastAttempt,
         ];
+        final remaining =
+            review.progress.remaining ?? previous?.progress.remaining;
+        final retryAvailable = remaining == 0
+            ? false
+            : review.progress.retryAvailable ||
+                  review.progress.remaining == null &&
+                      previous?.progress.retryAvailable == true;
         saved[review.quizKey] = PublishedReview(
           quizKey: review.quizKey,
           title: review.title,
@@ -221,6 +228,8 @@ class PublishedReviewLibrary {
               : review.captured,
           progress: ChapterProgress(
             lastAttempt: attempts.isEmpty ? null : attempts.reduce(max),
+            remaining: remaining,
+            retryAvailable: retryAvailable,
           ),
         );
       }

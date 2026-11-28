@@ -744,6 +744,17 @@ void registerStartupTests() {
     Finder field(String label) => find.byWidgetPredicate(
       (widget) => widget is TextField && widget.decoration?.labelText == label,
     );
+    Finder destination(Shelf shelf) {
+      final sidebar = find.widgetWithText(ListTile, shelf.label);
+      return sidebar.evaluate().isNotEmpty
+          ? sidebar
+          : find.byWidgetPredicate(
+              (widget) =>
+                  widget is NavigationDestination &&
+                  widget.label == shelf.label,
+            );
+    }
+
     Future<void> openAccount(Site site) async {
       await _tap(
         tester,
@@ -763,7 +774,7 @@ void registerStartupTests() {
     }
 
     Future<void> openAiSettings() async {
-      await _tap(tester, find.byIcon(Shelf.ai.icon));
+      await _tap(tester, destination(Shelf.ai));
       await _waitFor(tester, () {
         final address = field('服务地址').evaluate().singleOrNull?.widget;
         return address is TextField && address.enabled == true;
@@ -771,7 +782,7 @@ void registerStartupTests() {
     }
 
     await launch();
-    await _tap(tester, find.byIcon(Shelf.platforms.icon));
+    await _tap(tester, destination(Shelf.platforms));
     for (final site in Site.values) {
       await openAccount(site);
       await tester.enterText(field('账号'), 'student-${site.name}');
@@ -861,7 +872,7 @@ void registerStartupTests() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     await launch();
-    await _tap(tester, find.byIcon(Shelf.platforms.icon));
+    await _tap(tester, destination(Shelf.platforms));
     for (final site in Site.values) {
       await openAccount(site);
       expect(

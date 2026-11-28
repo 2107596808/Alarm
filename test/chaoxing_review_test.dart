@@ -269,7 +269,7 @@ void main() {
     final restored = await PublishedReviewLibrary(directory).load();
     final review = restored.values.single;
     expect(review.progress.lastAttempt, 4);
-    expect(review.progress.remaining, isNull);
+    expect(review.progress.remaining, 3);
     expect(review.progress.retryAvailable, isFalse);
     expect(review.blankCount, 2);
     expect(publishedAnswers([field()], restored).answers, hasLength(1));

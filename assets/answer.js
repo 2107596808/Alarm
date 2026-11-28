@@ -152,6 +152,22 @@
     return (hash >>> 0).toString(36);
   }
 
+  function stableImageUrl(image, doc = image.ownerDocument) {
+    const raw = image.currentSrc || image.src || image.getAttribute?.('src') || '';
+    if (!raw) return image.getAttribute?.('alt')?.trim() || '';
+    try {
+      const uri = new URL(raw, doc.location.href);
+      if (uri.protocol === 'data:' || uri.protocol === 'blob:') {
+        return `${uri.protocol}:${image.getAttribute?.('alt')?.trim() || ''}`;
+      }
+      uri.search = '';
+      uri.hash = '';
+      return uri.href;
+    } catch (_) {
+      return raw.replace(/[?#].*$/, '');
+    }
+  }
+
   const fileSuffix = /\.(mp3|mp4|mpeg|mpga|m4a|wav|webm|ogg|flac|mov|m3u8|mpd)(?:[?#]|$)/i;
   const playerFrames = 'iframe[src], iframe[data-src], iframe[data-module], iframe[module], iframe[class*=audio], iframe[class*=video]';
   const documentViewers = 'iframe[src*="/ananas/modules/pdf/index"]';
@@ -548,14 +564,8 @@
     clone.querySelectorAll("i.fl, .newZy_TItle, script, style").forEach(node => node.remove());
     const text = clone.textContent.replace(/[（(]\s*\d+(?:\.\d+)?\s*分\s*[）)]/g, "")
       .replace(/\s+/g, " ").trim();
-    const images = [...stem.querySelectorAll("img")].map(image => {
-      try {
-        const uri = new URL(image.getAttribute("src") || "", question.ownerDocument.location.href);
-        return uri.href;
-      } catch (_) {
-        return "";
-      }
-    });
+    const images = [...stem.querySelectorAll("img")]
+      .map(image => stableImageUrl(image, question.ownerDocument)).filter(Boolean);
     if (!text && !images.length) return {};
     let hash = 2166136261;
     const identity = JSON.stringify([text, images]);
@@ -997,7 +1007,7 @@
     const text = (prefix ? raw.slice(prefix[0].length) : raw).trim();
     const images = [...row.querySelectorAll('img')].filter(image => !image.closest(imageExclusions));
     // Source identity ignores a relabeled/reordered option but includes its images.
-    const key = JSON.stringify([text, images.map(image => image.currentSrc || image.src || image.getAttribute('alt') || '')]);
+    const key = JSON.stringify([text, images.map(image => stableImageUrl(image, row.ownerDocument))]);
     return {text, key, reviewKey: fingerprint(key), label, images, row};
   }
 
@@ -1184,15 +1194,19 @@
       const rows = [...(outcome?.querySelectorAll('table.attemptResults tr') ?? [])]
         .filter(row => row.querySelector('td'));
       const controls = [...scope.querySelectorAll('input[name], textarea[name], select[name]')]
-        .filter(mathControl).sort((left, right) => left.name.localeCompare(right.name));
-      return filled.map(({input, ...entry}) => {
+        .filter(mathControl);
+      const filledControls = controls.filter(input => input.value.trim());
+      const ordered = filledControls.length === filled.length &&
+        filledControls.every((input, index) => input === filled[index].input);
+      return filled.map(({input, ...entry}, filledIndex) => {
         const respond = (status, detail) => ({...entry, status, detail: detail.slice(0, 300)});
         if (!input.isConnected || input.value !== entry.value) {
           return respond('unknown', '输入已变化，请重新检查。');
         }
         if (!outcome) return respond('unknown', reason);
         const matching = rows.filter(row => row.querySelector('td')?.textContent.trim() === entry.value.trim());
-        const row = rows.length === controls.length ? rows[controls.indexOf(input)]
+        const row = ordered && rows.length === filled.length ? rows[filledIndex]
+          : rows.length === controls.length && controls.indexOf(input) >= 0 ? rows[controls.indexOf(input)]
           : matching.length === 1 && filled.filter(item => item.value === entry.value).length === 1 ? matching[0]
           : controls.length === 1 ? outcome : null;
         if (!row) return respond('unknown', '原站结果无法对应到这个输入框。');
@@ -1269,7 +1283,8 @@
   function readWorksheetFlow(verify) {
     return worksheetFlow(flow, {
       site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
-      editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, visible, fingerprint, verify
+      editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, visible, fingerprint, verify,
+      activeDocument
     });
   }
   if (operation === 'worksheetFlow' && !answers && typeof worksheetFlow === 'function') {
@@ -1809,10 +1824,13 @@
       const binding = worksheetBinding(doc, doc.querySelector('#responseform'));
       [...doc.querySelectorAll("#responseform .que")].forEach((question, index) => {
         const boxes = [...question.querySelectorAll(".local_testopaqueqe")];
-        if (!boxes.length) return;
         const fields = [...question.querySelectorAll(
-          '.local_testopaqueqe input.codeshard[name*="AnSwEr"]'
-        )].filter(mathControl);
+          '.local_testopaqueqe input.codeshard[name*="AnSwEr"], ' +
+          'input[name^="AnSwEr"]'
+        )].filter(mathControl).filter((input, position, all) =>
+          all.indexOf(input) === position && input.closest('#responseform') ===
+            question.closest('#responseform'));
+        if (!fields.length) return;
         const qtext = question.querySelector(".qtext");
         const label = question.querySelector(".qno")?.textContent?.trim() || `${index + 1}`;
         const group = `${trail}:${attempt}:${question.id || index}`;
@@ -1820,7 +1838,12 @@
         const extra = shared?.matches('.que.description, .reading-passage, [data-question-material]') &&
           visible(shared) ? [shared.querySelector('.qtext') ?? shared] : [];
         const targets = [...questionClipTargets(question), ...extra.flatMap(node => questionClipTargets(node))];
-        const details = questionDetails(fields, [qtext, ...boxes.filter(box => !qtext?.contains(box))], group,
+        const materialNodes = [qtext, ...boxes,
+          ...fields.map(input => input.closest('.formulation, .local_testopaqueqe') ??
+            input.parentElement)]
+          .filter((node, position, all) => node && all.indexOf(node) === position &&
+            !qtext?.contains(node) || node === qtext);
+        const details = questionDetails(fields, materialNodes, group,
           targets.map(target => target.clip), [], extra);
         fields.forEach((input, fieldIndex) => {
           const editor = editorValue(input);
@@ -1832,10 +1855,12 @@
           };
           projected.push(field);
           if (operation !== "nativePreview") return;
-          const selector = 'button.preview[type="button"][name$="_WWpreview"]';
+          const selector = 'button.preview[type="button"][name$="_WWpreview"], ' +
+            'input.preview[type="button"][name$="_WWpreview"], ' +
+            'button[name$="_WWpreview"], input[name$="_WWpreview"]';
           const form = question.closest("form#responseform");
           if (input.form !== form) return;
-          const box = input.closest(".local_testopaqueqe");
+          const box = input.closest(".local_testopaqueqe") ?? question;
           const formulation = input.closest(".formulation");
           const local = formulation?.querySelector(selector);
           const inBox = box.querySelectorAll(selector);
@@ -1882,7 +1907,7 @@
         const choice = fields.length || type === 11 ? null : choicesFor(question, type, typeLabel);
         if (!fields.length && !choice && !matching) return;
         const stem = question.querySelector(".Zy_TItle") ?? question;
-        const group = `${trail}:${courseId || ""}:${chapterId || ""}:${workId || ""}:${attemptId}:${index}`;
+        const group = `${trail}:${quizState(doc).id}:${courseId || ""}:${chapterId || ""}:${workId || ""}:${attemptId}:${index}`;
         const clips = questionClipTargets(question);
         const mediaStem = textOf(question.querySelector('.Zy_TItle, :scope > p') ?? stem);
         const needsMedia = chapterMediaMatchesTitle || mediaInstruction.test(mediaStem) ||

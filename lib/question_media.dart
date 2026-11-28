@@ -47,7 +47,8 @@ class QuestionMedia {
             .toList()
       : const [];
 
-  String get key => jsonEncode([kind, sources, captions, referrer, blob]);
+  String get key =>
+      jsonEncode([kind, sources, captions, referrer, blob, cueText]);
 }
 
 extension on String {

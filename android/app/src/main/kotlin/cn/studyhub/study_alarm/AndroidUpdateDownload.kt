@@ -54,9 +54,14 @@ internal class AndroidUpdateDownload(private val context: Context) {
         val artifact = pending()
         require(artifact != null && artifact.build == build) { "更新包不存在，请重新下载。" }
         val target = verified(artifact)
-        if (target.isFile && target.length() == artifact.size) return target
+        val cached = target.isFile
+        if (cached && matchesArtifact(target, artifact)) return target
+        if (cached) check(target.delete()) { "无法移除损坏的更新包。" }
         val job = job(artifact)
-        require(job?.status == DownloadManager.STATUS_SUCCESSFUL) { "更新包尚未下载完成。" }
+        require(job?.status == DownloadManager.STATUS_SUCCESSFUL) {
+            if (cached) "更新包大小或 SHA-256 校验失败，请重新下载。"
+            else "更新包尚未下载完成。"
+        }
         val staging = File(target.parentFile, "verify.part")
         val digest = MessageDigest.getInstance("SHA-256")
         target.parentFile?.mkdirs()
@@ -91,6 +96,20 @@ internal class AndroidUpdateDownload(private val context: Context) {
 
     private fun verified(artifact: Artifact) =
         File(context.filesDir, "$UPDATE_DIRECTORY/${artifact.key}/update.apk")
+
+    private fun matchesArtifact(file: File, artifact: Artifact): Boolean {
+        if (file.length() != artifact.size) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().contentEquals(artifact.digest)
+    }
 
     private fun clear(artifact: Artifact) {
         job(artifact)?.let { manager.remove(it.id) }

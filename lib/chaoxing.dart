@@ -208,27 +208,39 @@ Future<List<_Chapter>> _chapters(SiteHttp http, _Course course) async {
   final chapters = <_Chapter>[];
   for (final element in elements) {
     final match = RegExp(
-      r'''toOld\(\s*'(\d+)'\s*,\s*'(\d+)'\s*,\s*'(\d+)'\s*,\s*(\d+)''',
+      r'''toOld\(\s*["']?(\d+)["']?\s*,\s*["']?(\d+)["']?\s*,\s*["']?(\d+)["']?\s*,\s*["']?(\d+)''',
     ).firstMatch(element.attributes['onclick'] ?? '');
-    if (match == null) continue;
-    final chapterId = match[2]!;
+    final href = Uri.tryParse(element.attributes['href'] ?? '');
+    final parameters = href?.queryParameters.map(
+      (name, value) => MapEntry(name.toLowerCase(), value),
+    );
+    String? attribute(String name) =>
+        element.attributes[name] ??
+        element.attributes['data-$name'] ??
+        element.querySelector('[data-$name]')?.attributes['data-$name'] ??
+        parameters?[name];
+    final courseId = match?[1] ?? attribute('courseid');
+    final chapterId = match?[2] ?? attribute('chapterid');
+    final clazz = match?[3] ?? attribute('clazzid');
+    final hideType = match?[4] ?? attribute('hidetype') ?? '0';
+    if (courseId == null || chapterId == null || clazz == null) continue;
     final title = clean(element.attributes['title'] ?? elementText(element));
     final link = Uri.https(chaoxingStudyHost, '/mycourse/studentstudy', {
       'chapterId': chapterId,
-      'courseId': match[1]!,
-      'clazzid': match[3]!,
+      'courseId': courseId,
+      'clazzid': clazz,
       'cpi': cpi,
       'enc': enc,
       'mooc2': '1',
-      'hidetype': match[4]!,
+      'hidetype': hideType,
       'fanyaVersion': version,
     });
     chapters.add((
       link: link,
       id: chapterId,
       title: title,
-      courseId: match[1]!,
-      clazz: match[3]!,
+      courseId: courseId,
+      clazz: clazz,
       cpi: cpi,
     ));
   }
@@ -294,7 +306,17 @@ Future<List<Work>> _readChapter(
     throw const SiteProblem('超星未提供章节内容。');
   }
   final first = tabs.url.resolve(frame.attributes['src'] ?? '');
-  final tabCount = tabDocument.querySelectorAll('li[cardid][id^=dct]').length;
+  final tabCount = tabDocument
+      .querySelectorAll('li[cardid][id^=dct], li[cardid], [data-cardid]')
+      .map(
+        (element) =>
+            element.attributes['cardid'] ??
+            element.attributes['data-cardid'] ??
+            element.id,
+      )
+      .where((value) => value.isNotEmpty)
+      .toSet()
+      .length;
   final work = <Work>[];
   for (var card = 0; card < (tabCount == 0 ? 1 : tabCount); card++) {
     try {
@@ -367,10 +389,14 @@ Future<List<Work>> _readWork(
     final sameModule = attachments.where(
       (entry) => moduleId.isNotEmpty && mid(entry) == moduleId,
     );
-    final attached = sameModule
-        .where((entry) => '${entry['jobid'] ?? ''}' == jobId)
-        .firstOrNull;
-    if (jobId.isEmpty ||
+    final attached =
+        sameModule
+            .where((entry) => '${entry['jobid'] ?? ''}' == jobId)
+            .firstOrNull ??
+        attachments
+            .where((entry) => '${entry['jobid'] ?? ''}' == jobId)
+            .firstOrNull;
+    if (const {'', '0', 'null', 'undefined'}.contains(jobId.toLowerCase()) ||
         attached == null &&
             sameModule.any((entry) => '${entry['jobid'] ?? ''}'.isEmpty)) {
       excludedWork.add('${Site.chaoxing.name}:$id');

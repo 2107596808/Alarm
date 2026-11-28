@@ -323,21 +323,28 @@ class StudyData {
               (scope == null || (work[key] != null && matches(work[key]!))),
         )
         .toSet();
-    for (final key in removed) {
-      work.remove(key);
+    final discarded = <String>{...removed};
+    if (complete) {
+      discarded.addAll(
+        work.entries
+            .where(
+              (entry) => matches(entry.value) && !next.containsKey(entry.key),
+            )
+            .map((entry) => entry.key),
+      );
     }
-    if (removed.isNotEmpty) {
+    for (final key in discarded) {
+      work.remove(key);
+      _localDeadlines.remove(key);
+    }
+    if (discarded.isNotEmpty) {
       notices.removeWhere((notice) {
-        if (!removed.contains(notice.workKey)) return false;
+        if (!discarded.contains(notice.workKey)) return false;
         read.remove(notice.id);
         return true;
       });
     }
-    if (complete) {
-      work.removeWhere(
-        (key, value) => matches(value) && !next.containsKey(key),
-      );
-    } else {
+    if (!complete) {
       work.updateAll(
         (key, value) => matches(value) && !next.containsKey(key)
             ? value.markStale()
@@ -473,6 +480,22 @@ class StudyData {
   }
 
   void checkDeadlines(DateTime now, {Site? site}) {
+    final desired = <String>{};
+    for (final item in work.values) {
+      if ((site != null && item.site != site) || !isDueSoon(item, now)) {
+        continue;
+      }
+      desired.add(_deadlineNoticeId(item.key, reminderDeadline(item, now)!));
+    }
+    notices.removeWhere((notice) {
+      if (!notice.id.startsWith('due:')) return false;
+      if (site != null && notice.workKey?.startsWith('${site.name}:') != true) {
+        return false;
+      }
+      if (desired.contains(notice.id)) return false;
+      read.remove(notice.id);
+      return true;
+    });
     final positions = {
       for (final (index, notice) in notices.indexed) notice.id: index,
     };
@@ -845,10 +868,26 @@ class StudyStore {
         }
       }
     } catch (_) {}
-    return StudyData.fromJson(
-      jsonDecode(await file.readAsString()) as Map<String, dynamic>,
-      chapterLinks: links,
+    final raw = await file.readAsString();
+    try {
+      return StudyData.fromJson(
+        jsonDecode(raw) as Map<String, dynamic>,
+        chapterLinks: links,
+      );
+    } on FormatException {
+      return _recoverSnapshot(file);
+    } on TypeError {
+      return _recoverSnapshot(file);
+    } on ArgumentError {
+      return _recoverSnapshot(file);
+    }
+  }
+
+  Future<StudyData> _recoverSnapshot(File file) async {
+    await file.rename(
+      '${directory.path}/study.corrupt-${DateTime.now().microsecondsSinceEpoch}.json',
     );
+    return StudyData();
   }
 
   Future<void> save(StudyData data) {

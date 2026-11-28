@@ -269,7 +269,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
     final isAndroid = installed?.os == 'android';
     final downloadProgress = inProgress ? androidDownload!.progress : progress;
     return PopScope(
-      canPop: !busy,
+      canPop: !busy || inProgress,
       child: AlertDialog(
         title: const SectionHeading(
           '检查更新',
@@ -318,7 +318,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
         ),
         actions: [
           TextButton(
-            onPressed: busy ? null : () => Navigator.pop(context),
+            onPressed: busy && !inProgress
+                ? null
+                : () => Navigator.pop(context),
             child: Text(inProgress ? '后台下载' : '关闭'),
           ),
           if (available != null)

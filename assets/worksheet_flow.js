@@ -1,6 +1,7 @@
 (request, {
   site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
-  editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, visible, fingerprint, verify
+  editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, visible, fingerprint, verify,
+  activeDocument
 }) => {
   function nodes(root, selector) {
     return [...(root?.querySelectorAll(selector) ?? [])].filter(visible);
@@ -14,6 +15,8 @@
     return (node.innerText ?? node.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
   }
   const label = node => text(node, 120) || node.value || node.getAttribute('aria-label') || '';
+  const matches = (pattern, value) =>
+    pattern.test((value ?? '').trim()) || pattern.test((value ?? '').replace(/\s+/g, ''));
   const available = node => visible(node) &&
     !node.matches(':disabled, [aria-disabled=true], .disabled, .is-disabled, ._dis, .ant-btn-loading');
   const button = 'button, input[type=submit], a[role=button], [role=button]';
@@ -118,12 +121,17 @@
         [state, ...nodes(question, '.outcome .feedback, .rightanswer, .comment').map(node => text(node, 600))]
           .filter(Boolean).join('\n'));
     });
+    const actionFor = path => one(main, 'a[href], form[action] button, form[action] input[type=submit]', node => {
+      const target = sameUrl(doc, node.tagName === 'A' ? node.href : node.form?.action, path);
+      return target && (node.tagName === 'A' ||
+        owns(node, node.form) && (node.form.method === 'get' || post(node.form, doc, path)));
+    });
     return {...page, phase: 'review', scope: main, summary: summary.filter(row => row.value !== score), rows, score,
       actions: {allResults: one(main, 'a[href]', node => {
         const target = sameUrl(doc, node.href, path);
         return target?.searchParams.get('attempt') === attempt &&
           target.searchParams.get('showall') === '1' && target.href !== doc.location.href;
-      })}};
+      }), redo: actionFor('/mod/quiz/startattempt.php') ?? actionFor('/mod/quiz/attempt.php')}};
   }
 
   function scoreNumber(value) {
@@ -233,41 +241,80 @@
     const task = doc.defaultView?.studyAlarmUnipusTaskKey?.() ?? doc.location.href;
     const page = {key: `unipus:${fingerprint(task)}`, attempt: '',
       title: text(doc.querySelector('.pc-header-task-activity'), 180)};
+    const closeCourseInfo = () => {
+      const ok = one(doc, '.system-info-cloud-modal .system-info-cloud-ok-button',
+        node => {
+          if (!/^(?:我知道了|知道了)$/.test(label(node))) return false;
+          const modal = node.closest('.system-info-cloud-modal');
+          return modal?.querySelector('.task_tip') != null ||
+            /学习时间|是否必修/.test(text(modal));
+        });
+      if (ok) ok.click();
+    };
+    const view = doc.defaultView;
+    if (view && !view.studyAlarmCourseInfoWatch) {
+      view.studyAlarmCourseInfoWatch = true;
+      let queued = false;
+      new view.MutationObserver(() => {
+        if (queued) return;
+        queued = true;
+        view.setTimeout(() => {
+          queued = false;
+          closeCourseInfo();
+        }, 80);
+      }).observe(doc.documentElement, {childList: true, subtree: true});
+    }
+    closeCourseInfo();
     const summary = one(doc, '.summary', node => text(node.querySelector('.summary-title .title')) === '答题小结');
     if (summary) {
       const score = scoreNumber(text(summary.querySelector('.info-wrap .grap-info .grade')));
-      const rows = nodes(summary, '.question-number-wrapper .item-wrap > span').flatMap(node => {
+      const rows = nodes(summary,
+        '.answer-info .item-wrap > .item-right, .answer-info .item-wrap > .item-half_right, ' +
+        '.answer-info .item-wrap > .item-wrong, .answer-info .item-wrap > .item-undone, ' +
+        '.answer-info .item-wrap > .item-done').flatMap(node => {
         const number = text(node, 30);
         if (!/^\d+$/.test(number)) return [];
         const outcome = node.matches('.item-right') ? 'right' :
           node.matches('.item-half_right') ? 'partial' :
-          node.matches('.item-wrong') ? 'wrong' : node.matches('.item-undone') ? 'unanswered' : '';
-        return [result(number, outcome, '', '', node.matches('.item-done') ? '已作答' : '')];
+          node.matches('.item-wrong') ? 'wrong' :
+          node.matches('.item-undone') ? 'unanswered' :
+          node.matches('.item-done') ? 'answered' : '';
+        return [result(number, outcome)];
       });
       const message = text(summary.querySelector('.note-msg'));
       return {...page, phase: 'review', scope: summary,
         score: score ? `${score} 分` : '', rows, message,
         summary: [{label: '答题情况', value: text(summary.querySelector('.answer-info .subtitle-wrap'), 400)}]};
     }
-    const modal = one(doc, '.system-info-cloud-modal, .ant-modal-confirm');
-    const notice = text(modal?.querySelector('.ant-modal-confirm-content'));
+    const modal = nodes(doc, '.system-info-cloud-modal, .ant-modal-confirm').at(-1) ?? null;
+    const modalContent = modal?.querySelector('.ant-modal-confirm-content');
+    const notice = text(modalContent) ||
+      text(modal?.querySelector('.ant-modal-confirm-title'));
     if (notice) {
-      if (/确定提交|确认要提交|确认提交|确定.*提交吗/.test(notice) && !/不能|无法|暂不/.test(notice)) {
+      const compactNotice = notice.replace(/\s+/g, '');
+      const confirmHint = /确定提交|确认(?:要)?提交|确认提交|确定.*提交吗|提交.*吗|是否提交|确认.*交卷|是否交卷/.test(compactNotice);
+      const primary = one(modal, '.ant-modal-confirm-btns button.ant-btn-primary');
+      if (confirmHint && primary &&
+          !/不能|无法|暂不|失败|已截止/.test(compactNotice)) {
         return {...page, phase: 'confirm', scope: modal, message: notice, actions: {
-          confirm: one(modal, '.ant-modal-confirm-btns button.ant-btn-primary'),
+          confirm: primary,
           cancel: one(modal, '.ant-modal-confirm-btns button:not(.ant-btn-primary)')
         }};
       }
-      if (/提交|网络/.test(notice)) {
+      if (/提交|网络|未答|没答|还有.*(?:题|空)|完成后|请先|已截止|次数/.test(compactNotice)) {
+        const buttons = nodes(modal, '.ant-modal-confirm-btns button');
+        const cancel = buttons.find(node =>
+          /^(?:我知道了|知道了|确定|关闭|继续作答|去作答|返回|返回作答|继续练习|去完成)$/
+            .test(label(node))) ?? (buttons.length === 1 ? buttons[0] : null);
         return {...page, phase: 'blocked', scope: modal, message: notice, actions: {
-          cancel: one(modal, '.ant-modal-confirm-btns button', node => /^(我知道了|确定|关闭)$/.test(label(node)))
+          cancel
         }};
       }
     }
     if (!nodes(doc, `.question-abs-question, ${unipusParts}`).length) return null;
     const courseControls = '.question-common-course-page > a.btn';
     const action = (pattern, selector) => one(doc, selector, node =>
-      !node.closest('.ant-modal, .ant-popover, .footer-view') && pattern.test(label(node).trim()));
+      !node.closest('.ant-modal, .ant-popover, .footer-view') && matches(pattern, label(node)));
     const submit = /^(?:提交\s*(?:作答|答案|练习)?|submit(?:\s+answers?)?)$/i;
     return {...page, phase: 'editor', scope: doc, actions: {
       submit: action(submit, courseControls) ?? action(submit, button),
@@ -278,8 +325,10 @@
   }
 
   const candidates = (site === 'chaoxing' ? visibleQuizDocuments({all: !!request?.key}) : documents).flatMap(({doc}) => {
+    if (site !== 'chaoxing' && !activeDocument(doc)) return [];
     const page = site === 'chaoxing' ? chaoxing(doc) : site === 'classviva' ? moodle(doc) : unipus(doc);
     if (!page || request?.key && page.key !== request.key) return [];
+    if (request?.slot && page.quiz?.slot !== request.slot) return [];
     if (request?.attempt && page.attempt !== request.attempt &&
         (request.action || !request.instance || page.quiz?.instance === request.instance ||
           page.phase !== request.transition)) return [];
@@ -299,6 +348,7 @@
     if (!request.key || !request.ticket || tickets[request.action] !== request.ticket ||
         page.version !== request.version || !available(actions[request.action])) return false;
     if (verify && (page.phase !== 'editor' || !verify(page.source))) return false;
+    if (!Number.isSafeInteger(request.expiresAt) || Date.now() >= request.expiresAt) return false;
     if (site === 'chaoxing') {
       const toast = one(doc, '#dialogToast');
       doc.studyAlarmWorksheetToast = {node: toast, message: text(toast)};

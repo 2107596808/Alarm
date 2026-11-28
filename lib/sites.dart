@@ -349,7 +349,7 @@ DateTime? parseDeadline(String input) {
         1;
   }
   final time = RegExp(
-    r'(上午|下午)?\s*(\d{1,2}):(\d{2})\s*(am|pm)?',
+    r'(上午|下午)?\s*(\d{1,2}):(\d{2})\s*(am|pm|a\.m\.|p\.m\.|上午|下午)?',
     caseSensitive: false,
   ).firstMatch(text);
   if (year == null ||
@@ -360,7 +360,7 @@ DateTime? parseDeadline(String input) {
       month > 12) {
     return null;
   }
-  final meridiem = (time[1] ?? time[4])?.toLowerCase();
+  final meridiem = (time[1] ?? time[4])?.toLowerCase().replaceAll('.', '');
   var hour = int.parse(time[2]!);
   final minute = int.parse(time[3]!);
   if (meridiem != null) {

@@ -333,27 +333,32 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       login!.authenticated(site);
       setState(() {
         final before = data.notices.length;
+        final emptyChapterResult =
+            site == Site.chaoxing &&
+            result.workCount == 0 &&
+            data.work.values.any(
+              (item) => item.site == site && (target == null || inScope(item)),
+            );
+        final complete = result.failures == 0 && !emptyChapterResult;
         if (site == Site.gdut) {
           data.updateTimetable(result.timetable!, now);
         } else {
           data.updateWork(
             site,
             result.work,
-            complete: result.failures == 0,
+            complete: complete,
             excluded: result.excludedWork,
             scope: target == null ? null : inScope,
           );
           if (site == Site.unipus) {
             data.updateCatalog(
               result.catalog,
-              complete: target == null && result.failures == 0,
+              complete: target == null && complete,
             );
           }
         }
+        if (target == null && complete) data.synced[site] = DateTime.now();
         added += data.notices.length - before;
-        if (target == null && (result.failures == 0 || result.workCount > 0)) {
-          data.synced[site] = DateTime.now();
-        }
         final count = switch (site) {
           Site.gdut => '${result.workCount} 周课表',
           Site.unipus => '${result.workCount} 个必修单元',
@@ -740,7 +745,24 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                     if (startupError != null)
                       Padding(
                         padding: const EdgeInsets.all(12),
-                        child: InlineStatus(startupError!, error: true),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: InlineStatus(startupError!, error: true),
+                            ),
+                            const SizedBox(width: 8),
+                            TextButton(
+                              onPressed: () {
+                                setState(() {
+                                  startupError = null;
+                                  ready = false;
+                                });
+                                unawaited(start());
+                              },
+                              child: const Text('重试'),
+                            ),
+                          ],
+                        ),
                       ),
                     Expanded(
                       child: LayoutBuilder(

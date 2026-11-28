@@ -5,6 +5,7 @@ import 'dart:io' show Directory, Platform;
 import 'dart:math' show Random;
 import 'dart:typed_data' show BytesBuilder;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -12,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'answer.dart';
 import 'assignment_export.dart';
+import 'chaoxing_frame.dart';
 import 'chaoxing_review.dart';
 import 'chapter_progress.dart';
 import 'materials.dart';
@@ -155,6 +157,16 @@ class _MathCheck {
 
 class _SchoolBrowserState extends State<SchoolBrowser> {
   static const _webViewChannel = MethodChannel('study_alarm/web_view');
+  static const _chaoxingBridgedOperations = {
+    'collect',
+    'worksheet',
+    'review',
+    'status',
+    'fill',
+    'writeWorksheet',
+    'worksheetFlow',
+    'locateQuiz',
+  };
   static const _classvivaAttempt = '/mod/quiz/attempt.php';
   static const _classvivaSummary = '/mod/quiz/summary.php';
   static const _classvivaProcess = '/mod/quiz/processattempt.php';
@@ -174,6 +186,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   bool _openingUnipusWorksheet = false;
   bool _offeredWorksheet = false;
   bool _showOriginalPage = false;
+  late final _chaoxingFrameKey = () {
+    final random = Random.secure();
+    return List<int>.generate(32, (_) => random.nextInt(256));
+  }();
+  String? _chaoxingFrameScript;
+  bool _framePreparationDone = false;
   String? _catalogMessage;
   InAppWebViewController? controller;
   Uri? currentPage;
@@ -284,6 +302,34 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       resumeAnswerReview = null;
       playbackStatus = null;
     });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _framePreparationDone = widget.site != Site.chaoxing;
+    if (!_framePreparationDone) {
+      unawaited(_prepareChaoxingFrameScript());
+    }
+  }
+
+  Future<void> _prepareChaoxingFrameScript() async {
+    try {
+      final answer = await _answerScript;
+      final worksheetFlow = await _worksheetFlowScript;
+      if (!mounted) return;
+      setState(() {
+        _chaoxingFrameScript = chaoxingFrameHandlerScript(
+          answer,
+          worksheetFlow,
+          base64Encode(_chaoxingFrameKey),
+        );
+        _framePreparationDone = true;
+      });
+    } catch (error) {
+      debugPrint('Chaoxing frame script: $error');
+      if (mounted) setState(() => _framePreparationDone = true);
+    }
   }
 
   @override
@@ -553,9 +599,22 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       await browser.goBack();
       return;
     }
+    await _returnToClassvivaQuiz(dismissSubmission: false);
+  }
+
+  Future<void> _returnToClassvivaQuiz({bool dismissSubmission = true}) async {
+    final browser = controller;
     final page = classvivaReturnPage;
-    if (page == null) return;
+    if (browser == null || page == null) {
+      feedback('没有可返回的 Classviva 测验页，请从原站重新打开作业。');
+      return;
+    }
     pendingAndroidHttpError = null;
+    setState(() {
+      if (dismissSubmission) _worksheetSubmission = null;
+      classvivaSaveForbidden = false;
+      classvivaFailureStage = null;
+    });
     try {
       await browser.loadUrl(
         urlRequest: URLRequest(url: WebUri('$page'), method: 'GET'),
@@ -1011,6 +1070,32 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         ))?.value,
       );
     }
+    if (widget.site == Site.chaoxing &&
+        _chaoxingBridgedOperations.contains(arguments['operation'])) {
+      if (!mounted || generation != pageGeneration) return null;
+      final random = Random.secure();
+      final frameRequest = jsonEncode({
+        'nonce': base64UrlEncode(List.generate(16, (_) => random.nextInt(256))),
+        'expiresAt': DateTime.now().millisecondsSinceEpoch + 5000,
+        'payload': payload,
+      });
+      final signature = base64Encode(
+        Hmac(
+          sha256,
+          _chaoxingFrameKey,
+        ).convert(utf8.encode(frameRequest)).bytes,
+      );
+      final response = await browser.callAsyncJavaScript(
+        functionBody:
+            'return await ($chaoxingFrameBridgeScript)'
+            '(request => ($script)(request$flow), $payload, '
+            '${jsonEncode(frameRequest)}, ${jsonEncode(signature)});',
+      );
+      if (response?.error != null) {
+        throw const SiteProblem('超星题页读取或写入失败，请重新载入后重试。');
+      }
+      return parseWebValue(response?.value);
+    }
     return parseWebValue(
       await browser.evaluateJavascript(source: '($script)($payload$flow)'),
     );
@@ -1045,6 +1130,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       'source': ?source,
       'transition': ?transition?.name,
       if (poll) 'poll': true,
+      if (action != null)
+        'expiresAt': DateTime.now().millisecondsSinceEpoch + 5000,
     },
     if (drafts != null)
       'answers': drafts.map((draft) => draft.toSubmissionCheck()).toList(),
@@ -1335,6 +1422,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     setState(() => sheet.viewingSource = true);
   }
 
+  void _returnFromSource() {
+    final sheet = _worksheet;
+    if (sheet == null || !sheet.viewingSource) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => sheet.viewingSource = false);
+  }
+
   bool get _hasWorksheetEdits =>
       _worksheet?.drafts.any((draft) => draft.changed) == true;
 
@@ -1617,7 +1711,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             urlRequest: URLRequest(url: WebUri('$reviewPage')),
           );
         } catch (_) {
-          if (active()) setState(() => flow.problem = '暂时无法打开这次作答的批阅页。');
+          if (active()) {
+            setState(() {
+              flow.sentForGrading = wasSent;
+              flow.problem = '暂时无法打开这次作答的批阅页，请回到测验页核对。';
+            });
+          }
           return;
         }
       }
@@ -1665,29 +1764,51 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       while (active() && elapsed.elapsed < const Duration(seconds: 24)) {
         if (flow.problem != null) return;
         if (flow.httpStatus case final status?) {
-          setState(
-            () => flow.problem =
-                '${widget.site.title} 返回 HTTP $status。'
-                '${verifyingRedo ? '请核对重做状态。' : '请核对本次作答的结果。'}',
-          );
+          setState(() {
+            flow.sentForGrading = wasSent;
+            final forbidden = widget.site == Site.classviva && status == 403;
+            if (forbidden) {
+              classvivaSaveForbidden = true;
+              classvivaFailureStage ??=
+                  classvivaReturnPage?.path == _classvivaSummary
+                  ? '最终提交'
+                  : '保存答题';
+            }
+            flow.problem = forbidden
+                ? null
+                : '${widget.site.title} 返回 HTTP $status。'
+                      '${verifyingRedo ? '请核对重做状态。' : '请核对本次作答的结果。'}';
+          });
           return;
         }
         if (currentPage case final page? when isLoginUrl(widget.site, page)) {
-          setState(() => flow.problem = '平台登录已失效。请在应用内重新登录后核对作答结果。');
+          setState(() {
+            flow.sentForGrading = wasSent;
+            flow.problem = '平台登录已失效。请在应用内重新登录后核对作答结果。';
+          });
           return;
         }
         if (!loading) {
           WorksheetFlowPage? result;
           try {
-            result = WorksheetFlowPage.fromWeb(
-              await _worksheetFlow(
-                browser,
-                quizKey: sheet?.quizKey ?? _worksheet?.quizKey,
-                page: before,
-                transition: transition(),
-                poll: true,
-              ),
+            final data = await _worksheetFlow(
+              browser,
+              quizKey: sheet?.quizKey ?? _worksheet?.quizKey,
+              page: before,
+              transition: transition(),
+              poll: true,
             );
+            result = WorksheetFlowPage.fromWeb(data);
+            if (result == null && widget.site == Site.unipus) {
+              result = WorksheetFlowPage.fromWeb(
+                await _worksheetFlow(
+                  browser,
+                  quizKey: sheet?.quizKey ?? _worksheet?.quizKey,
+                  transition: transition(),
+                  poll: true,
+                ),
+              );
+            }
           } catch (_) {}
           if (!active()) return;
           final changed =
@@ -2210,6 +2331,34 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     feedback('已复制本次 AI 填入的答案。');
   }
 
+  Future<void> _copyAllClassvivaDrafts() async {
+    final rows = <String, String>{};
+    for (final draft in classvivaDrafts.values) {
+      final answer = draft.chosenOptions.isEmpty
+          ? draft.value
+          : draft.chosenOptions.map((option) => option.display).join('，');
+      if (answer.trim().isNotEmpty) {
+        rows[draft.blank.id] = '${draft.blank.label}  $answer';
+      }
+    }
+    for (final draft in _worksheet?.drafts ?? const <WorksheetDraft>[]) {
+      if (!draft.answered) continue;
+      final answer = draft.blank.isChoice
+          ? draft.blank.options
+                .where((option) => draft.selection.contains(option.key))
+                .map((option) => option.display)
+                .join('，')
+          : draft.text;
+      rows[draft.blank.id] = '${draft.blank.label}  $answer';
+    }
+    if (rows.isEmpty) {
+      feedback('当前没有可复制的作答草稿。');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: rows.values.join('\n')));
+    feedback('已复制 ${rows.length} 项作答草稿。');
+  }
+
   bool get _watchesChaoxingReviews {
     final page = currentPage;
     return widget.site == Site.chaoxing &&
@@ -2225,6 +2374,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       await _operate(browser, {
         'operation': 'watchReview',
         'reviewToken': _reviewToken,
+        'targetQuizKey': ?widget.targetQuizKey,
       }, currentPage: true);
     } catch (_) {}
   }
@@ -2246,6 +2396,14 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         switch (arguments) {
           case [_, 'review', final Map row]:
             await _rememberPublishedReview(PublishedReview.fromJson(row));
+            if (_redo?.editInstance != null) {
+              await _fillChaoxingRedoAnswers(
+                browser,
+                generation,
+                _redo!,
+                _redo!.editInstance!,
+              );
+            }
           case [
             _,
             'redo',
@@ -2265,7 +2423,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               return;
             }
             _redo = _ChaoxingRedo(quizKey, slot, instance);
-            await _rememberPublishedReview(review);
+            if (review.questions.isNotEmpty) {
+              await _rememberPublishedReview(review);
+            }
           case [_, 'edit', final List pages] when generation == pageGeneration:
             await _fillChaoxingRedo(browser, pages, generation);
         }
@@ -2314,8 +2474,24 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     if (instances.length != 1 || loading) return;
     final instance = instances.single;
     redo.editInstance ??= instance;
+    await _fillChaoxingRedoAnswers(browser, generation, redo, instance);
+  }
+
+  Future<void> _fillChaoxingRedoAnswers(
+    InAppWebViewController browser,
+    int generation,
+    _ChaoxingRedo redo,
+    String instance,
+  ) async {
     final saved = await _publishedReviews.load();
-    bool active() => mounted && !loading && generation == pageGeneration;
+    bool active() =>
+        mounted &&
+        !loading &&
+        generation == pageGeneration &&
+        (identical(_redo, redo) ||
+            identical(_worksheetSubmission?.redo, redo)) &&
+        redo.editInstance == instance &&
+        DateTime.now().isBefore(redo.expires);
     if (!active() || saved[redo.quizKey]?.questions.isNotEmpty != true) return;
     final target = {'targetQuizKey': redo.quizKey, 'quizInstance': instance};
     final collected = await _operate(browser, {
@@ -3123,7 +3299,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         for (final group in sequences.values)
           for (final draft in group) draft.blank.id: draft,
       };
-      Future<Map<String, WorksheetDraft>> readCurrentSequences() async {
+      Future<Map<String, WorksheetDraft>> readCurrentSequences({
+        bool refresh = false,
+      }) async {
         if (sequenceDrafts.isEmpty) return {};
         final rows = _readWorksheetDrafts(
           await operate({
@@ -3132,21 +3310,35 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           }),
         );
         final source = {for (final draft in rows) draft.blank.id: draft};
-        return {
-          for (final group in sequences.values)
-            if (group.every(
-              (draft) =>
-                  draft.canUseSuggestion &&
-                  source[draft.blank.id]?.sameSource(draft) == true,
-            ))
-              for (final draft in group)
-                draft.blank.id: source[draft.blank.id]!,
-        };
+        final current = <String, WorksheetDraft>{};
+        for (final group in sequences.values) {
+          if (!group.every((draft) => draft.canUseSuggestion)) continue;
+          final live = {
+            for (final draft in group) draft.blank.id: source[draft.blank.id],
+          };
+          if (live.values.any((draft) => draft == null) ||
+              group.any(
+                (draft) =>
+                    !draft.sameQuestion(live[draft.blank.id]!) ||
+                    (refresh
+                        ? !live[draft.blank.id]!.canUseSuggestion
+                        : !live[draft.blank.id]!.sameSource(draft)),
+              )) {
+            continue;
+          }
+          for (final draft in group) {
+            final currentDraft = live[draft.blank.id]!;
+            if (refresh) draft.refreshSource(currentDraft);
+            current[draft.blank.id] = draft;
+          }
+        }
+        if (refresh && current.isNotEmpty) setState(() {});
+        return current;
       }
 
       await _prepareQuestionMedia(browser).timeout(_questionReadTimeout);
       if (!active()) return;
-      final currentSequences = await readCurrentSequences();
+      final currentSequences = await readCurrentSequences(refresh: true);
       if (!active()) return;
       final values = sheet != null && candidates.isEmpty
           ? null
@@ -3449,10 +3641,18 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
 
   Widget _submissionView(_WorksheetSubmission flow) {
     final page = flow.page;
-    final ready = !flow.waiting && flow.problem == null;
+    final classvivaForbidden =
+        widget.site == Site.classviva && classvivaSaveForbidden;
+    final ready = !flow.waiting && flow.problem == null && !classvivaForbidden;
+    final displayProblem =
+        flow.problem ??
+        (classvivaForbidden
+            ? 'Classviva 在${classvivaFailureStage ?? '处理作答'}时返回 HTTP 403。'
+                  '请回到测验页核对原站状态，已写入的草稿仍可复制。'
+            : null);
     final needsCheck =
         !flow.waiting &&
-        (flow.problem != null ||
+        (displayProblem != null ||
             widget.site == Site.chaoxing &&
                 page?.phase == WorksheetPhase.blocked);
     VoidCallback? run(WorksheetAction action) =>
@@ -3463,6 +3663,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       WorksheetPhase.summary => (WorksheetAction.finish, '确认交卷'),
       WorksheetPhase.confirm => (WorksheetAction.confirm, '确认平台提示并提交'),
       WorksheetPhase.receipt => (WorksheetAction.review, '查看本次成绩'),
+      WorksheetPhase.review when page?.supports(WorksheetAction.redo) == true =>
+        (WorksheetAction.redo, '重做'),
       WorksheetPhase.review when page?.quiz != null => (
         WorksheetAction.redo,
         '重做',
@@ -3476,22 +3678,43 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       WorksheetPhase.confirm => (WorksheetAction.cancel, '取消提交'),
       WorksheetPhase.redoConfirm => (WorksheetAction.cancel, '返回批阅'),
       WorksheetPhase.blocked => (WorksheetAction.cancel, '返回作答'),
+      WorksheetPhase.review
+          when page?.supports(WorksheetAction.redo) == true &&
+              page?.supports(WorksheetAction.allResults) == true =>
+        (WorksheetAction.allResults, '查看全部题目'),
       _ => null,
     };
     return WorksheetOutcomeView(
       title: flow.title,
       page: page,
       waitingMessage: flow.waitingMessage,
-      problem: flow.problem,
+      problem: displayProblem,
       actions: [
-        if (primary != null && page?.supports(primary.$1) == true)
+        if (!classvivaForbidden &&
+            primary != null &&
+            page?.supports(primary.$1) == true)
           FilledButton(onPressed: run(primary.$1), child: Text(primary.$2)),
-        if (secondary != null && page?.supports(secondary.$1) == true)
+        if (!classvivaForbidden &&
+            secondary != null &&
+            page?.supports(secondary.$1) == true)
           OutlinedButton(
             onPressed: run(secondary.$1),
             child: Text(secondary.$2),
           ),
-        if (needsCheck) ...[
+        if (classvivaForbidden) ...[
+          TextButton(
+            onPressed: classvivaReturnPage == null
+                ? () => Navigator.pop(context)
+                : _returnToClassvivaQuiz,
+            child: Text(classvivaReturnPage == null ? '返回学习台' : '回到测验页'),
+          ),
+          if (classvivaDrafts.isNotEmpty ||
+              _worksheet?.drafts.any((draft) => draft.answered) == true)
+            TextButton(
+              onPressed: _copyAllClassvivaDrafts,
+              child: const Text('复制填入的答案'),
+            ),
+        ] else if (needsCheck) ...[
           if (currentPage case final url? when isLoginUrl(widget.site, url))
             FilledButton(
               onPressed: signingIn ? null : _showInAppLogin,
@@ -3516,12 +3739,15 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               child: const Text('继续作答'),
             ),
         ],
-        if (_worksheet != null &&
+        if (!classvivaForbidden &&
+            _worksheet != null &&
             !flow.waiting &&
             (flow.problem != null || page?.phase == WorksheetPhase.blocked))
           TextButton(
-            onPressed: _copyWorksheetAnswers,
-            child: const Text('复制当前答案'),
+            onPressed: widget.site == Site.classviva
+                ? _copyAllClassvivaDrafts
+                : _copyWorksheetAnswers,
+            child: Text(widget.site == Site.classviva ? '复制填入的答案' : '复制当前答案'),
           ),
         if (!flow.waiting)
           TextButton(onPressed: _leaveBrowser, child: const Text('返回学习台')),
@@ -3755,9 +3981,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 )) ??
           AppBar(
             leading: IconButton(
-              tooltip: '返回学习台',
+              tooltip: _worksheet?.viewingSource == true ? '返回统一作答' : '返回学习台',
               icon: const Icon(Icons.arrow_back_rounded),
-              onPressed: _leaveBrowser,
+              onPressed: _worksheet?.viewingSource == true
+                  ? _returnFromSource
+                  : _leaveBrowser,
             ),
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -3899,7 +4127,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 actions: [
                   if (classvivaDrafts.isNotEmpty)
                     TextButton(
-                      onPressed: _copyClassvivaDrafts,
+                      onPressed: _copyAllClassvivaDrafts,
                       child: const Text('复制填入的答案'),
                     ),
                   TextButton(
@@ -3956,240 +4184,260 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             Expanded(
               child: _worksheetBody(
                 sheet,
-                InAppWebView(
-                  webViewEnvironment:
-                      widget.session?.environment ?? widget.environment,
-                  initialUrlRequest: URLRequest(url: WebUri('$_entry')),
-                  initialUserScripts: UnmodifiableListView([
-                    if (widget.site != Site.gdut)
-                      UserScript(
-                        source: questionMediaFrameScript,
-                        injectionTime:
-                            UserScriptInjectionTime.AT_DOCUMENT_START,
-                        forMainFrameOnly: false,
-                      ),
-                    if (widget.site == Site.unipus)
-                      UserScript(
-                        source: unipusLessonScript,
-                        injectionTime:
-                            UserScriptInjectionTime.AT_DOCUMENT_START,
-                        forMainFrameOnly: false,
-                      ),
-                  ]),
-                  initialSettings: InAppWebViewSettings(
-                    userAgent: schoolUserAgent,
-                    useShouldOverrideUrlLoading: true,
-                    useShouldInterceptRequest: widget.interceptRequest != null,
-                    useWideViewPort: true,
-                    loadWithOverviewMode: true,
-                    builtInZoomControls: true,
-                    displayZoomControls: false,
-                    allowFileAccess: false,
-                    allowContentAccess: false,
-                    saveFormData: false,
-                    supportMultipleWindows: true,
-                    mixedContentMode:
-                        MixedContentMode.MIXED_CONTENT_NEVER_ALLOW,
-                  ),
-                  shouldInterceptRequest: widget.interceptRequest == null
-                      ? null
-                      : (_, request) => widget.interceptRequest!(request),
-                  onWebViewCreated: (created) {
-                    controller = created;
-                    if (widget.site == Site.chaoxing) {
-                      created.addJavaScriptHandler(
-                        handlerName: 'studyAlarmChaoxingReview',
-                        callback: (arguments) =>
-                            _onChaoxingReview(created, arguments),
-                      );
-                    }
-                    if (widget.site == Site.unipus) {
-                      created.addJavaScriptHandler(
-                        handlerName: 'studyAlarmUnipusTaskChanged',
-                        callback: (_) {
-                          if (mounted &&
-                              !loading &&
-                              _isUnipusExercise(currentPage)) {
-                            _invalidateAnswerPage();
+                _framePreparationDone
+                    ? InAppWebView(
+                        webViewEnvironment:
+                            widget.session?.environment ?? widget.environment,
+                        initialUrlRequest: URLRequest(url: WebUri('$_entry')),
+                        initialUserScripts: UnmodifiableListView([
+                          if (widget.site != Site.gdut)
+                            UserScript(
+                              source: questionMediaFrameScript,
+                              injectionTime:
+                                  UserScriptInjectionTime.AT_DOCUMENT_START,
+                              forMainFrameOnly: false,
+                            ),
+                          if (_chaoxingFrameScript case final source?)
+                            UserScript(
+                              source: source,
+                              injectionTime:
+                                  UserScriptInjectionTime.AT_DOCUMENT_START,
+                              forMainFrameOnly: false,
+                            ),
+                          if (widget.site == Site.unipus)
+                            UserScript(
+                              source: unipusLessonScript,
+                              injectionTime:
+                                  UserScriptInjectionTime.AT_DOCUMENT_START,
+                              forMainFrameOnly: false,
+                            ),
+                        ]),
+                        initialSettings: InAppWebViewSettings(
+                          userAgent: schoolUserAgent,
+                          useShouldOverrideUrlLoading: true,
+                          useShouldInterceptRequest:
+                              widget.interceptRequest != null,
+                          useWideViewPort: true,
+                          loadWithOverviewMode: true,
+                          builtInZoomControls: true,
+                          displayZoomControls: false,
+                          allowFileAccess: false,
+                          allowContentAccess: false,
+                          saveFormData: false,
+                          supportMultipleWindows: true,
+                          mixedContentMode:
+                              MixedContentMode.MIXED_CONTENT_NEVER_ALLOW,
+                        ),
+                        shouldInterceptRequest: widget.interceptRequest == null
+                            ? null
+                            : (_, request) => widget.interceptRequest!(request),
+                        onWebViewCreated: (created) {
+                          controller = created;
+                          if (widget.site == Site.chaoxing) {
+                            created.addJavaScriptHandler(
+                              handlerName: 'studyAlarmChaoxingReview',
+                              callback: (arguments) =>
+                                  _onChaoxingReview(created, arguments),
+                            );
+                          }
+                          if (widget.site == Site.unipus) {
+                            created.addJavaScriptHandler(
+                              handlerName: 'studyAlarmUnipusTaskChanged',
+                              callback: (_) {
+                                if (mounted &&
+                                    !loading &&
+                                    _isUnipusExercise(currentPage)) {
+                                  _invalidateAnswerPage();
+                                }
+                              },
+                            );
+                            unawaited(_openUnipusWorksheet(created));
+                          }
+                          widget.onBrowserCreated?.call(created);
+                        },
+                        onPermissionRequest: _requestPermission,
+                        onJsAlert: (_, alert) async => _worksheetAlert(alert),
+                        onPermissionRequestCanceled: (_, request) {
+                          if (_isUnipusMicrophone(request)) {
+                            _cancelMicrophoneRequest();
                           }
                         },
-                      );
-                      unawaited(_openUnipusWorksheet(created));
-                    }
-                    widget.onBrowserCreated?.call(created);
-                  },
-                  onPermissionRequest: _requestPermission,
-                  onJsAlert: (_, alert) async => _worksheetAlert(alert),
-                  onPermissionRequestCanceled: (_, request) {
-                    if (_isUnipusMicrophone(request)) {
-                      _cancelMicrophoneRequest();
-                    }
-                  },
-                  onUpdateVisitedHistory: (browser, url, _) {
-                    final page = url?.uriValue;
-                    if (!mounted) return;
-                    if (widget.site == Site.unipus && page != currentPage) {
-                      if (!loading) _invalidateAnswerPage();
-                      setState(() => currentPage = page);
-                      if (!loading && _worksheetSubmission == null) {
-                        if (_isUnipusExercise(page)) {
-                          unawaited(_openDefaultWorksheet(browser));
-                        } else {
-                          unawaited(_openUnipusTask(browser, url));
-                        }
-                      }
-                      return;
-                    }
-                    if (!_isClassvivaPage(page)) return;
-                    setState(() {
-                      currentPage = page;
-                      _forgetClassvivaDraftsOutside(page);
-                    });
-                  },
-                  onLoadStart: (browser, url) {
-                    if (mounted) {
-                      _invalidateAnswerPage();
-                      if (RegExp(
-                        r'logout|signout',
-                        caseSensitive: false,
-                      ).hasMatch(url?.path ?? '')) {
-                        automaticLoginStopped = true;
-                      }
-                      setState(() {
-                        currentPage = url?.uriValue;
-                        loading = true;
-                        error = null;
-                        _loginChallenge = null;
-                        _catalogMessage = null;
-                        if (_worksheet == null && !_showOriginalPage) {
-                          _offeredWorksheet = false;
-                        }
-                        chapterStatus = null;
-                        _classvivaLanding = null;
-                      });
-                      if (_worksheetSubmission == null) {
-                        unawaited(_openUnipusTask(browser, url));
-                      }
-                    }
-                  },
-                  onLoadStop: (browser, url) async {
-                    if (mounted) {
-                      setState(() {
-                        currentPage = url?.uriValue;
-                        loading = false;
-                        if (widget.site == Site.classviva) {
-                          final page = currentPage;
-                          // Android may report HTTP errors before onLoadStart, then
-                          // finish the error document. Consume that response once.
-                          classvivaSaveForbidden =
-                              page != null && page == pendingAndroidHttpError;
-                          pendingAndroidHttpError = null;
-                          if (classvivaSaveForbidden) return;
-                          switch (_isClassvivaPage(page) ? page!.path : null) {
-                            case _classvivaAttempt || _classvivaSummary:
-                              classvivaReturnPage = page;
-                            case _classvivaProcess:
-                              break;
-                            default:
-                              classvivaReturnPage = null;
+                        onUpdateVisitedHistory: (browser, url, _) {
+                          final page = url?.uriValue;
+                          if (!mounted) return;
+                          if (widget.site == Site.unipus &&
+                              page != currentPage) {
+                            if (!loading) _invalidateAnswerPage();
+                            setState(() => currentPage = page);
+                            if (!loading && _worksheetSubmission == null) {
+                              if (_isUnipusExercise(page)) {
+                                unawaited(_openDefaultWorksheet(browser));
+                              } else {
+                                unawaited(_openUnipusTask(browser, url));
+                              }
+                            }
+                            return;
                           }
-                          _forgetClassvivaDraftsOutside(page);
-                        }
-                      });
-                    }
-                    if (classvivaSaveForbidden) return;
-                    await _watchChaoxingReviews(browser);
-                    if (url != null && widget.site.permits(url)) {
-                      unawaited(
-                        widget.session
-                            ?.checkpoint(
-                              current: url.uriValue,
-                              site: widget.site,
-                            )
-                            .catchError((Object _) {}),
-                      );
-                    }
-                    if (_worksheetSubmission != null) return;
-                    await _automaticLogin(browser, url?.uriValue);
-                    await _openChapterCard(browser, url);
-                    if (_unipusTask != null) {
-                      await _openUnipusTask(browser, url);
-                    } else if (_unipusUnit != null) {
-                      await _openUnipusUnit(browser, url);
-                    }
-                    await _openChapterQuiz(browser);
-                    await _readClassvivaLanding(browser);
-                    await _openDefaultWorksheet(browser);
-                  },
-                  onReceivedHttpError: (_, request, response) {
-                    final url = request.url.uriValue;
-                    final status = response.statusCode;
-                    if (_worksheetSubmission case final flow?
-                        when mounted && flow.waiting) {
-                      if (status != null &&
-                          status >= 400 &&
-                          widget.site.permits(url) &&
-                          (request.isForMainFrame == true ||
-                              widget.site == Site.chaoxing &&
-                                  const {
-                                    '/mooc-ans/work/validate',
-                                    '/mooc-ans/work/addStudentWorkNewWeb',
-                                    '/mooc-ans/work/addStudentWorkNewWebV2',
-                                    '/mooc-ans/work/retest',
-                                  }.contains(url.path) ||
-                              url.path ==
-                                  '/course/api/v3/newExploration/submit')) {
-                        flow.httpStatus = status;
-                      }
-                    }
-                    if (mounted &&
-                        _isClassvivaPage(url) &&
-                        request.isForMainFrame == true &&
-                        response.statusCode == 403 &&
-                        (url.path == _classvivaProcess ||
-                            url.path == _classvivaSummary)) {
-                      setState(() {
-                        classvivaSaveForbidden = true;
-                        classvivaFailureStage = url.path == _classvivaSummary
-                            ? '打开提交确认页'
-                            : switch (classvivaReturnPage?.path) {
-                                _classvivaSummary => '最终提交',
-                                _classvivaAttempt => '保存答题',
-                                _ => null,
-                              };
-                        if (Platform.isAndroid) pendingAndroidHttpError = url;
-                        loading = false;
-                      });
-                    }
-                  },
-                  onReceivedError: (_, request, failure) {
-                    if (mounted &&
-                        request.isForMainFrame == true &&
-                        failure.type !=
-                            WebResourceErrorType.CONNECTION_ABORTED) {
-                      setState(() {
-                        loading = false;
-                        error = '原站加载失败，请检查连接后重试。';
-                      });
-                    }
-                  },
-                  onCreateWindow: (browser, request) async {
-                    final link = request.request.url;
-                    if (link != null && widget.site.permits(link)) {
-                      await browser.loadUrl(urlRequest: URLRequest(url: link));
-                    }
-                    return false;
-                  },
-                  shouldOverrideUrlLoading: (_, request) async {
-                    final link = request.request.url;
-                    if (request.isForMainFrame != true ||
-                        (link != null && widget.site.permits(link))) {
-                      return NavigationActionPolicy.ALLOW;
-                    }
-                    feedback('此链接不属于当前平台的访问范围。');
-                    return NavigationActionPolicy.CANCEL;
-                  },
-                ),
+                          if (!_isClassvivaPage(page)) return;
+                          setState(() {
+                            currentPage = page;
+                            _forgetClassvivaDraftsOutside(page);
+                          });
+                        },
+                        onLoadStart: (browser, url) {
+                          if (mounted) {
+                            _invalidateAnswerPage();
+                            if (RegExp(
+                              r'logout|signout',
+                              caseSensitive: false,
+                            ).hasMatch(url?.path ?? '')) {
+                              automaticLoginStopped = true;
+                            }
+                            setState(() {
+                              currentPage = url?.uriValue;
+                              loading = true;
+                              error = null;
+                              _loginChallenge = null;
+                              _catalogMessage = null;
+                              if (_worksheet == null && !_showOriginalPage) {
+                                _offeredWorksheet = false;
+                              }
+                              chapterStatus = null;
+                              _classvivaLanding = null;
+                            });
+                            if (_worksheetSubmission == null) {
+                              unawaited(_openUnipusTask(browser, url));
+                            }
+                          }
+                        },
+                        onLoadStop: (browser, url) async {
+                          if (mounted) {
+                            setState(() {
+                              currentPage = url?.uriValue;
+                              loading = false;
+                              if (widget.site == Site.classviva) {
+                                final page = currentPage;
+                                // Android may report HTTP errors before onLoadStart, then
+                                // finish the error document. Consume that response once.
+                                if (page != null &&
+                                    page == pendingAndroidHttpError) {
+                                  classvivaSaveForbidden = true;
+                                }
+                                pendingAndroidHttpError = null;
+                                if (classvivaSaveForbidden) return;
+                                switch (_isClassvivaPage(page)
+                                    ? page!.path
+                                    : null) {
+                                  case _classvivaAttempt || _classvivaSummary:
+                                    classvivaReturnPage = page;
+                                  case _classvivaProcess:
+                                    break;
+                                  default:
+                                    classvivaReturnPage = null;
+                                }
+                                _forgetClassvivaDraftsOutside(page);
+                              }
+                            });
+                          }
+                          if (classvivaSaveForbidden) return;
+                          await _watchChaoxingReviews(browser);
+                          if (url != null && widget.site.permits(url)) {
+                            unawaited(
+                              widget.session
+                                  ?.checkpoint(
+                                    current: url.uriValue,
+                                    site: widget.site,
+                                  )
+                                  .catchError((Object _) {}),
+                            );
+                          }
+                          if (_worksheetSubmission != null) return;
+                          await _automaticLogin(browser, url?.uriValue);
+                          await _openChapterCard(browser, url);
+                          if (_unipusTask != null) {
+                            await _openUnipusTask(browser, url);
+                          } else if (_unipusUnit != null) {
+                            await _openUnipusUnit(browser, url);
+                          }
+                          await _openChapterQuiz(browser);
+                          await _readClassvivaLanding(browser);
+                          await _openDefaultWorksheet(browser);
+                        },
+                        onReceivedHttpError: (_, request, response) {
+                          final url = request.url.uriValue;
+                          final status = response.statusCode;
+                          if (_worksheetSubmission case final flow?
+                              when mounted && flow.waiting) {
+                            if (status != null &&
+                                status >= 400 &&
+                                widget.site.permits(url) &&
+                                (request.isForMainFrame == true ||
+                                    widget.site == Site.chaoxing &&
+                                        const {
+                                          '/mooc-ans/work/validate',
+                                          '/mooc-ans/work/addStudentWorkNewWeb',
+                                          '/mooc-ans/work/addStudentWorkNewWebV2',
+                                          '/mooc-ans/work/retest',
+                                        }.contains(url.path) ||
+                                    url.path ==
+                                        '/course/api/v3/newExploration/submit')) {
+                              flow.httpStatus = status;
+                            }
+                          }
+                          if (mounted &&
+                              _isClassvivaPage(url) &&
+                              request.isForMainFrame == true &&
+                              response.statusCode == 403 &&
+                              (url.path == _classvivaProcess ||
+                                  url.path == _classvivaSummary)) {
+                            setState(() {
+                              classvivaSaveForbidden = true;
+                              classvivaFailureStage =
+                                  url.path == _classvivaSummary
+                                  ? '打开提交确认页'
+                                  : switch (classvivaReturnPage?.path) {
+                                      _classvivaSummary => '最终提交',
+                                      _classvivaAttempt => '保存答题',
+                                      _ => null,
+                                    };
+                              if (Platform.isAndroid) {
+                                pendingAndroidHttpError = url;
+                              }
+                              loading = false;
+                            });
+                          }
+                        },
+                        onReceivedError: (_, request, failure) {
+                          if (mounted &&
+                              request.isForMainFrame == true &&
+                              failure.type !=
+                                  WebResourceErrorType.CONNECTION_ABORTED) {
+                            setState(() {
+                              loading = false;
+                              error = '原站加载失败，请检查连接后重试。';
+                            });
+                          }
+                        },
+                        onCreateWindow: (browser, request) async {
+                          final link = request.request.url;
+                          if (link != null && widget.site.permits(link)) {
+                            await browser.loadUrl(
+                              urlRequest: URLRequest(url: link),
+                            );
+                          }
+                          return false;
+                        },
+                        shouldOverrideUrlLoading: (_, request) async {
+                          final link = request.request.url;
+                          if (request.isForMainFrame != true ||
+                              (link != null && widget.site.permits(link))) {
+                            return NavigationActionPolicy.ALLOW;
+                          }
+                          feedback('此链接不属于当前平台的访问范围。');
+                          return NavigationActionPolicy.CANCEL;
+                        },
+                      )
+                    : const Center(child: CircularProgressIndicator()),
               ),
             ),
           ],
@@ -4198,9 +4446,16 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     );
     return PopScope(
       canPop:
-          submission?.waiting != true && sheet == null && !_hasWorksheetEdits,
+          submission?.waiting != true &&
+          sheet == null &&
+          _worksheet?.viewingSource != true &&
+          !_hasWorksheetEdits,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
+        if (_worksheet?.viewingSource == true) {
+          _returnFromSource();
+          return;
+        }
         if (sheet != null && !widget.preferWorksheet) {
           _returnToSource();
         } else {

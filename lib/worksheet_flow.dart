@@ -68,7 +68,10 @@ class WorksheetFlowPage {
   Map<String, Object> toRequest([WorksheetAction? action]) => {
     'key': key,
     'attempt': attempt,
-    if (quiz case final quiz?) 'instance': quiz.instance,
+    if (quiz case final quiz?) ...{
+      'instance': quiz.instance,
+      'slot': quiz.slot,
+    },
     if (action != null) ...{
       'action': action.name,
       'ticket': tickets[action]!,
@@ -165,6 +168,7 @@ class WorksheetOutcomeView extends StatelessWidget {
       'wrong' => ('错误', color.errorContainer, color.onErrorContainer),
       'partial' => ('部分正确', color.tertiaryContainer, color.onTertiaryContainer),
       'pending' => ('待批阅', color.surfaceContainerHigh, color.onSurfaceVariant),
+      'answered' => ('已作答', color.surfaceContainerHigh, color.onSurfaceVariant),
       'unanswered' => (
         '未作答',
         color.surfaceContainerHigh,

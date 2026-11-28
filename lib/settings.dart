@@ -803,6 +803,27 @@ class _AiPageState extends State<AiPage> {
     }
   }
 
+  Future<void> _clearConfig() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('清除 AI 配置？'),
+        content: const Text('会删除本机保存的服务地址、模型、API Key 和转写配置。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('清除配置'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) await save(clear: true);
+  }
+
   @override
   Widget build(BuildContext context) => Align(
     alignment: Alignment.topLeft,
@@ -1111,7 +1132,7 @@ class _AiPageState extends State<AiPage> {
               label: const Text('导出配置'),
             ),
             TextButton(
-              onPressed: busy ? null : () => save(clear: true),
+              onPressed: busy ? null : _clearConfig,
               child: const Text('清除配置'),
             ),
           ],

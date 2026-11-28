@@ -16,6 +16,8 @@ class SchoolSession {
   final CookieManager _cookies;
   final StudyStore? store;
   final Map<String, SessionCookie> _saved = {};
+  final Set<String> _pendingRestore = {};
+  bool _backupReadable = true;
   Timer? _saveTimer;
   static const _webViewChannel = MethodChannel('study_alarm/web_view');
 
@@ -126,30 +128,46 @@ class SchoolSession {
   }
 
   Future<void> restore() async {
-    final values = await store?.sessionCookies() ?? [];
-    for (final row in values.whereType<Map>().take(256)) {
-      final cookie = SessionCookie.fromJson(row);
-      if (cookie == null) continue;
-      final current = await _read(cookie.url);
-      final existing = current
-          .where(
-            (value) =>
-                value.name == cookie.name &&
-                (value.path == null || value.path == cookie.path) &&
-                (value.domain == null || value.domain == cookie.domain),
-          )
-          .firstOrNull;
-      if (existing == null) {
-        if (await _write(cookie.url, cookie)) _saved[cookie.key] = cookie;
-      } else {
-        if ((existing.domain == null || existing.path == null) &&
-            existing.value == cookie.value) {
-          _saved[cookie.key] = cookie;
-        }
-        _remember(cookie.url, current);
-      }
+    final List values;
+    try {
+      values = await store?.sessionCookies() ?? [];
+    } catch (_) {
+      _backupReadable = false;
+      return;
     }
-    await persist();
+    _backupReadable = true;
+    final cookies = values
+        .whereType<Map>()
+        .take(256)
+        .map(SessionCookie.fromJson)
+        .nonNulls
+        .toList();
+    for (final cookie in cookies) {
+      _saved[cookie.key] = cookie;
+      _pendingRestore.add(cookie.key);
+    }
+    for (final cookie in cookies) {
+      try {
+        final current = await _read(cookie.url);
+        final existing = current
+            .where(
+              (value) =>
+                  value.name == cookie.name &&
+                  (value.path == null || value.path == cookie.path) &&
+                  (value.domain == null || value.domain == cookie.domain),
+            )
+            .firstOrNull;
+        if (existing != null) {
+          _pendingRestore.remove(cookie.key);
+          _remember(cookie.url, current);
+        } else if (await _write(cookie.url, cookie)) {
+          _pendingRestore.remove(cookie.key);
+        }
+      } catch (_) {}
+    }
+    try {
+      await persist();
+    } catch (_) {}
   }
 
   void _remember(Uri url, List<Cookie> values) {
@@ -157,6 +175,7 @@ class SchoolSession {
     _saved.removeWhere(
       (_, cookie) =>
           cookie.matches(url) &&
+          !_pendingRestore.contains(cookie.key) &&
           !values.any(
             (value) =>
                 (value.domain == null || value.path == null) &&
@@ -182,7 +201,10 @@ class SchoolSession {
             ? expires * 1000
             : expires,
       });
-      if (cookie != null) _saved[cookie.key] = cookie;
+      if (cookie != null) {
+        _pendingRestore.remove(cookie.key);
+        _saved[cookie.key] = cookie;
+      }
     }
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 400), () {
@@ -193,7 +215,9 @@ class SchoolSession {
   Future<void> persist() async {
     _saveTimer?.cancel();
     _saveTimer = null;
+    if (!_backupReadable) return;
     _saved.removeWhere((_, cookie) => cookie.expired);
+    _pendingRestore.retainAll(_saved.keys.toSet());
     await store?.saveSessionCookies([
       for (final cookie in _saved.values.take(256)) cookie.toJson(),
     ]);
@@ -248,6 +272,7 @@ class SchoolSession {
       if (cookie == null || !await _write(url, cookie, delete: delete)) {
         continue;
       }
+      _pendingRestore.remove(cookie.key);
       if (delete) {
         _saved.remove(cookie.key);
       } else if (store != null) {

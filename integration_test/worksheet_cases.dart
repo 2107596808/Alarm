@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/school_browser.dart';
@@ -63,6 +63,7 @@ Future<InAppWebViewController> _open(
       ),
     ),
   );
+  await _until(tester, () => browser.isCompleted, 'WebView 初始化');
   return browser.future;
 }
 
@@ -125,7 +126,7 @@ void registerWorksheetTests() {
   for (final forbidden in [false, true]) {
     testWidgets(
       forbidden
-          ? '统一提交 Classviva 交卷返回 403，保留答案且核对不会重交'
+          ? '统一提交 Classviva 交卷返回 403，复制跨页答案并回到测验'
           : '统一提交 Classviva 分页、核对交卷并显示总分和逐题结果',
       (tester) async {
         final entry = Uri.https(
@@ -140,6 +141,7 @@ void registerWorksheetTests() {
         final process = Uri.https(entry.host, '/mod/quiz/processattempt.php');
         final review = entry.replace(path: '/mod/quiz/review.php');
         String editor(int nextPage) => classvivaPage
+            .replaceFirst('id="q1"', 'id="question-page-$nextPage"')
             .replaceFirst(
               '<form id="responseform">',
               '<form id="responseform" action="$process" method="post">'
@@ -156,6 +158,7 @@ void registerWorksheetTests() {
                   'JSON.stringify([...document.querySelectorAll(".local_testopaqueqe input")].map(i=>i.value)));</script>',
             );
         final requests = <String?>[];
+        final summaryRequests = <String?>[];
         final browser = await _open(
           tester,
           Site.classviva,
@@ -194,11 +197,7 @@ void registerWorksheetTests() {
           },
           intercept: (request) {
             final url = request.url.uriValue;
-            if (url == review && forbidden) {
-              return localPage(
-                '<script>location.replace(${jsonEncode('$second')});</script>',
-              );
-            }
+            if (url == summary) summaryRequests.add(request.method);
             if (url != process) return null;
             requests.add(request.method);
             if (requests.length == 3 && forbidden) {
@@ -261,14 +260,43 @@ void registerWorksheetTests() {
             () => find.textContaining('HTTP 403').evaluate().isNotEmpty,
             '提交被拒绝及恢复操作',
           );
-          expect(find.text('复制当前答案'), findsOneWidget);
-          await _press(tester, '核对提交结果');
+          final messenger =
+              TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+          String? copied;
+          messenger.setMockMethodCallHandler(SystemChannels.platform, (
+            call,
+          ) async {
+            if (call.method == 'Clipboard.setData') {
+              copied = (call.arguments as Map)['text'] as String?;
+            }
+            return null;
+          });
+          addTearDown(() {
+            messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+          });
+          expect(find.text('确认平台提示并提交'), findsNothing);
+          await _press(tester, '复制填入的答案');
+          expect(copied, contains('draft one'));
+          expect(copied, contains('draft two'));
+          final beforeRecovery = summaryRequests.length;
+          await _press(tester, '回到测验页');
           await _until(
             tester,
-            () => find.textContaining('平台仍显示作答中').evaluate().isNotEmpty,
-            '只读核对并恢复统一作答',
+            () => summaryRequests.length > beforeRecovery,
+            '通过 GET 返回测验核对页',
           );
+          expect(summaryRequests.last, 'GET');
         } else {
+          await _until(
+            tester,
+            () => requests.length == 3,
+            '平台收到最终交卷 POST',
+          );
+          await _until(
+            tester,
+            () async => await _read(browser, 'location.href') == '$review',
+            '平台打开本次批阅页',
+          );
           await _until(
             tester,
             () => find.text('本次得分 2 / 5').evaluate().isNotEmpty,
@@ -283,10 +311,12 @@ void registerWorksheetTests() {
     );
   }
 
-  for (final popup in ['章节外层', '测验内层', '旧版确认框']) {
+  for (final popup in ['章节外层', '测验内层', '旧版确认框', '跨子域题页', '双层跨子域题页']) {
     testWidgets('统一提交超星章节任务点，$popup 确认后显示成绩和重做次数', (tester) async {
       final topPopup = popup == '章节外层';
       final legacy = popup == '旧版确认框';
+      final nested = popup == '双层跨子域题页';
+      final crossOrigin = nested || popup == '跨子域题页';
       final entry = Uri.https(
         'mooc1.chaoxing.com',
         '/ananas/modules/work/index.html',
@@ -301,6 +331,7 @@ void registerWorksheetTests() {
         'jobid': '7',
       };
       final work = entry.replace(
+        host: crossOrigin ? 'mooc2-ans.chaoxing.com' : entry.host,
         path: '/mooc-ans/work/doHomeWorkNew',
         queryParameters: parameters,
       );
@@ -313,6 +344,10 @@ void registerWorksheetTests() {
       );
       final retry = work.replace(
         queryParameters: {...parameters, 'workAnswerId': '13'},
+      );
+      final wrapper = entry.replace(
+        host: 'mooc12.chaoxing.com',
+        path: '/knowledge/cards',
       );
       const workPopup = '''
         <div id="workpop" class="maskDiv" style="display:none">
@@ -349,9 +384,21 @@ void registerWorksheetTests() {
         entry:
             '''
           ${topPopup ? workPopup : ''}
-          <iframe src="$work" style="height:450px;width:98%"></iframe>
+          ${crossOrigin ? '''
+            <script>
+              addEventListener('message', event => {
+                if (event.origin !== '${work.origin}' || !event.data.fixtureSubmitted) return;
+                window.submitted = (window.submitted ?? 0) + 1;
+                window.given = event.data.answer;
+              });
+            </script>
+          ''' : ''}
+          <iframe src="${nested ? wrapper : work}" style="height:450px;width:98%"></iframe>
           <iframe src="$other" style="height:110px;width:98%"></iframe>
         ''',
+        if (nested)
+          wrapper:
+              '<iframe src="$work" style="height:390px;width:98%"></iframe>',
         work:
             '''
           $editor
@@ -377,10 +424,19 @@ void registerWorksheetTests() {
               }, 60);
             }
             function submitCheckTimes() {
+              const given = document.querySelector('#answerEditor1').value;
+              ${crossOrigin ? '''
+              top.postMessage({fixtureSubmitted: true, answer: given}, '${entry.origin}');
+              ''' : '''
               top.submitted = (top.submitted ?? 0) + 1;
-              top.given = document.querySelector('#answerEditor1').value;
+              top.given = given;
+              '''}
               const review = () => location.href = ${jsonEncode('$review')};
-              ${topPopup ? "setTimeout(() => showWorkPop('未达到及格线，请重做', '确定', '取消', () => top.left = true, review), 60)" : 'review()'};
+              ${topPopup
+                ? "setTimeout(() => showWorkPop('未达到及格线，请重做', '确定', '取消', () => top.left = true, review), 60)"
+                : crossOrigin
+                ? 'setTimeout(review, 600)'
+                : 'review()'};
             }
           </script>
         ''',
@@ -488,15 +544,15 @@ void registerWorksheetTests() {
           </div>
           <div class="btn-view"><button class="submit-btn" onclick="window.steps++">确定</button></div>
         </main>
-        <div class="question-common-course-page"><a class="btn" onclick="confirmSubmit()">提交</a></div>
+        <div class="question-common-course-page"><a class="btn" onclick="confirmSubmit()">提 交</a></div>
         <script>
           window.steps=0;
           window.submissions=0;
           function confirmSubmit(){
             document.body.insertAdjacentHTML('beforeend',
               '<div class="ant-modal-confirm system-info-cloud-modal"><div class="ant-modal-confirm-content">本单元仅记录第一次作答的得分，确定提交吗？</div>'+
-              '<div class="ant-modal-confirm-btns"><button>取消</button>'+
-              '<button class="ant-btn-primary" onclick="submitAnswer()">确定</button></div></div>');
+              '<div class="ant-modal-confirm-btns"><button>取 消</button>'+
+              '<button class="ant-btn-primary" onclick="submitAnswer()">确 定</button></div></div>');
           }
           function submitAnswer(){
             window.submissions++;
@@ -505,7 +561,7 @@ void registerWorksheetTests() {
             document.querySelector('main').outerHTML=
               '<div class="summary"><div class="summary-title"><span class="title">答题小结</span></div>'+
               '<div class="info-wrap"><div class="grap-info"><span class="grade">0</span>分</div></div>'+
-              '<div class="question-number-wrapper"><div class="item-wrap">'+
+              '<div class="answer-info"><div class="subtitle-wrap">已作答 3 题</div><div class="item-wrap">'+
               '<span class="item-wrong">1</span><span class="item-half_right">2</span><span class="item-done">3</span></div></div></div>';
           }
         </script>
@@ -532,6 +588,126 @@ void registerWorksheetTests() {
     expect(find.text('已作答'), findsOneWidget);
     expect(await _read(browser, 'window.given'), 'my U answer');
     expect(await _read(browser, '[window.steps, window.submissions]'), [0, 1]);
+  });
+
+  testWidgets('统一提交 U校园必修，只有标题的确认框也能提交', (tester) async {
+    final entry = Uri.https(
+      'ucontent.unipus.cn',
+      '/_explorationpc_default/pc.html',
+    );
+    final browser = await _open(tester, Site.unipus, entry, {
+      entry: '''
+        <div class="pc-header-task-activity">必修练习</div>
+        <div class="pc-body-tip"><span class="pc-body-tip-reuired">必修</span></div>
+        <main class="question-abs-question">
+          <div class="question-common-abs-scoop fill-blank-reply">
+            <p>Complete this sentence.</p>
+            <span class="comp-abs-input input-user-answer input-can-focus"><input id="answer"></span>
+          </div>
+          <div class="btn-view"><button class="submit-btn" onclick="window.steps++">确定</button></div>
+        </main>
+        <div class="question-common-course-page"><a class="btn" onclick="confirmSubmit()">提 交</a></div>
+        <script>
+          window.steps=0;
+          window.submissions=0;
+          function confirmSubmit(){
+            document.body.insertAdjacentHTML('beforeend',
+              '<div class="ant-modal-confirm"><div class="ant-modal-confirm-title">确定要提交本次作答吗？</div>'+
+              '<div class="ant-modal-confirm-btns"><button>取 消</button>'+
+              '<button class="ant-btn-primary" onclick="submitAnswer()">确 定</button></div></div>');
+          }
+          function submitAnswer(){
+            window.submissions++;
+            window.given=document.querySelector('#answer').value;
+            document.querySelector('.ant-modal-confirm').remove();
+            document.querySelector('main').outerHTML=
+              '<div class="summary"><div class="summary-title"><span class="title">答题小结</span></div>'+
+              '<div class="info-wrap"><div class="grap-info"><span class="grade">0</span>分</div></div>'+
+              '<div class="answer-info"><div class="subtitle-wrap">已作答 1 题</div><div class="item-wrap">'+
+              '<span class="item-done">1</span></div></div></div>';
+          }
+        </script>
+      ''',
+    });
+    await _startWorksheet(tester);
+    await tester.enterText(find.byType(TextFormField), 'title only answer');
+    await _press(tester, '提交作答');
+    await _press(tester, '确认提交');
+    await _until(
+      tester,
+      () => find.textContaining('确定要提交本次作答吗').evaluate().isNotEmpty,
+      'U校园标题式确认',
+    );
+    expect(await _read(browser, 'window.submissions'), 0);
+    await _press(tester, '确认平台提示并提交');
+    await _until(
+      tester,
+      () => find.text('本次得分 0 分').evaluate().isNotEmpty,
+      'U校园答题成绩',
+    );
+    expect(find.text('已作答'), findsOneWidget);
+    expect(await _read(browser, 'window.given'), 'title only answer');
+    expect(await _read(browser, '[window.steps, window.submissions]'), [0, 1]);
+  });
+
+  testWidgets('统一作答 U校园先关闭课程信息提示，再显示未答完拦截', (tester) async {
+    final entry = Uri.https(
+      'ucontent.unipus.cn',
+      '/_explorationpc_default/pc.html',
+    );
+    final browser = await _open(tester, Site.unipus, entry, {
+      entry: '''
+        <div class="pc-header-task-activity">必修练习</div>
+        <div class="pc-body-tip"><span class="pc-body-tip-reuired">必修</span></div>
+        <div id="courseInfo" class="ant-modal-confirm system-info-cloud-modal">
+          <div class="ant-modal-confirm-content">本单元学习时间：无限制 是否必修：必修</div>
+          <div class="ant-modal-confirm-btns">
+            <button class="ant-btn ant-btn-primary system-info-cloud-ok-button"
+              onclick="this.closest('#courseInfo').remove(); window.dismissed++">我知道了</button>
+          </div>
+        </div>
+        <main class="question-abs-question">
+          <div class="question-common-abs-scoop fill-blank-reply">
+            <p>Complete this sentence.</p>
+            <span class="comp-abs-input input-user-answer input-can-focus"><input id="answer"></span>
+          </div>
+          <div class="btn-view"><button class="submit-btn">确定</button></div>
+        </main>
+        <div class="question-common-course-page"><a class="btn" onclick="showIncomplete()">提 交</a></div>
+        <script>
+          window.dismissed=0;
+          window.submissions=0;
+          function showIncomplete(){
+            document.body.insertAdjacentHTML('beforeend',
+              '<div id="incomplete" class="ant-modal-confirm system-info-cloud-modal">'+
+              '<div class="ant-modal-confirm-content">还有1道题没有作答，请完成后提交。</div>'+
+              '<div class="ant-modal-confirm-btns">'+
+              '<button class="ant-btn ant-btn-primary system-info-cloud-ok-button">我知道了</button></div></div>');
+          }
+        </script>
+      ''',
+    });
+    await _startWorksheet(tester);
+    await _until(
+      tester,
+      () => find.textContaining('Complete this sentence').evaluate().isNotEmpty,
+      'U校园题目',
+    );
+    expect(await _read(browser, 'window.dismissed'), 1);
+    await tester.enterText(find.byType(TextFormField), 'my U answer');
+    await _press(tester, '提交作答');
+    await _press(tester, '确认提交');
+    await _until(
+      tester,
+      () => find.textContaining('还有1道题没有作答').evaluate().isNotEmpty,
+      'U校园未答完提示',
+    );
+    expect(find.text('返回作答'), findsOneWidget);
+    expect(await _read(browser, 'window.submissions'), 0);
+    expect(
+      await _read(browser, 'document.querySelector("#incomplete") ? 1 : 0'),
+      1,
+    );
   });
 
   testWidgets('统一作答 Classviva 回显手填和 AI 草稿，核对后写入原站', (tester) async {
@@ -582,7 +758,8 @@ void registerWorksheetTests() {
     expect(await _read(browser, values), ['2', '']);
     await tester.tap(find.byTooltip('返回原站'));
     await tester.pumpAndSettle();
-    await _startWorksheet(tester);
+    await tester.tap(find.byTooltip('返回统一作答'));
+    await _until(tester, () => fields.evaluate().length == 2, '返回统一作答');
     expect(find.text('3'), findsOneWidget);
     expect(find.text('4'), findsOneWidget);
     await _write(tester, 2);
@@ -722,6 +899,7 @@ void registerWorksheetTests() {
         ),
       ),
     );
+    await _until(tester, () => created.isCompleted, '超星 WebView 初始化');
     final browser = await created.future;
     final saved = find.text('公布答案与作答次数');
     await _until(tester, () => saved.evaluate().isNotEmpty, '公布选项已保存');
@@ -1263,6 +1441,11 @@ void registerWorksheetTests() {
             itemsData: stems, options: rows, onSortEnd: window.nativeSort
           }};
           window.nativeOrder = () => rows.map(row => row.firstElementChild.textContent);
+          window.rotateWorksheetBinding = () => {
+            delete document.studyAlarmWorksheetTokens;
+            return ++window.rounds;
+          };
+          window.rounds = 0;
         </script>
       ''',
       },
@@ -1309,6 +1492,8 @@ WEBVTT
         'C',
       ]);
     }
+
+    expect(await _read(browser, 'window.rotateWorksheetBinding()'), 1);
 
     Future<void> askAi() async {
       final icon = find.byTooltip('AI 填答');

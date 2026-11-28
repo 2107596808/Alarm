@@ -654,6 +654,7 @@ void registerAnswerWebViewTests() {
         ),
       ),
     );
+    await _waitUntil(tester, () async => browser.isCompleted, '超星 WebView 初始化');
     final controller = await browser.future;
     final script = await rootBundle.loadString('assets/answer.js');
     Future<Object?> inspect(String operation) async {
@@ -691,9 +692,17 @@ void registerAnswerWebViewTests() {
           );
     }, '当前标签的测验和讲稿');
     final export = find.byTooltip('导出当前作业');
+    final actions = find.byTooltip('网页操作');
+    await _waitUntil(
+      tester,
+      () async =>
+          find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+          (export.evaluate().isNotEmpty || actions.evaluate().isNotEmpty),
+      '作业导出入口',
+    );
     if (export.evaluate().isEmpty) {
-      await tester.tap(find.byTooltip('网页操作'));
-      await tester.pumpAndSettle();
+      await tester.tap(actions);
+      await _waitFor(tester, find.text('导出当前作业'));
       await tester.tap(find.text('导出当前作业'));
     } else {
       await tester.tap(export);
@@ -836,6 +845,7 @@ void registerAnswerWebViewTests() {
         ),
       ),
     );
+    await _waitUntil(tester, () async => found.isCompleted, '超星 WebView 初始化');
     final browser = await found.future;
     final compact = find.byWidgetPredicate(
       (widget) => widget is IconButton && widget.tooltip == 'AI 填答',
@@ -1038,6 +1048,7 @@ void registerAnswerWebViewTests() {
         ),
       ),
     );
+    await _waitUntil(tester, () async => found.isCompleted, '超星 WebView 初始化');
     final browser = await found.future;
     final script = await rootBundle.loadString('assets/answer.js');
     Future<List?> collect() async {
@@ -1253,7 +1264,11 @@ chunk.m4s
           ),
         ),
       );
-      await browser.future;
+      await _waitUntil(
+        tester,
+        () async => browser.isCompleted,
+        '超星 WebView 初始化',
+      );
       final compact = find.byTooltip('AI 填答').hitTestable();
       final wide = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
       Finder button() => compact.evaluate().isEmpty ? wide : compact;
@@ -1705,7 +1720,8 @@ chunk.m4s
         ),
       ),
     );
-    final browser = await found.future.timeout(const Duration(seconds: 20));
+    await _waitUntil(tester, () async => found.isCompleted, '超星 WebView 初始化');
+    final browser = await found.future;
     Future<Object?> evaluate(String source) async =>
         parseWebValue(await browser.evaluateJavascript(source: source));
     Future<Object?> operate(
@@ -2019,7 +2035,8 @@ chunk.m4s
           ),
         ),
       );
-      return found.future.timeout(const Duration(seconds: 20));
+      await _waitUntil(tester, () async => found.isCompleted, '超星 WebView 初始化');
+      return found.future;
     }
 
     var browser = await open(chapter);
@@ -2178,6 +2195,7 @@ chunk.m4s
         ),
       ),
     );
+    await _waitUntil(tester, () async => found.isCompleted, '超星 WebView 初始化');
     final browser = await found.future;
     await _waitFor(tester, find.text('公布答案与作答次数'));
     expect(find.textContaining('由课程设置决定'), findsOneWidget);
@@ -2507,7 +2525,8 @@ chunk.m4s
         ),
       ),
     );
-    final browser = await created.future.timeout(const Duration(seconds: 20));
+    await _waitUntil(tester, () async => created.isCompleted, '超星 WebView 初始化');
+    final browser = await created.future;
     Future<Object?> evaluate(String source) async =>
         parseWebValue(await browser.evaluateJavascript(source: source));
     Future<Object?> operate(
@@ -3041,6 +3060,7 @@ chunk.m4s
         ),
       ),
     );
+    await _waitUntil(tester, () async => found.isCompleted, '超星 WebView 初始化');
     final browser = await found.future;
     final answerButton = find.widgetWithText(FilledButton, 'AI 填答');
     final compactButton = find.byTooltip('AI 填答');
@@ -3401,7 +3421,8 @@ chunk.m4s
         ),
       ),
     );
-    final browser = await found.future.timeout(const Duration(seconds: 20));
+    await _waitUntil(tester, () async => found.isCompleted, '超星 WebView 初始化');
+    final browser = await found.future;
     final script = await rootBundle.loadString('assets/answer.js');
     Future<List> collect({bool pinned = false}) async {
       final result = parseWebValue(
@@ -3551,7 +3572,8 @@ chunk.m4s
         ),
       ),
     );
-    final browser = await found.future.timeout(const Duration(seconds: 20));
+    await _waitUntil(tester, () async => found.isCompleted, '超星 WebView 初始化');
+    final browser = await found.future;
     await _waitUntil(
       tester,
       () async =>

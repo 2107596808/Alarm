@@ -16,6 +16,27 @@ void main() {
     'https://mooc1.chaoxing.com',
   );
 
+  test('字幕到达后会生成新的转写缓存键', () {
+    final captioned = QuestionMedia(
+      clip.kind,
+      clip.sources,
+      clip.captions,
+      clip.referrer,
+      cueText: '00:00:01.000 --> 00:00:02.000\nhello',
+    );
+    expect(captioned.key, isNot(clip.key));
+    expect(
+      QuestionMedia(
+        clip.kind,
+        clip.sources,
+        clip.captions,
+        clip.referrer,
+        cueText: captioned.cueText,
+      ).key,
+      captioned.key,
+    );
+  });
+
   test('U校园音频支持完整 206，串流片段必须匹配请求范围', () {
     final audio = Uri.https('ucontent.cdn.unipus.cn', '/exercise.mp3');
     const segment = (start: 10, length: 20);

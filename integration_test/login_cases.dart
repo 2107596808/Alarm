@@ -84,6 +84,10 @@ void registerLoginTests() {
         ),
       ),
     );
+    for (var attempt = 0; attempt < 200 && !created.isCompleted; attempt++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(created.isCompleted, isTrue, reason: '超星 WebView 初始化');
     final browser = await created.future;
     var ready = false;
     for (var attempt = 0; attempt < 200; attempt++) {

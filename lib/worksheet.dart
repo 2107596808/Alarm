@@ -24,8 +24,8 @@ class WorksheetDraft {
       selection = (row['selection'] as List?)?.cast<String>().toSet() ?? {};
 
   final Blank blank;
-  final String instance;
-  final bool _initialOnly;
+  String instance;
+  bool _initialOnly;
   String _originalText;
   Set<String>? _originalSelection;
   String text;
@@ -60,13 +60,30 @@ class WorksheetDraft {
         other.options.map((option) => option.key).toSet(),
       );
 
+  bool sameQuestion(WorksheetDraft other) =>
+      matches(other.blank) && blank.maxLength == other.blank.maxLength;
+
   bool sameSource(WorksheetDraft other) =>
       instance == other.instance &&
-      matches(other.blank) &&
-      blank.maxLength == other.blank.maxLength &&
+      sameQuestion(other) &&
       _initialOnly == other._initialOnly &&
       _originalText == other._originalText &&
       setEquals(_originalSelection, other._originalSelection);
+
+  void refreshSource(WorksheetDraft other) {
+    if (!sameQuestion(other)) {
+      throw ArgumentError.value(other, 'other', '不是同一道题');
+    }
+    instance = other.instance;
+    _initialOnly = other._initialOnly;
+    _originalText = other._originalText;
+    _originalSelection = other._originalSelection == null
+        ? null
+        : {...other._originalSelection!};
+    text = other.text;
+    selection = {...other.selection};
+    textRevision++;
+  }
 
   void resume(WorksheetDraft other) {
     text = other.text;
@@ -547,14 +564,12 @@ class _WorksheetViewState extends State<WorksheetView> {
       spans.add(
         WidgetSpan(
           alignment: PlaceholderAlignment.middle,
-          child: MediaQuery.withNoTextScaling(
-            child: _BlankNumber(
-              number: number,
-              answered: draft.answered,
-              onTap: widget.busy || widget.stale
-                  ? null
-                  : () => _jumpToBlank(draft),
-            ),
+          child: _BlankNumber(
+            number: number,
+            answered: draft.answered,
+            onTap: widget.busy || widget.stale
+                ? null
+                : () => _jumpToBlank(draft),
           ),
         ),
       );
@@ -756,9 +771,9 @@ class _BlankNumber extends StatelessWidget {
     final color = theme.colorScheme;
     final radius = BorderRadius.circular(6);
     final digit = ConstrainedBox(
-      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
         child: Center(
           widthFactor: 1,
           child: Text(

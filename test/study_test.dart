@@ -252,6 +252,67 @@ void main() {
     expect(restored.notices.first.detail, contains('待刷新'));
   });
 
+  test('作业删除、完成、过期和改期时同步撤下旧提醒', () {
+    final now = DateTime.utc(2026, 11, 19, 2);
+    Work work(DateTime due, {WorkState state = WorkState.pending}) => Work(
+      id: 'deadline',
+      site: Site.classviva,
+      title: '微积分',
+      course: '高等数学',
+      state: state,
+      due: due,
+    );
+    final first = work(now.add(const Duration(hours: 12)));
+    final data = StudyData()
+      ..updateWork(Site.classviva, [first], complete: true)
+      ..checkDeadlines(now);
+    final originalId = data.notices.single.id;
+    data.read.add(originalId);
+
+    final revised = work(now.add(const Duration(hours: 16)));
+    data
+      ..updateWork(Site.classviva, [revised], complete: true)
+      ..checkDeadlines(now);
+    expect(data.notices, hasLength(1));
+    expect(data.notices.single.id, isNot(originalId));
+    expect(data.notices.single.detail, contains(formatChina(revised.due!)));
+    expect(data.read, isEmpty);
+
+    data
+      ..updateWork(Site.classviva, [
+        work(revised.due!, state: WorkState.submitted),
+      ], complete: true)
+      ..checkDeadlines(now);
+    expect(data.notices, isEmpty);
+
+    data
+      ..updateWork(Site.classviva, [revised], complete: true)
+      ..checkDeadlines(now);
+    expect(data.notices, hasLength(1));
+    data
+      ..updateWork(Site.classviva, const [], complete: true)
+      ..checkDeadlines(now);
+    expect(data.work, isEmpty);
+    expect(data.notices, isEmpty);
+
+    data
+      ..updateWork(Site.classviva, [first], complete: true)
+      ..checkDeadlines(now)
+      ..checkDeadlines(first.due!.add(const Duration(minutes: 1)));
+    expect(data.notices, isEmpty);
+  });
+
+  test('中文午别可写在时间之后', () {
+    expect(
+      parseDeadline('2026年11月20日 3:30 下午'),
+      DateTime.utc(2026, 11, 20, 7, 30),
+    );
+    expect(
+      parseDeadline('2026年11月20日 3:30 p.m.'),
+      DateTime.utc(2026, 11, 20, 7, 30),
+    );
+  });
+
   test('Classviva 优先使用整份最高分和带时分的截止日期', () {
     final result = parseClassvivaQuiz(
       parse('''
@@ -1073,7 +1134,9 @@ class _TaskPointSite extends SiteHttp {
         '<div id="courseList"><a href="/visit/stucoursemiddle">英语</a></div>',
       '/visit/stucoursemiddle' =>
         '<a data-url="/mycourse/studentcourse"></a><input id="cpi" value="3">',
-      '/mycourse/studentcourse' => '''<div class="chapter_item" title="单元" onclick="toOld('11','33','22',0)"></div>''',
+      '/mycourse/studentcourse' =>
+        '<a class="chapter_item" title="单元" data-chapterid="33" '
+            'href="/mycourse/studentstudy?courseId=11&amp;clazzid=22">单元</a>',
       '/mycourse/transfer' => '<script>var utEnc = "fixture";</script>',
       '/mooc-ans/mycourse/studentstudyAjax' =>
         '<iframe id="mediaiframe" src="/knowledge/cards"></iframe>',
@@ -1083,7 +1146,7 @@ class _TaskPointSite extends SiteHttp {
         <iframe class="ans-work-module" module="work" data='{"workid":"44","jobid":"j1","mid":"m1"}'></iframe>
         <iframe class="ans-work-module" module="work" data='{"workid":"45","jobid":"j2","mid":"m2"}'></iframe>
         <iframe class="ans-work-module" module="work" data='{"workid":"46","mid":"m3"}'></iframe>
-        <iframe class="ans-work-module" module="work" data='{"workid":"47","jobid":"j4","mid":"m4"}'></iframe>
+        <iframe class="ans-work-module" module="work" data='{"workid":"47","jobid":"j4"}'></iframe>
         ''',
       '/mooc-ans/api/work' => switch (url.queryParameters['jobid']) {
         'j1' =>
