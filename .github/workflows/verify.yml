@@ -62,7 +62,8 @@ jobs:
       - name: Install Android SDK packages
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"'
       - run: flutter pub get --enforce-lockfile
-      - run: flutter build apk --release --no-pub
+      - run: flutter build apk --release
+      - run: git diff --exit-code -- pubspec.lock
       - name: Verify Android release version, ABIs and test signature
         shell: bash
         run: |
