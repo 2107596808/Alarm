@@ -71,7 +71,10 @@ Uint8List encodeAiConfig(
               'format': audio.format.value,
               'autoChunking': audio.autoChunking,
               'language': audio.mimoLanguage.name,
+              'mode': audio.mode.name,
+              'localModel': audio.localModel.name,
               if ((includeTranscriptionKey ?? includeApiKeys) &&
+                  audio.mode.usesRemote &&
                   !_usesAnswerService(audio.provider, audio.baseUrl))
                 'apiKey': audio.apiKey,
             },
@@ -196,6 +199,19 @@ TranscriptionSettings? _readTranscription(
   }
   final address = audio['baseUrl'];
   final model = audio['model'];
+  final mode = TranscriptionMode.fromValue(audio['mode']);
+  final localModel = LocalSpeechModel.fromValue(audio['localModel']);
+  if ((audio['mode'] != null && mode == null) ||
+      (audio['localModel'] != null && localModel == null)) {
+    throw const FormatException('配置文件中的本地转写设置无效。');
+  }
+  if (mode == TranscriptionMode.local) {
+    return TranscriptionSettings(
+      '',
+      mode: mode!,
+      localModel: localModel ?? LocalSpeechModel.tiny,
+    );
+  }
   final chunks = audio['autoChunking'];
   final format = TranscriptionFormat.fromValue(audio['format']);
   final provider = TranscriptionProvider.values
@@ -241,6 +257,8 @@ TranscriptionSettings? _readTranscription(
     autoChunking: chunks,
     provider: provider,
     mimoLanguage: language,
+    mode: mode ?? TranscriptionMode.remote,
+    localModel: localModel ?? LocalSpeechModel.tiny,
   );
 }
 

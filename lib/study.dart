@@ -79,6 +79,7 @@ class Work {
     this.url,
     this.stale = false,
     this.progress,
+    this.chapterTasks,
   });
 
   final String id;
@@ -94,6 +95,7 @@ class Work {
   final Uri? url;
   final bool stale;
   final ChapterProgress? progress;
+  final ChaoxingChapterTasks? chapterTasks;
 
   String get key => '${site.name}:$id';
   bool get incomplete =>
@@ -125,6 +127,7 @@ class Work {
     url: listing?.url ?? url,
     stale: true,
     progress: progress,
+    chapterTasks: listing?.chapterTasks ?? chapterTasks,
   );
 
   Map<String, dynamic> toJson() => {
@@ -140,6 +143,7 @@ class Work {
     if (gradeStatus != null) 'gradeStatus': gradeStatus!.name,
     'stale': stale,
     if (progress != null) 'progress': progress!.toJson(),
+    if (chapterTasks != null) 'chapterTasks': chapterTasks!.toJson(),
     if (site == Site.classviva || site == Site.unipus) 'url': url?.toString(),
   };
 
@@ -165,7 +169,45 @@ class Work {
     progress: data['progress'] is Map
         ? ChapterProgress.fromJson(data['progress'] as Map)
         : null,
+    chapterTasks: data['chapterTasks'] is Map
+        ? ChaoxingChapterTasks.fromJson(data['chapterTasks'] as Map)
+        : null,
   );
+}
+
+const lessonPeriodTimes = [
+  (start: '08:30', end: '09:15'),
+  (start: '09:20', end: '10:05'),
+  (start: '10:25', end: '11:10'),
+  (start: '11:15', end: '12:00'),
+  (start: '13:50', end: '14:35'),
+  (start: '14:40', end: '15:25'),
+  (start: '15:30', end: '16:15'),
+  (start: '16:30', end: '17:15'),
+  (start: '17:20', end: '18:05'),
+  (start: '18:30', end: '19:15'),
+  (start: '19:20', end: '20:05'),
+  (start: '20:10', end: '20:55'),
+];
+
+bool hasLessonPeriodTime(int period) =>
+    period > 0 && period <= lessonPeriodTimes.length;
+
+Iterable<({int start, int end})> lessonPeriodBlocks(
+  Iterable<int> periods,
+) sync* {
+  final ordered = periods.where(hasLessonPeriodTime).toSet().toList()..sort();
+  if (ordered.isEmpty) return;
+  var start = ordered.first;
+  var end = start;
+  for (final period in ordered.skip(1)) {
+    if (period != end + 1) {
+      yield (start: start, end: end);
+      start = period;
+    }
+    end = period;
+  }
+  yield (start: start, end: end);
 }
 
 class Lesson {
@@ -186,6 +228,14 @@ class Lesson {
   final List<int> periods;
   final String room;
   final String teacher;
+
+  String get timeLabel => lessonPeriodBlocks(periods)
+      .map(
+        (block) =>
+            '${lessonPeriodTimes[block.start - 1].start}–'
+            '${lessonPeriodTimes[block.end - 1].end}',
+      )
+      .join('、');
 
   String get slot => '$date ${periods.join('、')}节';
   String get fingerprint =>
@@ -737,11 +787,29 @@ String formatChina(DateTime value) {
   return '${local.month}月${local.day}日 ${two(local.hour)}:${two(local.minute)}';
 }
 
+enum ClassvivaLoginRoute {
+  automatic('自动选择'),
+  platform('Classviva 账号密码'),
+  campus('学校统一认证');
+
+  const ClassvivaLoginRoute(this.label);
+  final String label;
+
+  static ClassvivaLoginRoute fromValue(Object? value) =>
+      values.where((route) => route.name == value).firstOrNull ?? automatic;
+}
+
 class SiteCredentials {
-  const SiteCredentials(this.username, this.password, {this.autoLogin = true});
+  const SiteCredentials(
+    this.username,
+    this.password, {
+    this.autoLogin = true,
+    this.classvivaRoute = ClassvivaLoginRoute.automatic,
+  });
   final String username;
   final String password;
   final bool autoLogin;
+  final ClassvivaLoginRoute classvivaRoute;
 }
 
 enum ReasoningLevel {
@@ -789,6 +857,32 @@ enum MimoAsrLanguage {
   final String label;
 }
 
+enum TranscriptionMode {
+  remote('仅远程'),
+  fallback('远程优先，失败时用本地'),
+  local('仅本地');
+
+  const TranscriptionMode(this.label);
+  final String label;
+
+  bool get usesRemote => this != local;
+  bool get usesLocal => this != remote;
+
+  static TranscriptionMode? fromValue(Object? value) =>
+      values.where((mode) => mode.name == value).firstOrNull;
+}
+
+enum LocalSpeechModel {
+  tiny('Whisper Tiny · 轻量'),
+  base('Whisper Base · 较高精度');
+
+  const LocalSpeechModel(this.label);
+  final String label;
+
+  static LocalSpeechModel? fromValue(Object? value) =>
+      values.where((model) => model.name == value).firstOrNull;
+}
+
 class TranscriptionSettings {
   const TranscriptionSettings(
     this.model, {
@@ -797,6 +891,8 @@ class TranscriptionSettings {
     this.format = TranscriptionFormat.json,
     this.provider = TranscriptionProvider.compatible,
     this.mimoLanguage = MimoAsrLanguage.auto,
+    this.mode = TranscriptionMode.remote,
+    this.localModel = LocalSpeechModel.tiny,
     bool? autoChunking,
   }) : autoChunking =
            autoChunking ?? (format == TranscriptionFormat.diarizedJson);
@@ -808,8 +904,11 @@ class TranscriptionSettings {
   final bool autoChunking;
   final TranscriptionProvider provider;
   final MimoAsrLanguage mimoLanguage;
+  final TranscriptionMode mode;
+  final LocalSpeechModel localModel;
 
   bool get wantsSpeakers =>
+      mode.usesRemote &&
       provider == TranscriptionProvider.compatible &&
       format == TranscriptionFormat.diarizedJson;
 }
@@ -863,7 +962,27 @@ class StudyStore {
 
   MaterialLibrary get materials => MaterialLibrary(directory);
 
-  Future<StudyData> open() async {
+  File _localSettingsFile(String name) {
+    if (!RegExp(r'^[a-z-]{1,36}$').hasMatch(name)) {
+      throw ArgumentError.value(name, 'name');
+    }
+    return File('${directory.path}/settings-$name.json');
+  }
+
+  Future<Object?> readLocalSettings(String name) async {
+    final file = _localSettingsFile(name);
+    if (!await file.exists()) return null;
+    return jsonDecode(await file.readAsString());
+  }
+
+  Future<void> saveLocalSettings(String name, Object? settings) async {
+    final file = _localSettingsFile(name);
+    final temporary = File('${file.path}.tmp');
+    await temporary.writeAsString(jsonEncode(settings), flush: true);
+    await temporary.rename(file.path);
+  }
+
+  Future<StudyData> open({bool recoverCorruption = true}) async {
     directory = supportDirectory ?? await getApplicationSupportDirectory();
     await directory.create(recursive: true);
     final file = File('${directory.path}/study.json');
@@ -891,10 +1010,13 @@ class StudyStore {
         chapterLinks: links,
       );
     } on FormatException {
+      if (!recoverCorruption) rethrow;
       return _recoverSnapshot(file);
     } on TypeError {
+      if (!recoverCorruption) rethrow;
       return _recoverSnapshot(file);
     } on ArgumentError {
+      if (!recoverCorruption) rethrow;
       return _recoverSnapshot(file);
     }
   }
@@ -940,6 +1062,9 @@ class StudyStore {
       data[0] as String,
       data[1] as String,
       autoLogin: data.length < 3 || data[2] != false,
+      classvivaRoute: ClassvivaLoginRoute.fromValue(
+        data.length > 3 ? data[3] : null,
+      ),
     );
   }
 
@@ -953,6 +1078,7 @@ class StudyStore {
               credentials.username,
               credentials.password,
               credentials.autoLogin,
+              if (site == Site.classviva) credentials.classvivaRoute.name,
             ]),
     );
   }
@@ -965,6 +1091,14 @@ class StudyStore {
 
   Future<void> saveUnipusMicrophonePermission(bool allowed) =>
       _writeSecret(_unipusMicrophoneKey, allowed ? 'allowed' : null);
+
+  String get _startupUpdateKey => '${storageKeyPrefix}updates.checkOnStartup';
+
+  Future<bool> autoCheckUpdates() async =>
+      await _readSecret(_startupUpdateKey) != 'false';
+
+  Future<void> saveAutoCheckUpdates(bool enabled) =>
+      _writeSecret(_startupUpdateKey, enabled ? null : 'false');
 
   Future<List> sessionCookies() async {
     final stored = await _readSecret(_sessionKey);
@@ -991,7 +1125,10 @@ class StudyStore {
   Future<AiSettings?> aiSettings() async {
     final stored = await _readSecret('${storageKeyPrefix}ai.settings');
     if (stored == null) return null;
-    final data = jsonDecode(stored) as List;
+    return decodeStoredAiSettings(jsonDecode(stored) as List);
+  }
+
+  static AiSettings decodeStoredAiSettings(List data) {
     final audio = data.length > 5 ? data[5] : null;
     return AiSettings(
       data[0] as String,
@@ -1008,6 +1145,12 @@ class StudyStore {
                   TranscriptionFormat.fromValue(audio['format']) ??
                   TranscriptionFormat.diarizedJson,
               autoChunking: audio['autoChunking'] as bool?,
+              mode:
+                  TranscriptionMode.fromValue(audio['mode']) ??
+                  TranscriptionMode.remote,
+              localModel:
+                  LocalSpeechModel.fromValue(audio['localModel']) ??
+                  LocalSpeechModel.tiny,
               provider:
                   TranscriptionProvider.values
                       .where((provider) => provider.name == audio['provider'])
@@ -1027,26 +1170,28 @@ class StudyStore {
     final key = '${storageKeyPrefix}ai.settings';
     await _writeSecret(
       key,
-      settings == null
-          ? null
-          : jsonEncode([
-              settings.baseUrl,
-              settings.model,
-              settings.apiKey,
-              settings.vision,
-              settings.reasoning?.value,
-              if (settings.transcription case final audio?)
-                {
-                  'model': audio.model,
-                  'url': audio.baseUrl,
-                  'key': audio.apiKey,
-                  'format': audio.format.value,
-                  'autoChunking': audio.autoChunking,
-                  'provider': audio.provider.name,
-                  if (audio.provider == TranscriptionProvider.mimo)
-                    'language': audio.mimoLanguage.name,
-                },
-            ]),
+      settings == null ? null : jsonEncode(encodeStoredAiSettings(settings)),
     );
   }
+
+  static List<Object?> encodeStoredAiSettings(AiSettings settings) => [
+    settings.baseUrl,
+    settings.model,
+    settings.apiKey,
+    settings.vision,
+    settings.reasoning?.value,
+    if (settings.transcription case final audio?)
+      {
+        'model': audio.model,
+        'url': audio.baseUrl,
+        'key': audio.apiKey,
+        'format': audio.format.value,
+        'autoChunking': audio.autoChunking,
+        'provider': audio.provider.name,
+        'mode': audio.mode.name,
+        'localModel': audio.localModel.name,
+        if (audio.provider == TranscriptionProvider.mimo)
+          'language': audio.mimoLanguage.name,
+      },
+  ];
 }

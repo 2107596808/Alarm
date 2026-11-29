@@ -7,6 +7,11 @@
   <header><h1>学习提醒</h1><button id="refresh" type="button">同步</button></header>
   <section><h2>课表变动</h2><p id="schedule-status" role="status"></p><ul id="changes"></ul></section>
   <section><h2>Classviva 作业</h2><p id="quiz-status" role="status"></p><ul id="quizzes"></ul></section>
+  <section><h2>学习台快照</h2>
+    <label>导入作业提醒 <input id="snapshot-file" type="file" accept="application/json,.json"></label>
+    <button id="snapshot-clear" type="button" hidden>清除快照</button>
+    <p id="snapshot-status" role="status"></p><ul id="snapshot-tasks"></ul>
+  </section>
 </main>
 <script type="module" src="reminders.js"></script>
 </html>

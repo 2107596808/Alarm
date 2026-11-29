@@ -3,8 +3,10 @@ import 'dart:io' show SocketException;
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import 'android_background_sync.dart';
 import 'app_update.dart';
 import 'chaoxing.dart';
 import 'school_browser.dart';
@@ -13,26 +15,96 @@ import 'school_login.dart';
 import 'settings.dart';
 import 'sites.dart';
 import 'study.dart';
+import 'study_appearance.dart';
+import 'study_profiles.dart';
+import 'study_tools.dart';
 import 'study_ui.dart';
+import 'sync_diagnostics.dart';
+import 'system_reminders.dart';
+import 'timetable.dart';
 import 'unipus.dart';
 import 'update_dialog.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const StudyApp());
+  StudyProfiles? profiles;
+  try {
+    profiles = await StudyProfiles.open();
+  } catch (_) {}
+  AppearanceStore? appearanceStore;
+  var appearance = const StudyAppearance();
+  try {
+    appearanceStore = await AppearanceStore.open();
+    appearance = await appearanceStore.read();
+  } catch (_) {}
+  runApp(
+    StudyApp(
+      appearance: appearance,
+      appearanceStore: appearanceStore,
+      home: StudyHome(
+        updater: AppUpdater.supported ? AppUpdater() : null,
+        profiles: profiles,
+        store: profiles?.store(profiles.active),
+        systemServices: AppUpdater.supported,
+      ),
+    ),
+  );
 }
 
-class StudyApp extends StatelessWidget {
-  const StudyApp({super.key, this.home = const StudyHome()});
+@pragma('vm:entry-point')
+Future<void> studyBackgroundSync() => runAndroidBackgroundSync();
+
+class StudyApp extends StatefulWidget {
+  const StudyApp({
+    super.key,
+    this.home = const StudyHome(),
+    this.appearance = const StudyAppearance(),
+    this.appearanceStore,
+  });
 
   final StudyHome home;
+  final StudyAppearance appearance;
+  final AppearanceStore? appearanceStore;
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: '学习台',
-    debugShowCheckedModeBanner: false,
-    theme: studyTheme(),
-    home: home,
+  State<StudyApp> createState() => _StudyAppState();
+}
+
+class _StudyAppState extends State<StudyApp> {
+  late StudyAppearance _appearance = widget.appearance;
+
+  Future<void> _changeAppearance(StudyAppearance appearance) async {
+    await widget.appearanceStore?.write(appearance);
+    if (mounted) setState(() => _appearance = appearance);
+  }
+
+  @override
+  Widget build(BuildContext context) => AppearanceScope(
+    value: _appearance,
+    onChanged: _changeAppearance,
+    child: MaterialApp(
+      title: '学习台',
+      debugShowCheckedModeBanner: false,
+      themeMode: _appearance.mode,
+      theme: studyTheme(palette: _appearance.palette),
+      darkTheme: studyTheme(
+        palette: _appearance.palette,
+        brightness: Brightness.dark,
+      ),
+      builder: (context, child) {
+        final colors = Theme.of(context).colorScheme;
+        final overlay = colors.brightness == Brightness.dark
+            ? SystemUiOverlayStyle.light
+            : SystemUiOverlayStyle.dark;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlay.copyWith(
+            systemNavigationBarColor: colors.surfaceContainerLowest,
+          ),
+          child: child!,
+        );
+      },
+      home: widget.home,
+    ),
   );
 }
 
@@ -91,6 +163,9 @@ class StudyHome extends StatefulWidget {
   const StudyHome({
     super.key,
     this.store,
+    this.updater,
+    this.profiles,
+    this.systemServices = false,
     this.siteClient = SiteHttp.new,
     this.unipusReader = const UnipusReader(),
     this.interceptBrowserRequest,
@@ -99,6 +174,9 @@ class StudyHome extends StatefulWidget {
   });
 
   final StudyStore? store;
+  final AppUpdater? updater;
+  final StudyProfiles? profiles;
+  final bool systemServices;
   final SiteHttp Function(Site, ReadCookies, WriteCookies) siteClient;
   final UnipusReader unipusReader;
   final Duration syncTimeout;
@@ -114,10 +192,20 @@ class _SiteRefresh {
   _SiteRefresh(this.target);
 
   final Work? target;
+  final clock = Stopwatch()..start();
   late final Future<void> result;
   SiteHttp? client;
   bool cancelled = false;
   String stage = '读取原站数据';
+  SyncOutcome outcome = SyncOutcome.success;
+  String? failedStage;
+
+  void fail(SyncOutcome reason) {
+    if (outcome == SyncOutcome.success || reason == SyncOutcome.timeout) {
+      outcome = reason;
+      failedStage = stage;
+    }
+  }
 
   void cancel() {
     if (cancelled) return;
@@ -130,10 +218,13 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   static const _freshFor = Duration(minutes: 5);
   static const _retryAfter = Duration(minutes: 2);
   late final store = widget.store ?? StudyStore();
+  late final _reminders = SystemReminders(store);
+  Timer? _backgroundRefresh;
   final inFlight = <Site, _SiteRefresh>{};
   final refreshQueued = <Site, Map<String?, Work?>>{};
   final lastFullAttempt = <Site, DateTime>{};
   final messages = <Site, String>{};
+  final _syncRecords = <Site, SyncRecord>{};
   StudyData data = StudyData();
   SchoolSession? session;
   SchoolLogin? login;
@@ -148,6 +239,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   final syncPaused = <Site>{};
   String? startupError;
   String? lastOpenedChapter;
+  Future<UpdateCheck?>? _startupUpdateCheck;
+  bool _updateDialogOpen = false;
+  bool _toolsOpen = false;
 
   Set<Site> get running => inFlight.keys.toSet();
 
@@ -156,12 +250,19 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(start());
+    if (widget.updater != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_updateDialogOpen) unawaited(_checkUpdatesOnStartup());
+      });
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _catalogSearch.dispose();
+    _backgroundRefresh?.cancel();
+    _reminders.dispose();
     for (final run in inFlight.values) {
       run.cancel();
     }
@@ -186,15 +287,65 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     return AppExitResponse.exit;
   }
 
+  Future<void> _checkUpdatesOnStartup() async {
+    final check = () async {
+      try {
+        if (await store.autoCheckUpdates() && mounted) {
+          return await widget.updater!.checkStatus();
+        }
+      } catch (_) {}
+      return null;
+    }();
+    _startupUpdateCheck = check;
+    final result = await check;
+    _startupUpdateCheck = null;
+    if (!mounted || _updateDialogOpen || result == null) return;
+    if (result.available != null && result.error == null) {
+      await _showUpdate(initialCheck: Future.value(result));
+    }
+  }
+
+  Future<void> _showUpdate({Future<UpdateCheck?>? initialCheck}) async {
+    if (_updateDialogOpen) return;
+    final check = initialCheck ?? _startupUpdateCheck;
+    _updateDialogOpen = true;
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => UpdateDialog(
+          updater: widget.updater,
+          store: store,
+          initialCheck: check,
+          beforeRestart: () async {
+            await session?.checkpoint();
+            if (ready) await store.save(data);
+          },
+        ),
+      );
+    } finally {
+      _updateDialogOpen = false;
+    }
+  }
+
   Future<void> start() async {
     try {
       final snapshot = await store.open();
+      if (!mounted) return;
+      if (widget.systemServices) {
+        try {
+          if (await consumeAndroidBackgroundSync(snapshot)) {
+            await store.save(snapshot);
+          }
+        } catch (_) {}
+      }
       if (!mounted) return;
       setState(() => data = snapshot);
       session = await SchoolSession.open(store.directory, store: store);
       login = SchoolLogin(store, session: session);
       if (!mounted) return;
       setState(() => ready = true);
+      unawaited(_refreshSystemReminders());
       await _refreshDue();
     } catch (error, stack) {
       debugPrint('StudyHome startup: ${error.runtimeType}\n$stack');
@@ -209,6 +360,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshDue() async {
+    if (_toolsOpen) return;
     final now = DateTime.now();
     final count = data.notices.length;
     setState(() => data.checkDeadlines(now));
@@ -224,8 +376,28 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     ]);
   }
 
+  Future<void> _refreshSystemReminders() async {
+    if (!widget.systemServices) return;
+    await _reminders.refresh(data);
+    if (!mounted) return;
+    _backgroundRefresh?.cancel();
+    if (!AppUpdater.supported) return;
+    try {
+      final preferences = await _reminders.load();
+      if (!mounted) return;
+      await scheduleAndroidBackgroundSync(preferences.backgroundSync);
+      if (preferences.backgroundSync && mounted) {
+        _backgroundRefresh = Timer(const Duration(minutes: 15), () async {
+          if (!mounted) return;
+          await _refreshDue();
+          if (mounted) unawaited(_refreshSystemReminders());
+        });
+      }
+    } catch (_) {}
+  }
+
   Future<void> sync([Site? only, Work? target]) async {
-    if (!mounted || !ready) return;
+    if (!mounted || !ready || _toolsOpen) return;
     final queue = only == null ? Site.values : [only];
     final operations = <Future<void>>[];
     setState(() {
@@ -243,12 +415,46 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     await Future.wait(operations);
   }
 
+  Future<void> _showStudyTools() async {
+    if (!ready || _toolsOpen || running.isNotEmpty) return;
+    _toolsOpen = true;
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => StudyToolsPage(
+            store: store,
+            data: () => data,
+            session: session,
+            reminders: _reminders,
+            refreshReminders: _refreshSystemReminders,
+            profiles: widget.profiles,
+            onRestored: (snapshot) {
+              if (!mounted) return;
+              setState(() {
+                data = snapshot;
+                selectedWeek = null;
+                messages.clear();
+                _syncRecords.clear();
+                lastFullAttempt.clear();
+                login = SchoolLogin(store, session: session!);
+              });
+              unawaited(_refreshSystemReminders());
+            },
+          ),
+        ),
+      );
+    } finally {
+      _toolsOpen = false;
+    }
+  }
+
   Future<void> refreshSite(Site site, _SiteRefresh run) async {
     try {
       await syncSite(site, DateTime.now(), run).timeout(
         run.target == null ? widget.syncTimeout : widget.targetSyncTimeout,
         onTimeout: () {
           if (run.cancelled) return;
+          run.fail(SyncOutcome.timeout);
           run.cancel();
           if (mounted) {
             setState(() {
@@ -262,6 +468,14 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     } finally {
       if (mounted && identical(inFlight[site], run)) {
         setState(() {
+          run.clock.stop();
+          _syncRecords[site] = SyncRecord(
+            DateTime.now(),
+            run.clock.elapsed,
+            run.failedStage ?? run.stage,
+            run.outcome,
+            run.target != null,
+          );
           inFlight.remove(site);
         });
         _resumeRefresh(site);
@@ -366,6 +580,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
               (item) => item.site == site && (target == null || inScope(item)),
             );
         final complete = result.failures == 0 && !emptyChapterResult;
+        if (!complete) run.fail(SyncOutcome.partial);
         if (site == Site.gdut) {
           data.updateTimetable(result.timetable!, now);
         } else {
@@ -398,6 +613,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       });
     } catch (error) {
       if (mounted && !run.cancelled) {
+        run.fail(switch (error) {
+          SiteProblem(login: true) => SyncOutcome.login,
+          TimeoutException() => SyncOutcome.timeout,
+          SocketException() => SyncOutcome.network,
+          _ => SyncOutcome.unknown,
+        });
         setState(() {
           if (site != Site.gdut) {
             data.updateWork(
@@ -426,6 +647,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           );
         } catch (_) {
           if (mounted && !run.cancelled) {
+            run.fail(SyncOutcome.storage);
             setState(() => messages[site] = '本次登录状态未能保存，请检查系统凭据存储。');
           }
         }
@@ -438,7 +660,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       added += data.notices.length - before;
     });
     run.stage = '保存本地快照';
-    await persist();
+    await persist(onFailure: () => run.fail(SyncOutcome.storage));
     if (mounted && !run.cancelled && added > 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -463,10 +685,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     return priority;
   }
 
-  Future<void> persist() async {
+  Future<void> persist({VoidCallback? onFailure}) async {
     try {
       await store.save(data);
+      if (mounted && widget.systemServices) unawaited(_reminders.refresh(data));
     } catch (_) {
+      onFailure?.call();
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('本地快照保存失败。')));
@@ -799,6 +1023,19 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                     Expanded(
                       child: LayoutBuilder(
                         builder: (context, content) {
+                          final calendar = data.timetable;
+                          if (shelf == Shelf.timetable &&
+                              calendar != null &&
+                              calendar.weeks.isNotEmpty) {
+                            return TimetablePage(
+                              timetable: calendar,
+                              selectedWeek: selectedWeek,
+                              onWeekChanged: (week) =>
+                                  setState(() => selectedWeek = week),
+                              now: DateTime.now(),
+                              desktop: desktop,
+                            );
+                          }
                           final wideContent =
                               desktop && content.maxWidth >= 860;
                           return SingleChildScrollView(
@@ -816,7 +1053,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                 ),
                                 child: switch (shelf) {
                                   Shelf.home => overview(wideContent),
-                                  Shelf.timetable => timetable(wideContent),
+                                  Shelf.timetable => emptyTimetable(),
                                   Shelf.work => workList(),
                                   Shelf.catalog => unifiedCatalog(),
                                   Shelf.platforms => PlatformsPage(
@@ -829,6 +1066,17 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                     onOpen: openSite,
                                     onLogin: _showPlatformLogin,
                                     onSync: sync,
+                                    onTools: _showStudyTools,
+                                    onDiagnostics: () =>
+                                        Navigator.of(context).push<void>(
+                                          MaterialPageRoute(
+                                            builder: (_) => SyncDiagnosticsPage(
+                                              data: data,
+                                              records: Map.of(_syncRecords),
+                                              retry: sync,
+                                            ),
+                                          ),
+                                        ),
                                   ),
                                   Shelf.ai => AiPage(store: store),
                                 },
@@ -936,20 +1184,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            if (AppUpdater.supported)
+            const AppearanceButton(),
+            if (widget.updater != null)
               IconButton(
                 tooltip: '检查更新',
                 icon: const Icon(Icons.system_update_alt_rounded),
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  barrierDismissible: false,
-                  builder: (_) => UpdateDialog(
-                    beforeRestart: () async {
-                      await session?.checkpoint();
-                      if (ready) await store.save(data);
-                    },
-                  ),
-                ),
+                onPressed: _showUpdate,
               ),
             IconButton(
               onPressed: showNotices,
@@ -1149,9 +1389,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final foreground = urgent ? const Color(0xff7d480d) : colors.primary;
+    final warning = studyWarningColors(colors.brightness);
+    final foreground = urgent ? warning.foreground : colors.primary;
     return Material(
-      color: urgent ? const Color(0xfffff0d7) : colors.surfaceContainerLow,
+      color: urgent ? warning.background : colors.surfaceContainerLow,
       borderRadius: BorderRadius.circular(14),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
@@ -1184,12 +1425,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     );
   }
 
-  Widget timetable(bool wide) {
-    final theme = Theme.of(context);
-    final now = DateTime.now();
-    final calendar = data.timetable;
-    if (calendar == null || calendar.weeks.isEmpty) {
-      return section('广工教务', Icons.calendar_view_week_outlined, [
+  Widget emptyTimetable() =>
+      section('广工教务', Icons.calendar_view_week_outlined, [
         empty('连接广工教务，读取本周及接下来三周的安排。'),
         Align(
           alignment: Alignment.centerLeft,
@@ -1199,118 +1436,6 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           ),
         ),
       ]);
-    }
-    final available = calendar.weeks.keys.toList()..sort();
-    final current = calendar.weekOn(now);
-    final fallback =
-        current ??
-        (calendar.weeks.containsKey(calendar.currentWeek)
-            ? calendar.currentWeek
-            : available.first);
-    final week = available.contains(selectedWeek) ? selectedWeek! : fallback;
-    final position = available.indexOf(week);
-    final selected = calendar.weeks[week]!;
-    final today = chinaTime(now).toIso8601String().substring(0, 10);
-    const labels = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Panel(
-          child: Wrap(
-            spacing: 18,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                calendar.label,
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton.outlined(
-                    tooltip: '上一周',
-                    onPressed: position == 0
-                        ? null
-                        : () => setState(
-                            () => selectedWeek = available[position - 1],
-                          ),
-                    icon: const Icon(Icons.chevron_left_rounded),
-                  ),
-                  Flexible(
-                    child: SizedBox(
-                      width: 160,
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<int>(
-                          value: week,
-                          isExpanded: true,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          onChanged: (value) =>
-                              setState(() => selectedWeek = value),
-                          items: [
-                            for (final index in available)
-                              DropdownMenuItem(
-                                value: index,
-                                child: Text(
-                                  '第 $index 周${index == current ? ' · 本周' : ''}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  IconButton.outlined(
-                    tooltip: '下一周',
-                    onPressed: position == available.length - 1
-                        ? null
-                        : () => setState(
-                            () => selectedWeek = available[position + 1],
-                          ),
-                    icon: const Icon(Icons.chevron_right_rounded),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        LayoutBuilder(
-          builder: (context, box) => Wrap(
-            spacing: 16,
-            runSpacing: 14,
-            children: [
-              for (final (index, day) in selected.days.indexed)
-                SizedBox(
-                  width: wide ? (box.maxWidth - 16) / 2 : box.maxWidth,
-                  child: section(
-                    '${labels[index]} · ${day.substring(5)}',
-                    Icons.event_outlined,
-                    selected.lessons.any((lesson) => lesson.date == day)
-                        ? selected.lessons
-                              .where((lesson) => lesson.date == day)
-                              .map(lessonTile)
-                              .toList()
-                        : [empty('无课')],
-                    action: day == today
-                        ? StudyTag(
-                            '今天',
-                            background: theme.colorScheme.primaryContainer,
-                            foreground: theme.colorScheme.onPrimaryContainer,
-                          )
-                        : null,
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
 
   Widget workList() {
     final now = DateTime.now();
@@ -1554,6 +1679,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           StudyTag('${lesson.periods.join('、')}节'),
+          if (lesson.timeLabel.isNotEmpty) Text(lesson.timeLabel),
           for (final text in [lesson.room, lesson.teacher])
             if (text.isNotEmpty) Text(text),
         ],
@@ -1568,13 +1694,19 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     final expired = work.needsAttention && data.isExpired(work, now);
     final positive =
         work.full || work.state == WorkState.submitted && !work.below;
-    final (background, foreground) = expired || work.state == WorkState.closed
-        ? (colors.errorContainer, colors.onErrorContainer)
+    final tone = expired || work.state == WorkState.closed
+        ? (
+            background: colors.errorContainer,
+            foreground: colors.onErrorContainer,
+          )
         : dueSoon || work.needsAttention
-        ? (const Color(0xfffff0d7), const Color(0xff75430d))
+        ? studyWarningColors(colors.brightness)
         : positive
-        ? (colors.primaryContainer, colors.onPrimaryContainer)
-        : (null, null);
+        ? (
+            background: colors.primaryContainer,
+            foreground: colors.onPrimaryContainer,
+          )
+        : (background: null, foreground: null);
     return DefaultTextStyle.merge(
       style: theme.textTheme.bodySmall?.copyWith(
         color: colors.onSurfaceVariant,
@@ -1590,14 +1722,21 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                 : dueSoon
                 ? '临期 · ${work.status}'
                 : work.status,
-            background: background,
-            foreground: foreground,
+            background: tone.background,
+            foreground: tone.foreground,
           ),
           Text(data.deadlineLabel(work, now)),
           if (work.score != null && work.maximum != null)
             Text('${work.score}/${work.maximum} 分'),
           if (work.stale) const StudyTag('待刷新'),
+          if (workSyncExplanation(data, work, now) case final reason?)
+            Tooltip(
+              message: reason,
+              triggerMode: TooltipTriggerMode.tap,
+              child: const Icon(Icons.info_outline, size: 16),
+            ),
           if (work.progress case final progress?) Text(progress.label),
+          if (work.chapterTasks case final tasks?) StudyTag(tasks.label),
         ],
       ),
     );

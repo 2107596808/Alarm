@@ -61,6 +61,7 @@ class SchoolLogin {
     Set<String> prepared = const {},
     bool fillOnly = false,
     Uri? expectedPage,
+    ClassvivaLoginRoute? route,
   }) async {
     final script = await _script;
     final arguments = jsonEncode({
@@ -70,6 +71,8 @@ class SchoolLogin {
       'submitted': submitted.toList(),
       'prepared': prepared.toList(),
       'fillOnly': fillOnly,
+      if (site == Site.classviva)
+        'classvivaRoute': (route ?? account.classvivaRoute).name,
       if (expectedPage != null)
         'expectedPage': '${expectedPage.origin}${expectedPage.path}',
     });
@@ -107,6 +110,7 @@ class SchoolLogin {
         if (challenge != null &&
             challenge.account.username == account.username &&
             challenge.account.password == account.password &&
+            challenge.account.classvivaRoute == account.classvivaRoute &&
             challenge.until.isAfter(DateTime.now())) {
           if (browser != null) await fill(site, browser);
           return const LoginResult(
@@ -117,7 +121,8 @@ class SchoolLogin {
         }
         if (previous != null &&
             previous.account.username == account.username &&
-            previous.account.password == account.password) {
+            previous.account.password == account.password &&
+            previous.account.classvivaRoute == account.classvivaRoute) {
           if (browser != null) await fill(site, browser);
           return previous.result;
         }
@@ -292,6 +297,7 @@ class SchoolLogin {
   ) async {
     final submitted = <String>{};
     final prepared = <String>{};
+    var route = account.classvivaRoute;
     Uri? previousContent;
     final timer = Stopwatch()..start();
     while (timer.elapsed < const Duration(seconds: 40)) {
@@ -333,6 +339,7 @@ class SchoolLogin {
           submitted,
           prepared: prepared,
           expectedPage: url,
+          route: route,
         );
         final state = result['state'];
         if (state == 'prepared') {
@@ -352,6 +359,21 @@ class SchoolLogin {
             verification: true,
           );
         } else if (state == 'failed') {
+          if (site == Site.classviva &&
+              route == ClassvivaLoginRoute.automatic &&
+              url.host == 'sso.hkust-gz.edu.cn' &&
+              result['allowPlatformFallback'] == true) {
+            route = ClassvivaLoginRoute.platform;
+            await browser
+                .loadUrl(
+                  urlRequest: URLRequest(
+                    url: WebUri('https://$classvivaHost/login/index.php'),
+                  ),
+                )
+                .timeout(_nativeTimeout);
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+            continue;
+          }
           return _invalidCredentials;
         } else if (state == 'unsupported') {
           return const LoginResult(

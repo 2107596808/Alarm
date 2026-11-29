@@ -43,6 +43,42 @@ Blank field({
 );
 
 void main() {
+  test('超星整章完成只认目录的勾，不把零计数、复习或测验状态当作完成', () {
+    ChaoxingChapterTasks? read(String html) =>
+        ChaoxingChapterTasks.fromDirectoryRow(
+          parse('<div id="row">$html</div>').getElementById('row'),
+        );
+    final completed = read('<span class="icon_Completed prevTips"></span>');
+    expect(completed?.completed, isTrue);
+    expect(
+      read('<div class="catalog_state icon_yiwanc"></div>')?.completed,
+      isTrue,
+    );
+    expect(read('<input class="jobUnfinishCount" value="0">'), isNull);
+    expect(read('<span class="testTit_status">已完成</span>'), isNull);
+    expect(
+      read('<span class="catalog_points_review prevTips"></span>')?.preview,
+      isTrue,
+    );
+    final pending = read('''
+      <input class="knowledgeJobCount" value="3">
+      <div class="catalog_state icon_yiwanc"></div>
+    ''');
+    expect(pending?.remaining, 3);
+    expect(pending?.completed, isFalse);
+    final quiz = Work(
+      id: '22:33:44:1',
+      site: Site.chaoxing,
+      title: '章节测验',
+      course: '英语',
+      state: WorkState.submitted,
+      chapterTasks: pending,
+    );
+    final restored = Work.fromJson(quiz.toJson());
+    expect(restored.state, WorkState.submitted);
+    expect(restored.chapterTasks?.label, '章节还有 3 个待完成任务点');
+  });
+
   test('五次包含首次；历史作答序号不被当作完整的剩余次数', () {
     final progress = ChapterProgress.fromDocument(
       parse('''

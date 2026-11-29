@@ -38,6 +38,8 @@ class PlatformBackup {
               'username': entry.value.username,
               'password': entry.value.password,
               'autoLogin': entry.value.autoLogin,
+              if (entry.key == Site.classviva)
+                'classvivaRoute': entry.value.classvivaRoute.name,
             },
         },
         'sessions': [
@@ -80,6 +82,11 @@ class PlatformBackup {
             name,
             password,
             autoLogin: autoLogin,
+            classvivaRoute: site == Site.classviva
+                ? ClassvivaLoginRoute.fromValue(
+                    (row.value as Map)['classvivaRoute'],
+                  )
+                : ClassvivaLoginRoute.automatic,
           );
         } else {
           throw invalid;

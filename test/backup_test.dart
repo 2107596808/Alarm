@@ -104,9 +104,18 @@ void main() {
         'test-password',
         autoLogin: false,
       ),
+      Site.classviva: const SiteCredentials(
+        'math-account',
+        'test-password',
+        classvivaRoute: ClassvivaLoginRoute.platform,
+      ),
     }, cookies);
     final result = PlatformBackup.decode(document.encode());
     expect(result.accounts[Site.gdut]?.autoLogin, isFalse);
+    expect(
+      result.accounts[Site.classviva]?.classvivaRoute,
+      ClassvivaLoginRoute.platform,
+    );
     expect(result.sessions.single.toJson(), cookies.single.toJson());
   });
 

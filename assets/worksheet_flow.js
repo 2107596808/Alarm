@@ -242,11 +242,18 @@
     const stemSelector = '.sentence-html-container, .p-oral-aloud-sentence, ' +
       '.p-oral-personal-state-sentence, .retell-analysis-title, .question-vocabulary-intro .exp';
     const audioControl = '.audio-control-box, .audio-play-wrapper, button, [role=button]';
+    const slideSelector = '.swiper-vocabulary-slide';
+    const currentSlide = node => {
+      const slide = node.closest(slideSelector);
+      return !slide || !slide.parentElement.querySelector(':scope > .swiper-slide-active') ||
+        slide.classList.contains('swiper-slide-active');
+    };
     const scopes = nodes(doc, unipusOral).filter(node =>
-      !nodes(node, unipusOral).some(child =>
+      currentSlide(node) && !nodes(node, unipusOral).some(child =>
         !child.matches('.pure-record-fill-icon, .practice-recorder')));
     const controls = nodes(doc, recordSelector)
-      .filter(node => node.closest(unipusOral) && !node.parentElement?.closest(recordSelector));
+      .filter(node => currentSlide(node) && node.closest(unipusOral) &&
+        !node.parentElement?.closest(recordSelector));
     const questions = controls.map(control => {
       let scope = control.closest(unipusOral);
       if (scope?.matches('.practice-recorder, .pure-record-fill-icon')) {
@@ -268,7 +275,14 @@
           questions.some(row => row.scope?.contains(scope) || scope.contains(row.control))) continue;
       questions.push({scope, control: null});
     }
+    for (const scope of nodes(doc, '.question-vocabulary .swiper-slide-active > .visual-card')) {
+      questions.push({scope, control: null});
+    }
     return questions.slice(0, 100).map(({scope, control}, index) => {
+      const slide = scope.closest(slideSelector);
+      const vocabulary = slide?.closest('.question-vocabulary');
+      const word = text(one(slide, '.question-vocabulary-base .vocWord'), 500);
+      const phonetic = text(one(slide, '.question-vocabulary-base .soundmark'), 150);
       const recording = !!control && (control.matches(recordingMark) ||
         nodes(control, recordingMark).length > 0 ||
         control.matches('.record-icon') && !!control.querySelector('path[d^="M645.744434,351"]'));
@@ -278,10 +292,14 @@
         if (available(node)) actions[`${verb}:${index}`] = node;
       };
       if (available(control)) row(recording ? 'stop' : 'record', record);
+      row('previousWord', one(vocabulary, '.vocActions > .prev', available));
+      row('nextWord', one(vocabulary, '.vocActions > .next', available));
       const sample = nodes(scope, '.audio-origin, .sample-audio, .paragraphPlayerContainer')
         .flatMap(wrapper => wrapper.matches(audioControl) ? [wrapper] : nodes(wrapper, audioControl))
         .filter(available);
-      for (const [sampleIndex, node] of [...new Set(sample)].slice(0, 8).entries()) {
+      const pronunciation = nodes(slide, '.question-vocabulary-base .sound :is(' +
+        '.audio-control-trumpet, .audio-control-box, .audio-trumpet)').filter(available);
+      for (const [sampleIndex, node] of [...new Set([...pronunciation.slice(0, 1), ...sample])].slice(0, 8).entries()) {
         row(`sample${sampleIndex}`, node);
       }
       const replay = nodes(scope, '.audio-replay, .audio-replay-wrapper, .practice-recorder .audio-player')
@@ -307,7 +325,7 @@
       const score = text(nodes(scope, '.score_layout, .score_retell_layout, .practice-score').find(node =>
         /\d|已完成/.test(text(node, 120))), 120);
       const detail = text(one(scope, '.sentence-result-score-detail'), 450);
-      return {prompt, score, detail, recording};
+      return {word, phonetic, prompt, score, detail, recording};
     });
   }
 
@@ -425,7 +443,7 @@
     if (request?.source && (page.phase !== 'editor' || request.source !== source)) return [];
     const editorText = site === 'unipus' && page.phase === 'editor'
       ? nodes(doc, '.question-abs-question, .uls-sc__stem-card').map(node => text(node, 180)).join('|') : '';
-    const oralState = page.recordings?.map(row => [row.prompt, row.score, row.detail, row.recording]);
+    const oralState = page.recordings?.map(row => [row.word, row.phonetic, row.prompt, row.score, row.detail, row.recording]);
     const version = `${source}:${fingerprint(JSON.stringify([page.phase, page.message ?? '', editorText, oralState]))}`;
     return [{...page, source, version, doc}];
   });

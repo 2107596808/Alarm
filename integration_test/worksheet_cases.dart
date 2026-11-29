@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/school_session.dart';
@@ -12,6 +13,7 @@ import 'package:study_alarm/study.dart';
 import 'package:study_alarm/worksheet.dart';
 
 import 'answer_webview_cases.dart' show PreviewStore, classvivaPage, localPage;
+import 'question_video_fixture.dart';
 
 Future<void> _until(
   WidgetTester tester,
@@ -811,6 +813,99 @@ void registerWorksheetTests() {
     expect(await _read(browser, 'window.submissions'), 0);
   });
 
+  testWidgets('Classviva 混合下拉和算式可显示公式、流式填答并逐项写回', (tester) async {
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => api.close(force: true));
+    final finish = Completer<void>();
+    final input = Completer<Map>();
+    api.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      input.complete(payload);
+      final response = request.response
+        ..bufferOutput = false
+        ..headers.contentType = ContentType(
+          'text',
+          'event-stream',
+          charset: 'utf-8',
+        );
+      response.write(
+        'data: ${jsonEncode({
+          'choices': [
+            {
+              'delta': {'reasoning_content': '正在核对连续性和极限'},
+            },
+          ],
+        })}\n\n',
+      );
+      await response.flush();
+      await finish.future;
+      response.write(
+        'data: ${jsonEncode({
+          'choices': [
+            {
+              'delta': {'content': '[{"id":1,"optionIds":[1]},{"id":2,"answer":"2"},{"id":3,"optionIds":[2]}]'},
+            },
+          ],
+        })}\n\ndata: [DONE]\n\n',
+      );
+      await response.close();
+    });
+    final page = Uri.https(
+      'classviva.hkust-gz.edu.cn',
+      '/mod/quiz/attempt.php',
+      {'attempt': '681'},
+    );
+    final browser = await _open(tester, Site.classviva, page, {
+      page: r'''
+      <form id="responseform"><div class="que" id="test-question"><div class="qtext">
+        <div class="local_testopaqueqe">函数在区间上
+        <select name="q1:1_AnSwEr0001"><option value="?">?</option><option value="yes">是</option><option value="no">不是</option></select>连续，
+        <script type="math/tex; mode=display">\lim\_{x\rightarrow+\infty}\frac{2x+5}{\ln(3+3e^x)}</script> 为
+        <input class="codeshard" name="q1:1_AnSwEr0002">，两个值
+        <select name="q1:1_AnSwEr0003"><option value="">?</option><option value="different">不等</option><option value="same">相等</option></select>。
+        </div></div></div></form>
+    ''',
+    }, aiPort: api.port);
+    await _startWorksheet(tester);
+    final dropdowns = find.byType(DropdownButton<String>);
+    expect(dropdowns, findsNWidgets(2));
+    expect(find.byType(Math), findsOneWidget);
+    await _tapWorksheetAi(tester);
+    await _until(
+      tester,
+      () => find.text('正在核对连续性和极限', findRichText: true).evaluate().isNotEmpty,
+      '可见的流式思考',
+    );
+    final request = await input.future;
+    expect(request['stream'], isTrue);
+    final messages = request['messages'] as List;
+    final question =
+        (jsonDecode(messages.last['content'] as String) as List).single as Map;
+    final fields = question['fields'] as List;
+    expect(fields[0]['options'][0]['text'], '是');
+    expect(fields[1]['options'], isNull);
+    expect(fields[2]['options'][1]['text'], '相等');
+    finish.complete();
+    await _until(
+      tester,
+      () => find.text('添加到草稿').evaluate().isNotEmpty,
+      '混合答案草稿',
+    );
+    expect(find.text('查看模型思考过程'), findsWidgets);
+    expect(find.text('正在核对连续性和极限', findRichText: true), findsNothing);
+    await tester.tap(find.text('添加到草稿'));
+    await tester.pumpAndSettle();
+    await _write(tester, 3);
+    expect(
+      await _read(
+        browser,
+        '[...document.querySelectorAll("select,input")].map(node=>node.value)',
+      ),
+      ['yes', '2', 'same'],
+    );
+  });
+
   testWidgets('统一作答 超星多选回显和修改，旧草稿不可写入替换后的测验', (tester) async {
     final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy');
     final quiz = chapter.replace(path: '/mooc-ans/work/doHomeWorkNew');
@@ -1162,6 +1257,113 @@ void registerWorksheetTests() {
     expect(question['question'], contains('题组配套材料：'));
     expect(content.last['image_url']['url'], startsWith('data:image/png'));
   });
+
+  for (final withQuiz in [false, true]) {
+    testWidgets('超星视频任务使用原站播放器并刷新进度（${withQuiz ? '同页测验' : '仅视频'}）', (
+      tester,
+    ) async {
+      final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy');
+      final card = chapter.replace(path: '/mooc-ans/knowledge/cards');
+      final otherCard = card.replace(queryParameters: {'num': '1'});
+      final video = chapter.replace(path: '/ananas/modules/video/index.html');
+      final quiz = chapter.replace(path: '/mooc-ans/work/doHomeWorkNew');
+      final task =
+          '''
+          <div id="video-task" class="ans-attach-ct videoContainer">
+            <div class="ans-job-icon ans-job-video">任务点</div>
+            <iframe class="ans-insertvideo-online" src="$video"></iframe>
+          </div>
+        ''';
+      final browser = await _open(tester, Site.chaoxing, chapter, {
+        chapter:
+            '''
+            <div id="coursetree">
+              <div id="cur100" class="posCatalog_select posCatalog_active">
+                <input class="jobUnfinishCount" type="hidden" value="2">
+              </div>
+              <div id="cur101" class="posCatalog_select"><span class="icon_Completed"></span></div>
+            </div>
+            <iframe hidden src="$otherCard"></iframe>
+            <iframe id="card" src="$card" style="width:98%;height:1500px"></iframe>
+          ''',
+        otherCard: task,
+        card:
+            '''
+            <div style="height:750px">章节前置内容</div>
+            $task
+            <div class="ans-attach-ct"><iframe src="$video"></iframe></div>
+            ${withQuiz ? '<iframe src="$quiz" width="350" height="350"></iframe>' : ''}
+          ''',
+        video: '''
+            <video controls></video>
+            <script>window.playerInstance = crypto.randomUUID();</script>
+          ''',
+        quiz: '''
+            <div id="RightCon"><form id="form1">
+              <div class="TiMu"><div class="Zy_TItle">请填写一个单词。</div>
+                <div class="blankItemDiv"><textarea id="answerEditor1"></textarea></div>
+              </div>
+            </form></div>
+          ''',
+      }, preferWorksheet: withQuiz);
+      Future<void> tapButton(String label) async {
+        final button = find.widgetWithText(TextButton, label).hitTestable();
+        await _until(
+          tester,
+          () =>
+              button.evaluate().firstOrNull?.widget is TextButton &&
+              (button.evaluate().first.widget as TextButton).enabled,
+          label,
+        );
+        await tester.tap(button);
+      }
+
+      if (!withQuiz) await tapButton('统一作答');
+      const taskNode =
+          'document.querySelector("#card").contentDocument.querySelector("#video-task")';
+      const player = '$taskNode.querySelector("iframe").contentWindow';
+      final initial = find.text('视频任务点 · 0/1 已完成').hitTestable();
+      await _until(tester, () => initial.evaluate().isNotEmpty, '只识别当前标签的任务点');
+      expect(find.text('章节还有 2 个待完成任务点'), findsOneWidget);
+      expect(find.text('请填写一个单词。'), withQuiz ? findsOneWidget : findsNothing);
+      final instance = await _read(browser, '$player.playerInstance');
+      expect(instance, isA<String>());
+      await tapButton('在原站播放');
+      await _until(
+        tester,
+        () async => await _read(browser, 'window.scrollY > 0') == true,
+        '同一 WebView 定位到原播放器',
+      );
+      expect(await _read(browser, '$player.playerInstance'), instance);
+      expect(
+        await _read(browser, '$player.document.querySelector("video").paused'),
+        true,
+      );
+      final back = find.byTooltip('返回并刷新视频进度').hitTestable();
+      await tester.tap(back);
+      await _until(tester, () => initial.evaluate().isNotEmpty, '没有原站确认时仍未完成');
+      await tapButton('在原站播放');
+      await _until(tester, () => back.evaluate().isNotEmpty, '重新打开原站播放器');
+      final completed = find.text('视频任务点 · 1/1 已完成').hitTestable();
+      await _read(browser, '$taskNode.classList.add("ans-job-finished")');
+      await tester.tap(back);
+      await _until(tester, () => completed.evaluate().isNotEmpty, '读取原站的完成标记');
+      expect(find.text('章节任务点已全部完成'), findsNothing);
+      await tapButton('在原站播放');
+      await _until(tester, () => back.evaluate().isNotEmpty, '再次核对右侧目录');
+      await _read(browser, '''
+        document.getElementById('cur100').innerHTML = '<span class="icon_Completed"></span>';
+      ''');
+      await tester.tap(back);
+      await _until(
+        tester,
+        () => find.text('章节任务点已全部完成').evaluate().isNotEmpty,
+        '原站当前章节出现勾后才确认整章完成',
+      );
+      expect(await _read(browser, '$player.playerInstance'), instance);
+      expect(find.text('请填写一个单词。'), withQuiz ? findsOneWidget : findsNothing);
+    });
+  }
 
   testWidgets('统一作答 U校园下拉和选择回显，同网址换题保护草稿', (tester) async {
     final page = Uri.https(
@@ -1551,6 +1753,174 @@ void registerWorksheetTests() {
       '重排后的草稿写回统一页',
     );
     expect(await _read(browser, 'window.submissions ?? 0'), 0);
+  });
+
+  testWidgets('U校园统一词卡显示同一张词卡的朗读词、发音和释义', (tester) async {
+    final page = Uri.https('ucontent.unipus.cn', '/fixture/vocabulary/pc.html');
+    String card(String word, String phonetic, {bool active = false}) =>
+        '''
+      <div class="swiper-vocabulary-slide ${active ? 'swiper-slide-active' : ''}">
+        <div class="vocabulary"><div class="question-vocabulary-base">
+          <div class="vocWord">$word</div>
+          <span class="soundmark">$phonetic</span>
+          <span class="sound"><button class="audio-control-trumpet" onclick="window.pronounced = '$word'">Play</button></span>
+        </div></div>
+        <div class="vocabularyIntro"><div class="question-vocabulary-intro">
+          <div class="exp">释义 令人难忘的 例句 A memorable evening.</div>
+          <div class="practice"><span class="practice-recorder">
+            <button class="pure-record-fill-icon">Record</button>
+          </span></div>
+        </div></div>
+      </div>
+    ''';
+    final browser = await _open(tester, Site.unipus, page, {
+      page:
+          '''
+        <div class="pc-header-task-activity">Before you listen</div>
+        <main class="question-vocabulary">
+          <div>${card('unforgettable', '/ˌʌnfəˈɡetəbl/', active: true)}${card('memorable', '/ˈmemərəbl/')}</div>
+          <div class="vocActions">
+            <button class="prev disabled" onclick="go(0)">上一个</button>
+            <button class="next" onclick="go(1)">下一个</button>
+          </div>
+        </main>
+        <script>
+          function go(index) {
+            const slides = document.querySelectorAll('.swiper-vocabulary-slide');
+            slides.forEach((slide, position) => slide.classList.toggle('swiper-slide-active', index === position));
+            document.querySelector('.prev').classList.toggle('disabled', index === 0);
+            document.querySelector('.next').classList.toggle('disabled', index === 1);
+          }
+        </script>
+      ''',
+    }, preferWorksheet: true);
+    await _until(
+      tester,
+      () => find.text('unforgettable').evaluate().isNotEmpty,
+      '当前词卡的朗读词',
+    );
+    expect(find.text('/ˌʌnfəˈɡetəbl/'), findsOneWidget);
+    expect(find.textContaining('释义 令人难忘的'), findsOneWidget);
+    expect(find.text('memorable'), findsNothing);
+    Future<void> tapWordAction(String label) async {
+      final button = find.widgetWithText(FilledButton, label);
+      await _until(tester, () {
+        final control = button.evaluate().firstOrNull?.widget;
+        return control is FilledButton && control.enabled;
+      }, label);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+    }
+
+    await tapWordAction('播放范读');
+    await _until(
+      tester,
+      () async => await _read(browser, 'window.pronounced') == 'unforgettable',
+      '原站词卡发音',
+    );
+    await tapWordAction('下一个词');
+    await _until(
+      tester,
+      () => find.text('memorable').evaluate().isNotEmpty,
+      '切换到下一个词',
+    );
+    expect(find.text('unforgettable'), findsNothing);
+    await tapWordAction('上一个词');
+    await _until(
+      tester,
+      () => find.text('unforgettable').evaluate().isNotEmpty,
+      '返回上一个词',
+    );
+  });
+
+  testWidgets('U校园纯视频在统一页使用原播放器，退出保留播放实例', (tester) async {
+    final page = Uri.https('ucontent.unipus.cn', '/fixture/video/pc.html');
+    final clip = page.replace(path: '/fixture/sample.mp4');
+    final browser = await _open(
+      tester,
+      Site.unipus,
+      page,
+      {
+        page:
+            '''
+        <header id="site-header"><div class="pc-header-task-activity">Video task</div></header>
+        <main class="question-abs-question">
+          <aside id="site-directory">原站目录</aside>
+          <div class="question-video-player" id="native-player">
+            <video controls muted playsinline src="$clip"></video>
+          </div>
+        </main>
+        <script>
+          window.initialVideo = document.querySelector('video');
+          window.nativePlays = 0;
+          window.initialVideo.addEventListener('play', () => window.nativePlays++);
+        </script>
+      ''',
+      },
+      preferWorksheet: true,
+      resources: {
+        clip: WebResourceResponse(
+          statusCode: 200,
+          reasonPhrase: 'OK',
+          contentType: 'video/mp4',
+          data: questionVideoFixture(),
+        ),
+      },
+    );
+    final source = find.byTooltip('查看原站').hitTestable();
+    await _until(
+      tester,
+      () => find.textContaining('观看进度由平台记录').evaluate().isNotEmpty,
+      '统一视频页已打开',
+    );
+    expect(find.byTooltip('AI 填答'), findsNothing);
+    expect(
+      await _read(
+        browser,
+        'document.querySelector("video") === window.initialVideo',
+      ),
+      true,
+    );
+    expect(
+      await _read(
+        browser,
+        'document.getElementById("site-directory").getClientRects().length',
+      ),
+      0,
+    );
+    expect(
+      await _read(
+        browser,
+        'document.getElementById("native-player").getBoundingClientRect().width > 0',
+      ),
+      true,
+    );
+    await _read(browser, 'void window.initialVideo.play().catch(() => {})');
+    await _until(
+      tester,
+      () async => await _read(browser, 'window.nativePlays') == 1,
+      '原站播放器保留播放事件',
+    );
+    await tester.tap(source);
+    await _until(
+      tester,
+      () => find.text('统一作答').evaluate().isNotEmpty,
+      '恢复原站布局',
+    );
+    expect(
+      await _read(
+        browser,
+        'document.querySelector("video") === window.initialVideo',
+      ),
+      true,
+    );
+    expect(
+      await _read(
+        browser,
+        'document.getElementById("site-directory").getClientRects().length > 0',
+      ),
+      true,
+    );
   });
 
   testWidgets('U校园目录读取失败后可在同一题页重试', (tester) async {

@@ -21,6 +21,34 @@ const _settings = AiSettings(
 );
 
 void main() {
+  test('本地转写模式和模型选择可独立导入，不写入转写密钥', () {
+    const settings = AiSettings(
+      '',
+      '',
+      '',
+      transcription: TranscriptionSettings(
+        'remote',
+        apiKey: 'hidden-remote-key',
+        mode: TranscriptionMode.local,
+        localModel: LocalSpeechModel.base,
+      ),
+    );
+    final bytes = encodeAiConfig(
+      settings,
+      includeAnswer: false,
+      includeApiKeys: true,
+    );
+    expect(utf8.decode(bytes), isNot(contains('hidden-remote-key')));
+    final imported = decodeAiConfig(bytes).transcription!;
+    expect(imported.mode, TranscriptionMode.local);
+    expect(imported.localModel, LocalSpeechModel.base);
+    final stored = StudyStore.decodeStoredAiSettings(
+      StudyStore.encodeStoredAiSettings(settings),
+    );
+    expect(stored.transcription!.mode, TranscriptionMode.local);
+    expect(stored.transcription!.apiKey, 'hidden-remote-key');
+  });
+
   test('AI 配置和独立转写设置含密钥完整往返', () {
     final bytes = encodeAiConfig(_settings, includeApiKeys: true);
     final restored = decodeAiConfig(bytes);

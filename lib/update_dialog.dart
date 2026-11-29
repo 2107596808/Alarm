@@ -1,18 +1,26 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show AppExitType;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_update.dart';
+import 'study.dart';
 import 'study_ui.dart';
 
 class UpdateDialog extends StatefulWidget {
-  const UpdateDialog({super.key, required this.beforeRestart, this.updater});
+  const UpdateDialog({
+    super.key,
+    required this.beforeRestart,
+    this.updater,
+    this.store,
+    this.initialCheck,
+  });
 
   final Future<void> Function() beforeRestart;
   final AppUpdater? updater;
+  final StudyStore? store;
+  final Future<UpdateCheck?>? initialCheck;
 
   @override
   State<UpdateDialog> createState() => _UpdateDialogState();
@@ -28,10 +36,12 @@ class _UpdateDialogState extends State<UpdateDialog> {
   Timer? poll;
   bool refreshing = false;
   bool autoInstall = false;
-  bool handedOff = false;
   bool busy = true;
   double? progress;
   String status = '正在检查更新…';
+  bool? autoCheckUpdates;
+  bool savingPreference = false;
+  String? preferenceError;
 
   @override
   void initState() {
@@ -48,56 +58,66 @@ class _UpdateDialogState extends State<UpdateDialog> {
         }
       },
     );
-    unawaited(check());
+    if (widget.store != null) unawaited(loadPreference());
+    unawaited(check(widget.initialCheck));
   }
 
   @override
   void dispose() {
     lifecycle.dispose();
     poll?.cancel();
-    if (!handedOff && downloaded != null) {
+    if (downloaded != null) {
       unawaited(updater.discard(downloaded!.parent));
     }
     super.dispose();
   }
 
-  Future<void> check() async {
+  Future<void> loadPreference() async {
+    try {
+      final enabled = await widget.store!.autoCheckUpdates();
+      if (mounted) setState(() => autoCheckUpdates = enabled);
+    } catch (_) {
+      if (mounted) setState(() => preferenceError = '无法读取自动检查设置。');
+    }
+  }
+
+  Future<void> savePreference(bool enabled) async {
+    setState(() {
+      savingPreference = true;
+      preferenceError = null;
+    });
+    try {
+      await widget.store!.saveAutoCheckUpdates(enabled);
+      if (mounted) setState(() => autoCheckUpdates = enabled);
+    } catch (_) {
+      if (mounted) setState(() => preferenceError = '无法保存自动检查设置，请重试。');
+    } finally {
+      if (mounted) setState(() => savingPreference = false);
+    }
+  }
+
+  Future<void> check([Future<UpdateCheck?>? initialCheck]) async {
     setState(() {
       busy = true;
       status = '正在检查更新…';
     });
-    AndroidUpdateStatus? pending;
     try {
-      final current = installed ??= await updater.installedRelease();
-      if (current.os == 'android') {
-        pending = await updater.androidUpdateStatus();
-        if (!mounted) return;
-        if (pending != null && pending.phase != AndroidUpdatePhase.failed) {
-          showAndroidDownload(pending);
-          return;
-        }
-      }
-      final update = await updater.check(current);
+      final result = await initialCheck ?? await updater.checkStatus();
       if (!mounted) return;
-      if (pending != null &&
-          update != null &&
-          update.build == pending.update.build &&
-          update.sha256 == pending.update.sha256) {
-        showAndroidDownload(AndroidUpdateStatus(update, pending.phase, 0));
+      installed = result.installed;
+      if (result.androidDownload case final download?) {
+        showAndroidDownload(download);
         return;
       }
+      final update = result.available;
       setState(() {
         androidDownload = null;
         available = update;
-        status = update == null ? '当前已是最新版本。' : '发现新版本 ${update.version}';
+        status = switch (result.error) {
+          final error? => message(error, '无法检查更新，请重试。'),
+          null => update == null ? '当前已是最新版本。' : '发现新版本 ${update.version}',
+        };
       });
-    } catch (error) {
-      if (!mounted) return;
-      if (pending != null) {
-        showAndroidDownload(pending);
-      } else {
-        setState(() => status = message(error, '无法检查更新，请重试。'));
-      }
     } finally {
       if (mounted) {
         setState(() => busy = false);
@@ -240,15 +260,12 @@ class _UpdateDialogState extends State<UpdateDialog> {
       });
       await widget.beforeRestart();
       await updater.startWindowsInstaller(file);
-      handedOff = true;
-      await ServicesBinding.instance.exitApplication(AppExitType.required);
     } catch (error) {
-      if (mounted) setState(() => status = message(error, '无法安装更新，请重试。'));
-    } finally {
       if (mounted) {
         setState(() {
           busy = false;
           progress = null;
+          status = message(error, '无法安装更新，请重试。');
         });
       }
     }
@@ -312,6 +329,20 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 const SectionHeading('更新内容'),
                 const SizedBox(height: 8),
                 Text(notes),
+              ],
+              if (widget.store != null) ...[
+                const SizedBox(height: 12),
+                const Divider(),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('启动时自动检查更新'),
+                  value: autoCheckUpdates ?? true,
+                  onChanged: autoCheckUpdates == null || savingPreference
+                      ? null
+                      : savePreference,
+                ),
+                if (preferenceError case final error?)
+                  InlineStatus(error, error: true),
               ],
             ],
           ),

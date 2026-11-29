@@ -14,6 +14,7 @@ typedef _Chapter = ({
   String courseId,
   String clazz,
   String cpi,
+  ChaoxingChapterTasks? tasks,
 });
 
 String _value(Document document, String id) =>
@@ -59,10 +60,12 @@ Future<SiteSync> syncChaoxingChapter(SiteHttp http, Work item) async {
       courseId: ids[1]!,
       clazz: ids[2]!,
       cpi: ids[3]!,
+      tasks: item.chapterTasks,
     ),
     course,
     () => failures++,
     excluded,
+    refreshChapterTasks: true,
   );
   return SiteSync(
     work: work,
@@ -242,6 +245,7 @@ Future<List<_Chapter>> _chapters(SiteHttp http, _Course course) async {
       courseId: courseId,
       clazz: clazz,
       cpi: cpi,
+      tasks: ChaoxingChapterTasks.fromDirectoryRow(element),
     ));
   }
   if (elements.isNotEmpty && chapters.isEmpty) {
@@ -255,8 +259,9 @@ Future<List<Work>> _readChapter(
   _Chapter chapter,
   String course,
   void Function() failed,
-  Set<String> excludedWork,
-) async {
+  Set<String> excludedWork, {
+  bool refreshChapterTasks = false,
+}) async {
   final transfer = Uri.https(chaoxingStudyHost, '/mycourse/transfer', {
     'moocId': chapter.courseId,
     'clazzid': chapter.clazz,
@@ -317,6 +322,30 @@ Future<List<Work>> _readChapter(
       .where((value) => value.isNotEmpty)
       .toSet()
       .length;
+  var chapterTasks = chapter.tasks;
+  if (refreshChapterTasks) {
+    try {
+      final directory = await http.fetch(
+        view.url
+            .resolve('/mooc-ans/mycourse/studentstudycourselist')
+            .replace(
+              queryParameters: {
+                'courseId': chapter.courseId,
+                'chapterId': chapter.id,
+                'clazzid': chapter.clazz,
+                'cpi': chapter.cpi,
+                'mooc2': '1',
+                'isMicroCourse': 'false',
+              },
+            ),
+        from: view.url,
+      );
+      final row = directory.document.getElementById('cur${chapter.id}');
+      if (row?.classes.contains('posCatalog_select') == true) {
+        chapterTasks = ChaoxingChapterTasks.fromDirectoryRow(row);
+      }
+    } catch (_) {}
+  }
   final work = <Work>[];
   for (var card = 0; card < (tabCount == 0 ? 1 : tabCount); card++) {
     try {
@@ -334,6 +363,7 @@ Future<List<Work>> _readChapter(
         view.url,
         userAccess,
         chapter,
+        chapterTasks,
         course,
         card,
         failed,
@@ -355,6 +385,7 @@ Future<List<Work>> _readWork(
   Uri view,
   String? userAccess,
   _Chapter chapter,
+  ChaoxingChapterTasks? chapterTasks,
   String course,
   int card,
   void Function() failed,
@@ -414,6 +445,7 @@ Future<List<Work>> _readWork(
       title: title.isEmpty ? chapter.title : title,
       course: '$course · ${chapter.title}',
       state: WorkState.unknown,
+      chapterTasks: chapterTasks,
       dateHint: date,
       url: card == 0
           ? view
@@ -536,6 +568,7 @@ Work parseChaoxingWork(Document document, Work item) {
         : null,
     url: item.url,
     progress: ChapterProgress.fromDocument(document),
+    chapterTasks: item.chapterTasks,
   );
 }
 

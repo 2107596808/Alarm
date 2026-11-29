@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
 
@@ -140,6 +141,20 @@ class AndroidUpdateStatus {
   double get progress => (received / update.size).clamp(0.0, 1.0);
 }
 
+class UpdateCheck {
+  const UpdateCheck({
+    this.installed,
+    this.available,
+    this.androidDownload,
+    this.error,
+  });
+
+  final InstalledRelease? installed;
+  final AppUpdate? available;
+  final AndroidUpdateStatus? androidDownload;
+  final Object? error;
+}
+
 class AppUpdater {
   AppUpdater({Uri? site, HttpClient Function()? client})
     : site = site ?? Uri.parse(_site),
@@ -160,35 +175,111 @@ class AppUpdater {
     );
   }
 
+  Future<UpdateCheck> checkStatus() async {
+    InstalledRelease? installed;
+    AndroidUpdateStatus? pending;
+    try {
+      installed = await installedRelease();
+      if (installed.os == 'android') {
+        pending = await androidUpdateStatus();
+        if (pending != null && pending.phase != AndroidUpdatePhase.failed) {
+          return UpdateCheck(
+            installed: installed,
+            available: pending.update,
+            androidDownload: pending,
+          );
+        }
+      }
+      final available = await check(installed);
+      return UpdateCheck(
+        installed: installed,
+        available: available,
+        androidDownload:
+            pending != null &&
+                available != null &&
+                available.build == pending.update.build &&
+                available.sha256 == pending.update.sha256
+            ? AndroidUpdateStatus(available, pending.phase, 0)
+            : null,
+      );
+    } catch (error) {
+      return UpdateCheck(
+        installed: installed,
+        available: pending?.update,
+        androidDownload: pending,
+        error: error,
+      );
+    }
+  }
+
   Future<AppUpdate?> check(InstalledRelease installed) async {
     final client = _client()..connectionTimeout = _requestTimeout;
     try {
-      final request = await client
-          .postUrl(_https(site.resolve('/api/fs/get').toString()))
-          .timeout(_requestTimeout);
-      request.followRedirects = false;
-      request.headers.contentType = ContentType.json;
-      request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
-      request.write(jsonEncode({'path': _manifestPath, 'password': ''}));
-      final metadata = await _readJson(
-        await request.close().timeout(_requestTimeout),
+      final url = await _lookup(
+        client,
+        _manifestPath,
+        missingMessage: '更新站还没有发布学习台版本。',
       );
-      if (metadata is! Map<String, dynamic>) throw const FormatException();
-      final message = metadata['message'];
-      if (metadata['code'] == 404 ||
-          metadata['code'] == 500 &&
-              message is String &&
-              message.contains('object not found')) {
-        throw const UpdateProblem('更新站还没有发布学习台版本。');
-      }
-      final data = metadata['data'];
-      if (metadata['code'] != 200 ||
-          data is! Map<String, dynamic> ||
-          data['is_dir'] == true) {
-        throw const UpdateProblem('更新站暂时无法读取版本清单。');
-      }
-      final response = await _get(client, _https(data['raw_url']), fresh: true);
+      final response = await _get(client, url, fresh: true);
       return AppUpdate.fromManifest(await _readJson(response), installed);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<Uri> _lookup(
+    HttpClient client,
+    String path, {
+    required String missingMessage,
+  }) async {
+    final request = await client
+        .postUrl(_https(site.resolve('/api/fs/get').toString()))
+        .timeout(_requestTimeout);
+    request.followRedirects = false;
+    request.headers.contentType = ContentType.json;
+    request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+    request.write(jsonEncode({'path': path, 'password': ''}));
+    final metadata = await _readJson(
+      await request.close().timeout(_requestTimeout),
+    );
+    if (metadata is! Map<String, dynamic>) throw const FormatException();
+    final message = metadata['message'];
+    if (metadata['code'] == 404 ||
+        metadata['code'] == 500 &&
+            message is String &&
+            message.contains('object not found')) {
+      throw UpdateProblem(missingMessage);
+    }
+    final data = metadata['data'];
+    if (metadata['code'] != 200 ||
+        data is! Map<String, dynamic> ||
+        data['is_dir'] == true) {
+      throw const UpdateProblem('更新站暂时无法读取文件信息。');
+    }
+    return _https(data['raw_url']);
+  }
+
+  Future<void> downloadModelFile(
+    String relativePath,
+    File destination, {
+    required int size,
+    required String digest,
+    required void Function(double) onProgress,
+    Future<void>? cancelled,
+  }) async {
+    final client = _client()..connectionTimeout = _requestTimeout;
+    unawaited(cancelled?.then((_) => client.close(force: true)));
+    try {
+      final root = _manifestPath.substring(
+        0,
+        _manifestPath.lastIndexOf('/') + 1,
+      );
+      final url = await _lookup(
+        client,
+        '${root}models/$relativePath',
+        missingMessage: '更新站尚未提供这个本地模型。',
+      );
+      await _saveVerified(client, url, destination, size, digest, onProgress);
     } finally {
       client.close(force: true);
     }
@@ -224,42 +315,58 @@ class AppUpdater {
   ) async {
     final client = _client()..connectionTimeout = _requestTimeout;
     try {
-      final response = await _get(client, update.url);
-      if (response.statusCode != HttpStatus.ok) {
-        throw const UpdateProblem('更新包下载失败，请重试。');
-      }
-      if (response.contentLength >= 0 &&
-          response.contentLength != update.size) {
-        throw const UpdateProblem('更新包大小与版本清单不符。');
-      }
-      final output = await file.open(mode: FileMode.write);
-      var received = 0;
-      var percent = -1;
-      try {
-        await for (final chunk in response.timeout(_requestTimeout)) {
-          received += chunk.length;
-          if (received > update.size) {
-            throw const UpdateProblem('更新包大小与版本清单不符。');
-          }
-          await output.writeFrom(chunk);
-          final next = received * 100 ~/ update.size;
-          if (next != percent) {
-            percent = next;
-            onProgress(next / 100);
-          }
-        }
-      } finally {
-        await output.close();
-      }
-      if (received != update.size) {
-        throw const UpdateProblem('更新包没有下载完整。');
-      }
-      if ((await sha256.bind(file.openRead()).first).toString() !=
-          update.sha256) {
-        throw const UpdateProblem('更新包 SHA-256 校验失败。');
-      }
+      await _saveVerified(
+        client,
+        update.url,
+        file,
+        update.size,
+        update.sha256,
+        onProgress,
+      );
     } finally {
       client.close(force: true);
+    }
+  }
+
+  Future<void> _saveVerified(
+    HttpClient client,
+    Uri url,
+    File file,
+    int size,
+    String digest,
+    void Function(double) onProgress,
+  ) async {
+    final response = await _get(client, url);
+    if (response.statusCode != HttpStatus.ok) {
+      throw const UpdateProblem('更新包下载失败，请重试。');
+    }
+    if (response.contentLength >= 0 && response.contentLength != size) {
+      throw const UpdateProblem('更新包大小与版本清单不符。');
+    }
+    final output = await file.open(mode: FileMode.write);
+    var received = 0;
+    var percent = -1;
+    try {
+      await for (final chunk in response.timeout(_requestTimeout)) {
+        received += chunk.length;
+        if (received > size) {
+          throw const UpdateProblem('更新包大小与版本清单不符。');
+        }
+        await output.writeFrom(chunk);
+        final next = received * 100 ~/ size;
+        if (next != percent) {
+          percent = next;
+          onProgress(next / 100);
+        }
+      }
+    } finally {
+      await output.close();
+    }
+    if (received != size) {
+      throw const UpdateProblem('更新包没有下载完整。');
+    }
+    if ((await sha256.bind(file.openRead()).first).toString() != digest) {
+      throw const UpdateProblem('更新包 SHA-256 校验失败。');
     }
   }
 
@@ -289,13 +396,22 @@ class AppUpdater {
     return (await _channel.invokeMethod<bool>('installApk', {'build': build}))!;
   }
 
-  Future<void> startWindowsInstaller(File file) async {
+  Future<void> startWindowsInstaller(File file, {File? logFile}) async {
     final script = File.fromUri(file.parent.uri.resolve('install.ps1'));
+    final ready = File.fromUri(file.parent.uri.resolve('installer.ready'));
+    if (await ready.exists()) await ready.delete();
+    final log =
+        logFile ??
+        File.fromUri(
+          (await getApplicationSupportDirectory()).uri.resolve(
+            'windows-update.log',
+          ),
+        );
     // Windows PowerShell 5.1 uses the BOM to recognize UTF-8 scripts.
     final contents = await rootBundle.loadString('assets/install_update.ps1');
     await script.writeAsString('\uFEFF$contents', flush: true);
     final windows = Platform.environment['SystemRoot'] ?? r'C:\Windows';
-    await Process.start(
+    final installer = await Process.start(
       '$windows'
       r'\System32\WindowsPowerShell\v1.0\powershell.exe',
       [
@@ -313,9 +429,42 @@ class AppUpdater {
         Platform.resolvedExecutable,
         '-AppProcessId',
         '$pid',
+        '-LogPath',
+        log.path,
+        '-ReadyPath',
+        ready.path,
       ],
-      mode: ProcessStartMode.detached,
     );
+    unawaited(installer.stdout.drain<void>());
+    unawaited(installer.stderr.drain<void>());
+    int? exitCode;
+    unawaited(installer.exitCode.then((code) => exitCode = code));
+    final waited = Stopwatch()..start();
+    try {
+      while (exitCode == null && waited.elapsed < const Duration(seconds: 60)) {
+        if (await ready.exists()) _finishWindowsHandoff();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    } finally {
+      if (exitCode == null) installer.kill();
+    }
+    final result = exitCode == null ? '准备安装超时。' : '安装器启动失败（$exitCode）。';
+    throw UpdateProblem('$result\n更新日志位于 ${log.path}');
+  }
+
+  Never _finishWindowsHandoff() {
+    final kernel = DynamicLibrary.open('kernel32.dll');
+    final currentProcess = kernel
+        .lookupFunction<Pointer<Void> Function(), Pointer<Void> Function()>(
+          'GetCurrentProcess',
+        );
+    final terminateProcess = kernel
+        .lookupFunction<
+          Int32 Function(Pointer<Void>, Uint32),
+          int Function(Pointer<Void>, int)
+        >('TerminateProcess');
+    terminateProcess(currentProcess(), 0);
+    throw const UpdateProblem('系统未能关闭学习台，请重试。');
   }
 
   Future<void> discard(Directory staging) async {

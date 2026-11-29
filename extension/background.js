@@ -1,7 +1,9 @@
+import { reminderTasks } from './snapshot.js';
+
 const day = 24 * 60 * 60 * 1000;
 
 async function updateBadge() {
-  const { tasks = [] } = await chrome.storage.local.get('tasks');
+  const tasks = reminderTasks(await chrome.storage.local.get(['tasks', 'appSnapshot']));
   const now = Date.now();
   const active = tasks.filter(task => Number.isFinite(task.due) && task.due > now &&
     ['pending', 'in_progress', 'below', 'unknown'].includes(task.state));
@@ -18,5 +20,5 @@ chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === 'next-deadline') return updateBadge();
 });
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.tasks) return updateBadge();
+  if (area === 'local' && (changes.tasks || changes.appSnapshot)) return updateBadge();
 });

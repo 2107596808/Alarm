@@ -297,6 +297,7 @@ void registerLoginTests() {
         if (url.host == 'classviva.hkust-gz.edu.cn' &&
             url.path == '/login/index.php') {
           return _page('''
+            <p id="loginerrormessage">Invalid login from the previous attempt</p>
             <a href="/auth/oauth2/login.php?id=1">School account</a>
             <form method="post">
               <input id="username" name="username">
@@ -306,14 +307,11 @@ void registerLoginTests() {
             <script>
               document.querySelector("form").onsubmit = event => {
                 event.preventDefault();
-                if (document.getElementById("username").value === "guest-student" &&
+                if (["guest-student", "guest@hkust-gz.edu.cn"].includes(document.getElementById("username").value) &&
                     document.getElementById("password").value === "fixture-password") {
                   location.href = "/my/?passed=true";
                 } else {
-                  const alert = document.createElement("p");
-                  alert.id = "loginerrormessage";
-                  alert.textContent = "Invalid login, please try again";
-                  document.body.append(alert);
+                  document.querySelector('#loginerrormessage').textContent = "Invalid login, please try again";
                 }
               };
             </script>
@@ -332,8 +330,10 @@ void registerLoginTests() {
               <input id="Password" name="Password" type="password">
               <input type="hidden" name="__RequestVerificationToken" value="csrf-fixture">
               <input id="RememberLogin" type="checkbox">
+              <button type="button">Cancel</button>
               <button type="submit">Sign in</button>
             </form>
+            <p class="validation-summary-errors" hidden>Invalid password</p>
             <script>
               document.querySelector("form").onsubmit = event => {
                 event.preventDefault();
@@ -342,6 +342,8 @@ void registerLoginTests() {
                     document.getElementById("RememberLogin").checked &&
                     document.querySelector("[name=__RequestVerificationToken]").value === "csrf-fixture") {
                   location.href = "https://classviva.hkust-gz.edu.cn/my/?passed=true";
+                } else {
+                  document.querySelector('.validation-summary-errors').hidden = false;
                 }
               };
             </script>
@@ -432,6 +434,28 @@ void registerLoginTests() {
     final rejected = await login.ensure(Site.classviva);
     expect(rejected.message, contains('账号密码'));
     expect(landings[Site.classviva], 2);
+    await store.saveCredentials(
+      Site.classviva,
+      const SiteCredentials('guest@hkust-gz.edu.cn', 'fixture-password'),
+    );
+    final recovered = await login.ensure(Site.classviva);
+    expect(recovered.success, isTrue, reason: recovered.message);
+    expect(landings[Site.classviva], 3);
+    await store.saveCredentials(
+      Site.classviva,
+      const SiteCredentials(
+        'guest@hkust-gz.edu.cn',
+        'fixture-password',
+        classvivaRoute: ClassvivaLoginRoute.platform,
+      ),
+    );
+    expect(
+      (await store.credentials(Site.classviva))?.classvivaRoute,
+      ClassvivaLoginRoute.platform,
+    );
+    final direct = await login.ensure(Site.classviva);
+    expect(direct.success, isTrue, reason: direct.message);
+    expect(landings[Site.classviva], 4);
   });
 
   testWidgets('U校园仅勾选登录表单，独立协议和动态码仍需验证', (tester) async {

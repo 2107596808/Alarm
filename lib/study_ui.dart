@@ -1,9 +1,17 @@
 import 'package:flutter/material.dart';
 
-ThemeData studyTheme() {
+import 'study_appearance.dart';
+
+ThemeData studyTheme({
+  StudyPalette palette = StudyPalette.pine,
+  Brightness brightness = Brightness.light,
+}) {
   final colors = ColorScheme.fromSeed(
-    seedColor: const Color(0xff1d4539),
-    surface: const Color(0xfff2f5ee),
+    seedColor: palette.seed,
+    brightness: brightness,
+    surface: palette == StudyPalette.pine && brightness == Brightness.light
+        ? const Color(0xfff2f5ee)
+        : null,
   );
   const buttonShape = RoundedRectangleBorder(
     borderRadius: BorderRadius.all(Radius.circular(12)),
@@ -85,6 +93,15 @@ ThemeData studyTheme() {
     snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
   );
 }
+
+({Color background, Color foreground}) studyWarningColors(
+  Brightness brightness,
+) => brightness == Brightness.dark
+    ? (background: const Color(0xff51360d), foreground: const Color(0xffffdfad))
+    : (
+        background: const Color(0xfffff0d7),
+        foreground: const Color(0xff75430d),
+      );
 
 class StudyIcon extends StatelessWidget {
   const StudyIcon(this.icon, {super.key, this.size = 40});

@@ -1,6 +1,7 @@
 import { mergeClassvivaTasks, syncClassviva } from './adapters/classviva.js';
 import { syncTimetable } from './adapters/gdut.js';
 import { errorStatus } from './adapters/common.js';
+import { readAppSnapshot, snapshotLimit } from './snapshot.js';
 
 const byId = id => document.getElementById(id);
 const store = chrome.storage.local;
@@ -50,6 +51,36 @@ async function refreshQuizzes() {
 }
 
 const keys = ['schedule', 'changes', 'tasks'];
+const siteLabels = { classviva: 'Classviva', chaoxing: '超星', unipus: 'U校园', gdut: '广工教务' };
+async function renderSnapshot() {
+  const { appSnapshot } = await store.get('appSnapshot');
+  byId('snapshot-clear').hidden = !appSnapshot;
+  byId('snapshot-status').textContent = appSnapshot
+    ? '此快照需重新导入才能更新。' : '在应用「数据与工具」导出，再在这里导入。';
+  byId('snapshot-tasks').replaceChildren(...(appSnapshot?.tasks ?? [])
+    .filter(task => task.due > Date.now()).sort((left, right) => left.due - right.due).map(task => {
+      const row = document.createElement('li');
+      row.textContent = `${siteLabels[task.site]} · ${task.title} · ${states[task.state]} · ${time.format(task.due)} 截止`;
+      return row;
+    }));
+}
+byId('snapshot-file').addEventListener('change', async ({ target }) => {
+  const [file] = target.files;
+  if (!file) return;
+  try {
+    if (file.size > snapshotLimit) throw new Error('too large');
+    await store.set({ appSnapshot: readAppSnapshot(await file.text()) });
+    await renderSnapshot();
+  } catch (_) {
+    byId('snapshot-status').textContent = '无法导入。请选用学习台导出的扩展快照（不超过 2 MB）。';
+  } finally {
+    target.value = '';
+  }
+});
+byId('snapshot-clear').addEventListener('click', async () => {
+  await store.remove('appSnapshot');
+  await renderSnapshot();
+});
 byId('refresh').addEventListener('click', async () => {
   byId('refresh').disabled = true;
   try {
@@ -65,3 +96,4 @@ byId('refresh').addEventListener('click', async () => {
   }
 });
 render(await store.get(keys));
+await renderSnapshot();

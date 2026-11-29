@@ -452,6 +452,10 @@ void main() {
       WorkState.pending,
       WorkState.submitted,
     ]);
+    expect(result.work.map((work) => work.chapterTasks?.remaining), [2, 2]);
+    final scoped = await syncChaoxingChapter(client, result.work.last);
+    expect(scoped.work.last.state, WorkState.submitted);
+    expect(scoped.work.last.chapterTasks?.completed, isTrue);
     final optional = Work(
       id: '22:33:46:0',
       site: Site.chaoxing,
@@ -1232,6 +1236,62 @@ void main() {
     expect(content.last['image_url']['url'], startsWith('data:image/png'));
   });
 
+  test('超星不因测验标题或题内短文拦截可独立作答的题', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final questions = <Map>[];
+    server.listen((request) async {
+      final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      questions.addAll(
+        (jsonDecode(body['messages'][1]['content'] as String) as List)
+            .cast<Map>(),
+      );
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': '[{"id":1,"answer":"historical"},{"id":2,"answer":"village"}]',
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    const independent = Blank(
+      'independent',
+      '词形',
+      'The film is about a historic event. Give its adjective.',
+      1,
+      1,
+      workTitle: 'U3 Text A',
+    );
+    const included = Blank(
+      'included',
+      '短文',
+      'According to the passage, where did she return?\n'
+          '题组配套材料：Passage: After her work in the city ended, she returned to the village where she grew up.',
+      1,
+      1,
+    );
+    final result = await draftAnswers(
+      AiSettings('http://127.0.0.1:${server.port}', 'test-model', ''),
+      Site.chaoxing,
+      [independent, included],
+    );
+    expect(result.skipped, isEmpty);
+    expect(result.answers.map((draft) => draft.value), [
+      'historical',
+      'village',
+    ]);
+    expect(questions, hasLength(2));
+    expect(
+      questions.every((question) => !question.containsKey('needsSource')),
+      isTrue,
+    );
+  });
+
   test('引用课文段落的短题干在缺少资料时提示补充，不调用模型', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
@@ -1636,8 +1696,9 @@ class _TaskPointSite extends SiteHttp {
       '/visit/stucoursemiddle' =>
         '<a data-url="/mycourse/studentcourse"></a><input id="cpi" value="3">',
       '/mycourse/studentcourse' =>
-        '<a class="chapter_item" title="单元" data-chapterid="33" '
-            'href="/mycourse/studentstudy?courseId=11&amp;clazzid=22">单元</a>',
+        '<div class="chapter_item" title="单元" onclick="toOld(11,33,22,0)">'
+            '单元<input class="knowledgeJobCount" value="2"></div>',
+      '/mooc-ans/mycourse/studentstudycourselist' => '<div class="posCatalog_select" id="cur33"><span class="icon_Completed"></span></div>',
       '/mycourse/transfer' => '<script>var utEnc = "fixture";</script>',
       '/mooc-ans/mycourse/studentstudyAjax' =>
         '<iframe id="mediaiframe" src="/knowledge/cards"></iframe>',
@@ -1663,7 +1724,7 @@ class _TaskPointSite extends SiteHttp {
     }
     return SitePage(
       url.path == '/mycourse/transfer'
-          ? url.replace(path: '/mycourse/studentstudy')
+          ? Uri.parse(url.queryParameters['refer']!)
           : url,
       body,
     );

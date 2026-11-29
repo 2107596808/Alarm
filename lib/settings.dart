@@ -4,6 +4,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'ai_config.dart';
 import 'answer.dart';
 import 'backup_protection.dart';
+import 'local_speech_panel.dart';
 import 'platform_backup_page.dart';
 import 'question_media.dart';
 import 'school_login.dart';
@@ -25,6 +26,8 @@ class PlatformsPage extends StatelessWidget {
     required this.onOpen,
     required this.onLogin,
     required this.onSync,
+    this.onTools,
+    this.onDiagnostics,
   });
 
   final StudyStore store;
@@ -36,6 +39,8 @@ class PlatformsPage extends StatelessWidget {
   final Future<void> Function(Site) onOpen;
   final Future<void> Function(Site) onLogin;
   final Future<void> Function(Site) onSync;
+  final Future<void> Function()? onTools;
+  final VoidCallback? onDiagnostics;
 
   Future<void> editAccount(BuildContext context, Site site) async {
     try {
@@ -109,19 +114,37 @@ class PlatformsPage extends StatelessWidget {
             width: bounds.maxWidth,
             child: Align(
               alignment: Alignment.centerLeft,
-              child: OutlinedButton.icon(
-                onPressed: !ready || running.isNotEmpty
-                    ? null
-                    : () => Navigator.of(context).push<void>(
-                        MaterialPageRoute(
-                          builder: (_) => PlatformBackupPage(
-                            store: store,
-                            session: session,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (onTools != null)
+                    FilledButton.tonalIcon(
+                      onPressed: ready && running.isEmpty ? onTools : null,
+                      icon: const Icon(Icons.inventory_2_outlined),
+                      label: const Text('数据与工具'),
+                    ),
+                  if (onDiagnostics != null)
+                    OutlinedButton.icon(
+                      onPressed: ready ? onDiagnostics : null,
+                      icon: const Icon(Icons.monitor_heart_outlined),
+                      label: const Text('同步诊断'),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed: !ready || running.isNotEmpty
+                        ? null
+                        : () => Navigator.of(context).push<void>(
+                            MaterialPageRoute(
+                              builder: (_) => PlatformBackupPage(
+                                store: store,
+                                session: session,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                icon: const Icon(Icons.backup_outlined),
-                label: const Text('平台账号与会话备份'),
+                    icon: const Icon(Icons.backup_outlined),
+                    label: const Text('平台账号与会话备份'),
+                  ),
+                ],
               ),
             ),
           ),
@@ -251,6 +274,8 @@ class _AccountEditorState extends State<_AccountEditor> {
   final password = TextEditingController();
   late bool remember = widget.account != null;
   late bool autoLogin = widget.account?.autoLogin ?? true;
+  late var classvivaRoute =
+      widget.account?.classvivaRoute ?? ClassvivaLoginRoute.automatic;
   bool busy = false;
   String? error;
 
@@ -277,7 +302,14 @@ class _AccountEditorState extends State<_AccountEditor> {
     try {
       await widget.store.saveCredentials(
         widget.site,
-        remember ? SiteCredentials(name, secret, autoLogin: autoLogin) : null,
+        remember
+            ? SiteCredentials(
+                name,
+                secret,
+                autoLogin: autoLogin,
+                classvivaRoute: classvivaRoute,
+              )
+            : null,
       );
       widget.onSaved?.call();
       if (mounted) Navigator.pop(context);
@@ -341,6 +373,23 @@ class _AccountEditorState extends State<_AccountEditor> {
                   : '优先恢复本机会话。验证码或二次验证在应用内完成。',
             ),
           ),
+          if (widget.site == Site.classviva) ...[
+            const SizedBox(height: 8),
+            DropdownButtonFormField<ClassvivaLoginRoute>(
+              initialValue: classvivaRoute,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: '登录入口'),
+              items: [
+                for (final route in ClassvivaLoginRoute.values)
+                  DropdownMenuItem(value: route, child: Text(route.label)),
+              ],
+              onChanged: busy || !remember || !autoLogin
+                  ? null
+                  : (value) {
+                      if (value != null) setState(() => classvivaRoute = value);
+                    },
+            ),
+          ],
           const SizedBox(height: 12),
           const InlineStatus('登录状态和密码均只保存在此设备。', icon: Icons.lock_outline),
           if (error case final message?) ...[
@@ -598,6 +647,8 @@ class _AiPageState extends State<AiPage> {
   final mimoModel = TextEditingController(text: mimoAsrDefaultModel);
   final mimoSecret = TextEditingController();
   bool transcription = false;
+  TranscriptionMode audioMode = TranscriptionMode.remote;
+  LocalSpeechModel localModel = LocalSpeechModel.tiny;
   TranscriptionProvider audioProvider = TranscriptionProvider.compatible;
   MimoAsrLanguage mimoLanguage = MimoAsrLanguage.auto;
   TranscriptionFormat audioFormat = TranscriptionFormat.json;
@@ -647,6 +698,8 @@ class _AiPageState extends State<AiPage> {
     if (!audioSection) return;
     final audio = settings?.transcription;
     transcription = audio != null;
+    audioMode = audio?.mode ?? TranscriptionMode.remote;
+    localModel = audio?.localModel ?? LocalSpeechModel.tiny;
     audioProvider = audio?.provider ?? TranscriptionProvider.compatible;
     final compatible = usingMimo ? null : audio;
     final mimo = usingMimo ? audio : null;
@@ -795,12 +848,13 @@ class _AiPageState extends State<AiPage> {
     try {
       final selection = await _selectAiConfig(
         importing: false,
-        answer: true,
+        answer: address.text.trim().isNotEmpty || model.text.trim().isNotEmpty,
         audio: true,
         audioEnabled: transcription,
         answerKey: secret.text.trim().isNotEmpty,
         audioKey:
             transcription &&
+            audioMode.usesRemote &&
             (usingMimo
                 ? mimoSecret.text.trim().isNotEmpty
                 : audioAddress.text.trim().isNotEmpty &&
@@ -857,7 +911,13 @@ class _AiPageState extends State<AiPage> {
   }
 
   AiSettings? _readSettings({bool requireAudioKey = true}) {
-    if (aiEndpoint(address.text) == null || model.text.trim().isEmpty) {
+    final speechOnly =
+        transcription &&
+        address.text.trim().isEmpty &&
+        model.text.trim().isEmpty &&
+        secret.text.trim().isEmpty;
+    if (!speechOnly &&
+        (aiEndpoint(address.text) == null || model.text.trim().isEmpty)) {
       setState(() {
         invalid = true;
         message = '请填写 HTTPS 服务地址和模型名称。';
@@ -886,12 +946,13 @@ class _AiPageState extends State<AiPage> {
       !usingMimo && url.isEmpty ? address.text : url,
       provider: audioProvider,
     );
-    if (name.isEmpty ||
-        endpoint == null ||
-        requireKey &&
-            usingMimo &&
-            endpoint.host == 'api.xiaomimimo.com' &&
-            key.isEmpty) {
+    if (audioMode.usesRemote &&
+        (name.isEmpty ||
+            endpoint == null ||
+            requireKey &&
+                usingMimo &&
+                endpoint.host == 'api.xiaomimimo.com' &&
+                key.isEmpty)) {
       setState(() {
         invalid = true;
         message = name.isEmpty || endpoint == null
@@ -908,6 +969,8 @@ class _AiPageState extends State<AiPage> {
       autoChunking: !usingMimo && audioAutoChunking,
       provider: audioProvider,
       mimoLanguage: mimoLanguage,
+      mode: audioMode,
+      localModel: localModel,
     );
   }
 
@@ -1146,7 +1209,7 @@ class _AiPageState extends State<AiPage> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('音视频转写'),
-          subtitle: const Text('优先读取原站字幕。缺字幕时发送音轨。使用说话人分段格式时，也可补充分角色对白。'),
+          subtitle: const Text('优先读取原站字幕。无字幕时，可选择远程服务或本地模型识别音轨。'),
           value: transcription,
           onChanged: busy
               ? null
@@ -1154,124 +1217,164 @@ class _AiPageState extends State<AiPage> {
         ),
         if (transcription) ...[
           const SizedBox(height: 12),
-          DropdownButtonFormField<TranscriptionProvider>(
-            initialValue: audioProvider,
+          DropdownButtonFormField<TranscriptionMode>(
+            key: ValueKey(audioMode),
+            initialValue: audioMode,
             isExpanded: true,
-            decoration: const InputDecoration(labelText: '转写服务'),
+            decoration: const InputDecoration(labelText: '转写方式'),
             items: [
-              for (final provider in TranscriptionProvider.values)
-                DropdownMenuItem(
-                  value: provider,
-                  child: Text(provider.label, overflow: TextOverflow.ellipsis),
-                ),
+              for (final mode in TranscriptionMode.values)
+                DropdownMenuItem(value: mode, child: Text(mode.label)),
             ],
             onChanged: busy
                 ? null
                 : (value) {
-                    if (value != null) setState(() => audioProvider = value);
+                    if (value != null) setState(() => audioMode = value);
                   },
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: usingMimo ? mimoModel : audioModel,
-            enabled: !busy,
-            textInputAction: TextInputAction.next,
-            decoration: InputDecoration(
-              labelText: '转写模型',
-              hintText: usingMimo ? mimoAsrDefaultModel : '第三方服务的模型名称',
-            ),
-            autocorrect: false,
-            enableSuggestions: false,
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: usingMimo ? mimoAddress : audioAddress,
-            onChanged: usingMimo ? null : (_) => setState(() {}),
-            enabled: !busy,
-            keyboardType: TextInputType.url,
-            textInputAction: TextInputAction.next,
-            decoration: InputDecoration(
-              labelText: usingMimo ? 'MiMo 服务地址' : '独立转写服务地址（选填）',
-              hintText: usingMimo ? mimoAsrDefaultUrl : null,
-              helperText: usingMimo
-                  ? '留空使用 MiMo 官方地址'
-                  : '填写 API 基础地址或 /audio/transcriptions 完整地址',
-            ),
-          ),
-          const SizedBox(height: 12),
-          if (usingMimo || audioAddress.text.trim().isNotEmpty)
-            TextField(
-              key: ValueKey(audioProvider),
-              controller: usingMimo ? mimoSecret : audioSecret,
-              enabled: !busy,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                labelText: usingMimo ? 'MiMo API Key' : '转写服务 API Key',
-                helperText: usingMimo ? '填写小米平台的 API Key' : '独立服务使用此密钥，免认证可留空',
-              ),
-            )
-          else
-            const InlineStatus(
-              '转写复用答题模型的服务地址与 API Key。',
-              icon: Icons.link_rounded,
-            ),
-          const SizedBox(height: 12),
-          if (usingMimo)
-            DropdownButtonFormField<MimoAsrLanguage>(
-              initialValue: mimoLanguage,
+          if (audioMode.usesLocal) ...[
+            const SizedBox(height: 12),
+            DropdownButtonFormField<LocalSpeechModel>(
+              key: ValueKey(localModel),
+              initialValue: localModel,
               isExpanded: true,
-              decoration: const InputDecoration(labelText: '识别语种'),
+              decoration: const InputDecoration(labelText: '本地转写模型'),
               items: [
-                for (final language in MimoAsrLanguage.values)
-                  DropdownMenuItem(
-                    value: language,
-                    child: Text(language.label),
-                  ),
+                for (final model in LocalSpeechModel.values)
+                  DropdownMenuItem(value: model, child: Text(model.label)),
               ],
               onChanged: busy
                   ? null
                   : (value) {
-                      if (value != null) setState(() => mimoLanguage = value);
-                    },
-            )
-          else ...[
-            DropdownButtonFormField<TranscriptionFormat>(
-              key: ValueKey(audioFormat),
-              initialValue: audioFormat,
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: '转写响应格式'),
-              items: [
-                for (final format in TranscriptionFormat.values)
-                  DropdownMenuItem(value: format, child: Text(format.value)),
-              ],
-              onChanged: busy
-                  ? null
-                  : (value) {
-                      if (value == null) return;
-                      setState(() {
-                        audioFormat = value;
-                        audioAutoChunking =
-                            value == TranscriptionFormat.diarizedJson;
-                      });
+                      if (value != null) setState(() => localModel = value);
                     },
             ),
             const SizedBox(height: 8),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('服务端自动分段'),
-              subtitle: const Text('发送 chunking_strategy=auto。按转写服务要求开启。'),
-              value: audioAutoChunking,
-              onChanged: busy
-                  ? null
-                  : (enabled) => setState(() => audioAutoChunking = enabled),
+            LocalSpeechDownload(key: ValueKey(localModel), model: localModel),
+            const SizedBox(height: 8),
+            InlineStatus(
+              audioMode == TranscriptionMode.local
+                  ? '音轨在设备上识别，不上传到转写服务；使用远程 AI 答题时仍会发送转写文字。'
+                  : '仅在限流、连接失败、超时或服务端故障时切换本地。密钥和配置错误会提示修正。',
             ),
           ],
+          if (audioMode.usesRemote) ..._remoteAudioFields(),
         ],
       ],
     ),
   );
+
+  List<Widget> _remoteAudioFields() => [
+    const SizedBox(height: 12),
+    DropdownButtonFormField<TranscriptionProvider>(
+      key: ValueKey(audioProvider),
+      initialValue: audioProvider,
+      isExpanded: true,
+      decoration: const InputDecoration(labelText: '转写服务'),
+      items: [
+        for (final provider in TranscriptionProvider.values)
+          DropdownMenuItem(
+            value: provider,
+            child: Text(provider.label, overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      onChanged: busy
+          ? null
+          : (value) {
+              if (value != null) setState(() => audioProvider = value);
+            },
+    ),
+    const SizedBox(height: 12),
+    TextField(
+      controller: usingMimo ? mimoModel : audioModel,
+      enabled: !busy,
+      textInputAction: TextInputAction.next,
+      decoration: InputDecoration(
+        labelText: '转写模型',
+        hintText: usingMimo ? mimoAsrDefaultModel : '第三方服务的模型名称',
+      ),
+      autocorrect: false,
+      enableSuggestions: false,
+    ),
+    const SizedBox(height: 12),
+    TextField(
+      controller: usingMimo ? mimoAddress : audioAddress,
+      onChanged: usingMimo ? null : (_) => setState(() {}),
+      enabled: !busy,
+      keyboardType: TextInputType.url,
+      textInputAction: TextInputAction.next,
+      decoration: InputDecoration(
+        labelText: usingMimo ? 'MiMo 服务地址' : '独立转写服务地址（选填）',
+        hintText: usingMimo ? mimoAsrDefaultUrl : null,
+        helperText: usingMimo
+            ? '留空使用 MiMo 官方地址'
+            : '填写 API 基础地址或 /audio/transcriptions 完整地址',
+      ),
+    ),
+    const SizedBox(height: 12),
+    if (usingMimo || audioAddress.text.trim().isNotEmpty)
+      TextField(
+        key: ValueKey(audioProvider),
+        controller: usingMimo ? mimoSecret : audioSecret,
+        enabled: !busy,
+        obscureText: true,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration: InputDecoration(
+          labelText: usingMimo ? 'MiMo API Key' : '转写服务 API Key',
+          helperText: usingMimo ? '填写小米平台的 API Key' : '独立服务使用此密钥，免认证可留空',
+        ),
+      )
+    else
+      const InlineStatus('转写复用答题模型的服务地址与 API Key。', icon: Icons.link_rounded),
+    const SizedBox(height: 12),
+    if (usingMimo)
+      DropdownButtonFormField<MimoAsrLanguage>(
+        initialValue: mimoLanguage,
+        isExpanded: true,
+        decoration: const InputDecoration(labelText: '识别语种'),
+        items: [
+          for (final language in MimoAsrLanguage.values)
+            DropdownMenuItem(value: language, child: Text(language.label)),
+        ],
+        onChanged: busy
+            ? null
+            : (value) {
+                if (value != null) setState(() => mimoLanguage = value);
+              },
+      )
+    else ...[
+      DropdownButtonFormField<TranscriptionFormat>(
+        key: ValueKey(audioFormat),
+        initialValue: audioFormat,
+        isExpanded: true,
+        decoration: const InputDecoration(labelText: '转写响应格式'),
+        items: [
+          for (final format in TranscriptionFormat.values)
+            DropdownMenuItem(value: format, child: Text(format.value)),
+        ],
+        onChanged: busy
+            ? null
+            : (value) {
+                if (value == null) return;
+                setState(() {
+                  audioFormat = value;
+                  audioAutoChunking = value == TranscriptionFormat.diarizedJson;
+                });
+              },
+      ),
+      const SizedBox(height: 8),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('服务端自动分段'),
+        subtitle: const Text('发送 chunking_strategy=auto。按转写服务要求开启。'),
+        value: audioAutoChunking,
+        onChanged: busy
+            ? null
+            : (enabled) => setState(() => audioAutoChunking = enabled),
+      ),
+    ],
+  ];
 
   Widget _actionsPanel() => Panel(
     child: Column(
@@ -1290,7 +1393,7 @@ class _AiPageState extends State<AiPage> {
               onPressed: busy ? null : () => _testConnection(),
               child: const Text('测试连接'),
             ),
-            if (transcription)
+            if (transcription && audioMode.usesRemote)
               OutlinedButton(
                 onPressed: busy ? null : () => _testConnection(audio: true),
                 child: const Text('测试转写连接'),

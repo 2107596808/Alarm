@@ -154,6 +154,7 @@ class Blank {
           'single' => 'single',
           'multiple' => 'multiple',
           'boolean' => 'boolean',
+          'dropdown' => 'dropdown',
           _ => 'blank',
         },
         options: [
@@ -297,7 +298,7 @@ typedef _Field = ({Blank blank, _Question question});
 
 const _textbookInstructionPattern =
     r'\b(?:read|reread|re-read|see|refer\s+to|based\s+on|according\s+to)\s+'
-    r'(?:the\s+)?(?:(?:paras?\.?|paragraphs?)\s*\d+|(?:reading\s+)?passage|text)\b|'
+    r'(?:the\s+)?(?:(?:paras?\.?|paragraphs?)\s*\d+|(?:reading\s+|following\s+|above\s+)?(?:passage|text))\b|'
     r'(?:根据|结合|参照)(?:本|所学|下列)?(?:课文|教材|原文|文章)|课文内容';
 final _textbookInstruction = RegExp(
   _textbookInstructionPattern,
@@ -339,7 +340,45 @@ bool _includesClozePassage(Blank blank) {
   return List.generate(blank.total, (index) => index + 1).every(gaps.contains);
 }
 
-bool _hasEmbeddedPassage(String prompt) => prompt.length > 1000;
+final _localExercise = RegExp(
+  r'\b(?:translate|paraphrase|rewrite|rephrase|correct)\s+(?:each\s+|the\s+)?(?:following\s+|below\s+)?(?:sentences?|phrases?|words?)\b|'
+  r'\b(?:correct\s+form|word\s+formation)\b|'
+  r'(?:翻译|改写|改正)(?:下列|以下|所给|这些)?(?:句子|短语|单词)|所给(?:单词|词语)的正确形式',
+  caseSensitive: false,
+);
+final _providedPassage = RegExp(
+  r'\b(?:passage|text|excerpt|paragraph)\s*[:：]|(?:阅读材料|短文|原文|课文节选)\s*[:：]',
+  caseSensitive: false,
+);
+final _readingQuestion = RegExp(
+  r'\bthe\s+(?:story|passage|article|author|writer|narrator)\b|(?:作者|文中|故事中)',
+  caseSensitive: false,
+);
+final _adjacentPassage = RegExp(
+  r'\b(?:following|above|below)\s+(?:passage|text)\b|(?:上文|下文|以下短文|所给短文)',
+  caseSensitive: false,
+);
+
+bool _hasEmbeddedPassage(String stem, Iterable<String> context) {
+  bool substantial(String text) =>
+      RegExp(r"\b[A-Za-z]+(?:['’][A-Za-z]+)?\b").allMatches(text).length >=
+          12 ||
+      RegExp(r'[\u3400-\u9fff]').allMatches(text).length >= 20;
+  if (stem.length > 1000) return true;
+  for (final part in [stem, ...context]) {
+    final label = _providedPassage.firstMatch(part);
+    if (label != null && substantial(part.substring(label.end))) return true;
+  }
+  if (!_adjacentPassage.hasMatch(stem) || _passageCue.hasMatch(stem)) {
+    return false;
+  }
+  return context.any(
+    (part) =>
+        substantial(part) &&
+        !_textbookInstruction.hasMatch(part) &&
+        RegExp(r'[.!?。！？]').hasMatch(part),
+  );
+}
 
 const _timeout = Duration(seconds: 65);
 const _streamTimeout = Duration(minutes: 4);
@@ -455,6 +494,20 @@ Future<void> testAiConnection(AiSettings settings) async {
   }
 }
 
+class AnswerRequestStats {
+  const AnswerRequestStats(
+    this.elapsed,
+    this.success,
+    this.promptTokens,
+    this.completionTokens,
+    this.totalTokens,
+  );
+
+  final Duration elapsed;
+  final bool success;
+  final int? promptTokens, completionTokens, totalTokens;
+}
+
 Future<AnswerPreview> draftAnswers(
   AiSettings settings,
   Site site,
@@ -470,6 +523,10 @@ Future<AnswerPreview> draftAnswers(
   Map<String, String> expressionErrors = const {},
   AnswerCancellation? cancellation,
   void Function(int current, int total)? onBatch,
+  void Function(String delta)? onThinking,
+  void Function()? onAnswerChunk,
+  void Function(AnswerRequestStats stats)? onRequest,
+  bool Function()? canRequest,
 }) async {
   if (cancellation?.isCancelled == true) return const AnswerPreview([], {});
   final uri = aiEndpoint(settings.baseUrl);
@@ -625,10 +682,13 @@ Future<AnswerPreview> draftAnswers(
     final videoClips = blank.clips.where((clip) => clip.isVideo);
     final promptParts = blank.prompt.split('\n题组配套材料：');
     final stem = promptParts.first;
+    final groupContext = promptParts.skip(1);
     final refersToTextbook =
-        _textbookCue.hasMatch('${blank.workTitle} $stem') ||
+        _textbookCue.hasMatch(stem) ||
         _passageCue.hasMatch(stem) ||
-        promptParts.skip(1).any(_textbookInstruction.hasMatch);
+        groupContext.any(_textbookInstruction.hasMatch) ||
+        _textbookCue.hasMatch(blank.workTitle) &&
+            _readingQuestion.hasMatch(stem);
     final requiresVideoFrames =
         videoClips.isNotEmpty && _videoVisualCue.hasMatch(stem);
     final visualIssue =
@@ -642,8 +702,9 @@ Future<AnswerPreview> draftAnswers(
         site == Site.chaoxing &&
         !documentEvidence &&
         refersToTextbook &&
+        !(_localExercise.hasMatch(stem) && !_passageCue.hasMatch(stem)) &&
         !_includesClozePassage(blank) &&
-        !_hasEmbeddedPassage(stem);
+        !_hasEmbeddedPassage(stem, groupContext);
     final refs = [
       ...documentText,
       ...findMaterialReferences(
@@ -672,6 +733,16 @@ Future<AnswerPreview> draftAnswers(
     if (captionCount > 0) materialsUsed.add('已提供原站字幕 $captionCount 段');
     if (speech.length > captionCount) {
       materialsUsed.add('已提供转写 ${speech.length - captionCount} 段');
+    }
+    for (final clip in speech) {
+      if (clip.transcript.localModel != null) {
+        materialsUsed.add(
+          [
+            '片段 ${clip.number}：${clip.transcript.sourceLabel}',
+            ?clip.transcript.fallbackReason,
+          ].join(' · '),
+        );
+      }
     }
     final reason = switch (blank) {
       _
@@ -705,7 +776,7 @@ Future<AnswerPreview> draftAnswers(
           when blank.documents.isNotEmpty &&
               !documentEvidence &&
               speech.isEmpty &&
-              refersToTextbook =>
+              needsMaterial =>
         materialIssues.firstOrNull ?? '题目要求的原站资料未读到。',
       _
           when missingShared &&
@@ -779,6 +850,8 @@ Future<AnswerPreview> draftAnswers(
       ? expressionErrors
       : const <String, String>{};
   final streaming = Set<List<_Field>>.identity();
+  final nonStreaming = Set<List<_Field>>.identity();
+  final noStreamUsage = Set<List<_Field>>.identity();
   final streamCauses = Map<List<_Field>, Object>.identity();
   final retriedRequests = <String>{};
   final retriedMedia = <String>{};
@@ -786,8 +859,23 @@ Future<AnswerPreview> draftAnswers(
     for (var batchIndex = 0; batchIndex < batches.length; batchIndex++) {
       if (cancellation?.isCancelled == true) return const AnswerPreview([], {});
       final batch = batches[batchIndex];
+      if (canRequest?.call() == false) {
+        for (final pending in batches.skip(batchIndex).expand((item) => item)) {
+          if (!results.any((answer) => answer.blank == pending.blank)) {
+            skipped[pending.blank] = '已到达本机 AI 用量上限，未继续请求。';
+          }
+        }
+        break;
+      }
       onBatch?.call(batchIndex + 1, batches.length);
+      final useStream =
+          streaming.contains(batch) ||
+          onThinking != null && !nonStreaming.contains(batch);
+      var receivedThinking = false;
       final List<dynamic> rows;
+      final requestWatch = Stopwatch()..start();
+      Map? usage;
+      var requestSucceeded = false;
       try {
         rows = await _ask(
           http,
@@ -796,13 +884,39 @@ Future<AnswerPreview> draftAnswers(
           site,
           batch,
           corrections,
-          stream: streaming.contains(batch),
-        ).timeout(streaming.contains(batch) ? _streamTimeout : _timeout);
+          stream: useStream,
+          onAnswerChunk: onAnswerChunk,
+          requestStreamUsage:
+              onRequest != null && !noStreamUsage.contains(batch),
+          onUsage: onRequest == null ? null : (value) => usage = value,
+          onThinking: onThinking == null
+              ? null
+              : (delta) {
+                  if (cancellation?.isCancelled == true) return;
+                  receivedThinking = true;
+                  onThinking(delta);
+                },
+        ).timeout(useStream ? _streamTimeout : _timeout);
+        requestSucceeded = true;
       } catch (error) {
         if (cancellation?.isCancelled == true) {
           return const AnswerPreview([], {});
         }
-        if (_canStreamAnswerBatch(error) && !streaming.contains(batch)) {
+        if (useStream &&
+            !streaming.contains(batch) &&
+            !receivedThinking &&
+            _streamUnsupported(error)) {
+          if (onRequest != null && noStreamUsage.add(batch)) {
+            batches.insert(batchIndex, batch);
+            continue;
+          }
+          nonStreaming.add(batch);
+          batches.insert(batchIndex, batch);
+          continue;
+        }
+        if (_canStreamAnswerBatch(error) &&
+            !useStream &&
+            !nonStreaming.contains(batch)) {
           streaming.add(batch);
           streamCauses[batch] = error;
           batches.insert(batchIndex, batch);
@@ -851,6 +965,27 @@ Future<AnswerPreview> draftAnswers(
         };
         skipped.addEntries(batch.map((field) => MapEntry(field.blank, reason)));
         continue;
+      } finally {
+        requestWatch.stop();
+        int? tokens(String key) => switch (usage?[key]) {
+          final int value when value >= 0 && value <= 1000000000 => value,
+          _ => null,
+        };
+        final prompt = tokens('prompt_tokens') ?? tokens('input_tokens');
+        final completion =
+            tokens('completion_tokens') ?? tokens('output_tokens');
+        onRequest?.call(
+          AnswerRequestStats(
+            requestWatch.elapsed,
+            requestSucceeded,
+            prompt,
+            completion,
+            tokens('total_tokens') ??
+                (prompt != null && completion != null
+                    ? prompt + completion
+                    : null),
+          ),
+        );
       }
       if (cancellation?.isCancelled == true) return const AnswerPreview([], {});
       final used = <int>{};
@@ -1013,6 +1148,11 @@ bool _canStreamAnswerBatch(Object error) => switch (error) {
   _ => false,
 };
 
+bool _streamUnsupported(Object error) => switch (error) {
+  AiProblem(status: 400 || 405 || 415 || 422 || 501) => true,
+  _ => false,
+};
+
 bool _canRetryAnswerBatch(Object error) => switch (error) {
   AiProblem(status: 429 || 502 || 503) => true,
   _ => false,
@@ -1074,6 +1214,10 @@ Future<List<dynamic>> _ask(
   List<_Field> batch,
   Map<String, String> expressionErrors, {
   bool stream = false,
+  bool requestStreamUsage = false,
+  void Function(String delta)? onThinking,
+  void Function()? onAnswerChunk,
+  void Function(Map usage)? onUsage,
 }) async {
   final groups = <_Question, List<Map<String, Object>>>{};
   for (final (index, field) in batch.indexed) {
@@ -1082,6 +1226,13 @@ Future<List<dynamic>> _ask(
       'blank': field.blank.number,
       'totalBlanks': field.blank.total,
       if (!field.blank.isChoice) 'maxLength': field.blank.maxLength,
+      if (field.blank.isChoice && site == Site.classviva) ...{
+        'kind': field.blank.kind,
+        'options': [
+          for (final (optionIndex, option) in field.blank.options.indexed)
+            {'id': optionIndex + 1, 'text': option.display},
+        ],
+      },
       if (expressionErrors[field.blank.id] case final error?) ...{
         'currentExpression': field.blank.existing,
         'previewError': error,
@@ -1107,7 +1258,7 @@ Future<List<dynamic>> _ask(
           'kind': 'matching'
         else if (entry.key.blanks.first.kind != 'blank')
           'kind': entry.key.blanks.first.kind,
-        if (entry.key.blanks.first.isChoice)
+        if (entry.key.blanks.first.isChoice && site != Site.classviva)
           'options': [
             for (final (index, option)
                 in entry.key.blanks.first.options.indexed)
@@ -1166,6 +1317,7 @@ Future<List<dynamic>> _ask(
   final body = jsonEncode({
     'model': settings.model,
     'stream': stream,
+    if (stream && requestStreamUsage) 'stream_options': {'include_usage': true},
     if (reasoning != null) 'reasoning_effort': reasoning.value,
     'messages': [
       {
@@ -1197,6 +1349,7 @@ Future<List<dynamic>> _ask(
             '有 transcriptSegments 时，把直接支持答案的条目 id 写入 transcriptIds，听力选择题必须引用这些编号。'
             '有 transcriptFromField 时，复用包含该字段 id 的题目所提供的 transcripts 和 transcriptSegments。'
             '逐个处理所有 fields，分别使用各题自己的选项。'
+            '同一数学题可混合下拉选填和表达式输入。按题干的空号定位字段；有 fields[].options 时仅用该字段自己的选项编号，不能复用其他空的选项。'
             'needsSource 为 true 的题目必须有资料依据。情节概括可用明确支持该情节的资料，并按空格前后的语法作答。'
             '阅读判断须根据题目指定的文章核对。True 需要原文支持，False 需要原文给出相反信息。'
             '若依据只是「文章没有说这件事」，即使资料明确指出文章没有提及，也不能选 False。'
@@ -1227,8 +1380,17 @@ Future<List<dynamic>> _ask(
   });
   request.write(body);
   var text = stream
-      ? await _readStreamingContent(await request.close())
-      : await _readAssistantContent(await request.close());
+      ? await _readStreamingContent(
+          await request.close(),
+          onThinking: onThinking,
+          onAnswerChunk: onAnswerChunk,
+          onUsage: onUsage,
+        )
+      : await _readAssistantContent(
+          await request.close(),
+          onThinking: onThinking,
+          onUsage: onUsage,
+        );
   if (text.startsWith('```')) {
     text = text
         .replaceFirst(RegExp(r'^```(?:json)?\s*', caseSensitive: false), '')
@@ -1237,7 +1399,11 @@ Future<List<dynamic>> _ask(
   return jsonDecode(text) as List;
 }
 
-Future<String> _readAssistantContent(HttpClientResponse response) async {
+Future<String> _readAssistantContent(
+  HttpClientResponse response, {
+  void Function(String delta)? onThinking,
+  void Function(Map usage)? onUsage,
+}) async {
   if (response.statusCode != 200) {
     await response.drain<void>();
     throw AiProblem(
@@ -1251,12 +1417,21 @@ Future<String> _readAssistantContent(HttpClientResponse response) async {
     if (body.length > 1000000) throw const AiProblem('AI 返回内容过长。');
   }
   final payload = jsonDecode(body.toString()) as Map;
+  if (payload['usage'] case final Map usage) onUsage?.call(usage);
   final choices = payload['choices'] as List?;
   final message = choices?.firstOrNull as Map?;
-  return '${(message?['message'] as Map?)?['content'] ?? ''}'.trim();
+  final value = message?['message'];
+  if (value is! Map) return '';
+  _emitThinking(value, onThinking);
+  return '${value['content'] ?? ''}'.trim();
 }
 
-Future<String> _readStreamingContent(HttpClientResponse response) async {
+Future<String> _readStreamingContent(
+  HttpClientResponse response, {
+  void Function(String delta)? onThinking,
+  void Function()? onAnswerChunk,
+  void Function(Map usage)? onUsage,
+}) async {
   if (response.statusCode != 200) {
     await response.drain<void>();
     throw AiProblem(
@@ -1271,12 +1446,21 @@ Future<String> _readStreamingContent(HttpClientResponse response) async {
     final trimmed = line.trim();
     if (!trimmed.startsWith('data:')) {
       plain.write(line);
+      if (plain.length > 1000000) throw const AiProblem('AI 返回内容过长。');
       continue;
     }
     final data = trimmed.substring(5).trim();
-    if (data.isEmpty || data == '[DONE]') continue;
+    if (data == '[DONE]') break;
+    if (data.isEmpty) continue;
     try {
-      _appendAssistantText(content, jsonDecode(data));
+      final payload = jsonDecode(data);
+      if (payload case {'error': final Map _}) {
+        throw const AiProblem('AI 服务在流式作答中报告错误。');
+      }
+      if (payload case {'usage': final Map usage}) onUsage?.call(usage);
+      final wasEmpty = content.isEmpty;
+      _appendAssistantText(content, payload, onThinking);
+      if (wasEmpty && content.isNotEmpty) onAnswerChunk?.call();
     } on FormatException {
       continue;
     }
@@ -1288,30 +1472,50 @@ Future<String> _readStreamingContent(HttpClientResponse response) async {
   if (raw.isEmpty) return '';
   try {
     final payload = jsonDecode(raw);
+    if (payload case {'usage': final Map usage}) onUsage?.call(usage);
     final fallback = StringBuffer();
-    _appendAssistantText(fallback, payload);
+    _appendAssistantText(fallback, payload, onThinking);
     return fallback.toString().trim();
   } on FormatException {
     return '';
   }
 }
 
-void _appendAssistantText(StringBuffer buffer, Object? payload) {
+void _emitThinking(Map value, void Function(String delta)? onThinking) {
+  if (onThinking == null) return;
+  final reasoning =
+      value['reasoning_summary'] ??
+      value['reasoning_content'] ??
+      value['reasoning'];
+  if (reasoning is String && reasoning.isNotEmpty) onThinking(reasoning);
+}
+
+void _appendAssistantText(
+  StringBuffer buffer,
+  Object? payload,
+  void Function(String delta)? onThinking,
+) {
   if (payload is! Map) return;
   final choices = payload['choices'];
   if (choices is! List || choices.isEmpty) return;
   final choice = choices.first;
   if (choice is! Map) return;
-  final value = choice['delta'] is Map && choice['delta']['content'] != null
-      ? choice['delta']
-      : choice['message'];
+  final value = choice['delta'] ?? choice['message'];
   if (value is! Map) return;
+  _emitThinking(value, onThinking);
   final content = value['content'];
   if (content is String) {
     buffer.write(content);
   } else if (content is List) {
     for (final part in content.whereType<Map>()) {
-      if (part['text'] is String) buffer.write(part['text'] as String);
+      if (part['text'] case final String text) {
+        if (part['type'] == 'reasoning' ||
+            part['type'] == 'reasoning_summary') {
+          onThinking?.call(text);
+        } else if (part['type'] != 'thinking') {
+          buffer.write(text);
+        }
+      }
     }
   }
 }

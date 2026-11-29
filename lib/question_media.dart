@@ -62,12 +62,38 @@ class MediaTranscript {
     required this.fromCaptions,
     this.hasSpeakers = false,
     this.segments = const [],
+    this.localModel,
+    this.fallbackReason,
   });
 
   final String text;
   final bool fromCaptions;
   final bool hasSpeakers;
   final List<TranscriptSegment> segments;
+  final LocalSpeechModel? localModel;
+  final String? fallbackReason;
+
+  String get sourceLabel => fromCaptions
+      ? '原站字幕'
+      : localModel == null
+      ? '远程语音转写'
+      : '本地 Whisper ${localModel!.name}';
+}
+
+Object transcriptionCacheKey(AiSettings? settings) {
+  final asr = settings?.transcription;
+  if (asr == null) return const (false,);
+  if (!asr.mode.usesRemote) return (asr.mode, asr.localModel);
+  return (
+    asr.baseUrl.isNotEmpty ? asr.baseUrl : settings?.baseUrl,
+    asr.model,
+    asr.provider,
+    asr.format,
+    asr.mimoLanguage,
+    asr.autoChunking,
+    asr.mode,
+    asr.mode.usesLocal ? asr.localModel : null,
+  );
 }
 
 class AudioTranscriptCache {
@@ -83,16 +109,7 @@ class AudioTranscriptCache {
         source?.host.isNotEmpty != true) {
       return null;
     }
-    final asr = settings?.transcription;
-    return (
-      clip.key,
-      asr?.baseUrl.isNotEmpty == true ? asr!.baseUrl : settings?.baseUrl,
-      asr?.model,
-      asr?.provider,
-      asr?.format,
-      asr?.mimoLanguage,
-      asr?.autoChunking,
-    );
+    return (clip.key, transcriptionCacheKey(settings));
   }
 
   MediaTranscript? read(QuestionMedia clip, AiSettings? settings) {
@@ -113,7 +130,11 @@ class AudioTranscriptCache {
     MediaTranscript transcript,
   ) {
     final key = _key(clip, settings);
-    if (key == null || transcript.text.length > 60000) return;
+    if (key == null ||
+        transcript.text.length > 60000 ||
+        transcript.fallbackReason != null) {
+      return;
+    }
     _entries.remove(key);
     _entries[key] = (time: DateTime.now(), transcript: transcript);
     if (_entries.length > _limit) _entries.remove(_entries.keys.first);
@@ -145,6 +166,10 @@ class TranscriptSegment {
 class TranscriptionProblem implements Exception {
   const TranscriptionProblem(this.message);
   final String message;
+}
+
+class _RemoteUnavailable extends TranscriptionProblem {
+  const _RemoteUnavailable(super.message);
 }
 
 const mimoAsrDefaultUrl = 'https://api.xiaomimimo.com/v1/chat/completions';
@@ -596,6 +621,8 @@ Future<MediaTranscript> transcribeQuestionMedia(
   bool Function()? isCurrent,
   Future<void>? cancelled,
   Future<File?> Function()? prepareAudio,
+  Future<MediaTranscript?> Function(LocalSpeechModel, Future<File?> Function())?
+  transcribeLocally,
 }) async {
   final referrer = Uri.tryParse(clip.referrer);
   MediaTranscript? subtitles = clip.cueText.isEmpty
@@ -627,6 +654,65 @@ Future<MediaTranscript> transcribeQuestionMedia(
   if (settings == null) {
     throw const TranscriptionProblem('此题需要音视频内容，请在「AI 配置」中开启音视频转写。');
   }
+  Future<File?>? prepared;
+  Future<File?> audio() => prepared ??= prepareAudio?.call() ?? Future.value();
+  Future<MediaTranscript> local({String? fallbackReason}) async {
+    if (isCurrent?.call() == false) throw const TranscriptionProblem('已取消转写。');
+    try {
+      if (transcribeLocally == null) {
+        throw const TranscriptionProblem('当前设备不支持本地转写。');
+      }
+      final result = await transcribeLocally(settings.localModel, audio);
+      if (result == null) throw const TranscriptionProblem('本地模型未转写出可用语音。');
+      if (result.text.length > _textLimit) {
+        throw const TranscriptionProblem('转写内容过长，请使用较短的题目片段。');
+      }
+      return MediaTranscript(
+        result.text,
+        fromCaptions: false,
+        segments: result.segments,
+        localModel: settings.localModel,
+        fallbackReason: fallbackReason,
+      );
+    } on TranscriptionProblem catch (problem) {
+      if (fallbackReason == null) rethrow;
+      throw TranscriptionProblem('$fallbackReason ${problem.message}');
+    }
+  }
+
+  if (settings.mode == TranscriptionMode.local) return local();
+  try {
+    return await _transcribeRemote(
+      clip,
+      read: read,
+      referrer: referrer,
+      baseUrl: baseUrl,
+      apiKey: apiKey,
+      settings: settings,
+      isCurrent: isCurrent,
+      cancelled: cancelled,
+      prepareAudio: prepareAudio == null ? null : audio,
+      subtitles: subtitles,
+    );
+  } on _RemoteUnavailable catch (error) {
+    if (settings.mode != TranscriptionMode.fallback) rethrow;
+    if (subtitles != null) return subtitles;
+    return local(fallbackReason: error.message);
+  }
+}
+
+Future<MediaTranscript> _transcribeRemote(
+  QuestionMedia clip, {
+  required ReadMediaResource read,
+  required Uri? referrer,
+  required String baseUrl,
+  required String apiKey,
+  required TranscriptionSettings settings,
+  required bool Function()? isCurrent,
+  required Future<void>? cancelled,
+  required Future<File?> Function()? prepareAudio,
+  required MediaTranscript? subtitles,
+}) async {
   final (service, key) = _transcriptionService(settings, baseUrl, apiKey);
   TranscriptionProblem? lastProblem;
   bool prepared = false;
@@ -646,6 +732,9 @@ Future<MediaTranscript> transcribeQuestionMedia(
         isCurrent,
         cancelled,
       );
+    } on _RemoteUnavailable catch (problem) {
+      if (settings.mode == TranscriptionMode.fallback) rethrow;
+      lastProblem = problem;
     } on TranscriptionProblem catch (problem) {
       lastProblem = problem;
     } on TimeoutException {
@@ -697,6 +786,9 @@ Future<MediaTranscript> transcribeQuestionMedia(
         cancelled,
       );
       if (spoken != null) return withCaptionFallback(spoken);
+    } on _RemoteUnavailable catch (problem) {
+      if (settings.mode == TranscriptionMode.fallback) rethrow;
+      lastProblem = problem;
     } on TranscriptionProblem catch (problem) {
       lastProblem = problem;
     } on TimeoutException {
@@ -821,6 +913,10 @@ Future<MediaTranscript?> _transcribe(
     }
     final response = await request.close();
     if (response.statusCode != 200) {
+      final status = response.statusCode;
+      if (status == 408 || status == 429 || status >= 500 && status <= 599) {
+        throw _RemoteUnavailable('远程转写暂不可用（HTTP $status）。');
+      }
       throw TranscriptionProblem(
         '转写服务返回 HTTP ${response.statusCode}。请检查转写模型及服务配置。',
       );
@@ -855,8 +951,16 @@ Future<MediaTranscript?> _transcribe(
 
   try {
     return await upload().timeout(
-      probe ? const Duration(seconds: 25) : const Duration(minutes: 3),
+      probe
+          ? const Duration(seconds: 25)
+          : settings.mode == TranscriptionMode.fallback
+          ? const Duration(seconds: 35)
+          : const Duration(minutes: 3),
     );
+  } on TimeoutException {
+    throw const _RemoteUnavailable('远程转写超时。');
+  } on IOException {
+    throw const _RemoteUnavailable('无法连接远程转写服务。');
   } finally {
     http.close(force: true);
   }

@@ -558,6 +558,7 @@ void registerAnswerWebViewTests() {
         provider: TranscriptionProvider.mimo,
         baseUrl: 'http://127.0.0.1:${api.port}',
       );
+    await store.open();
     const host = 'mooc1.chaoxing.com';
     final chapter = Uri.https(host, '/mycourse/studentstudy');
     final card = Uri.https(host, '/mooc-ans/knowledge/cards', {'num': '2'});
@@ -833,12 +834,14 @@ void registerAnswerWebViewTests() {
       '/mooc-ans/work/doHomeWorkNew',
     );
     final found = Completer<InAppWebViewController>();
+    final store = PreviewStore(api.port, supportDirectory: profile);
+    await store.open();
     await tester.pumpWidget(
       MaterialApp(
         home: SchoolBrowser(
           site: Site.chaoxing,
           entry: quiz,
-          store: PreviewStore(api.port, supportDirectory: profile),
+          store: store,
           environment: session.environment,
           onBrowserCreated: found.complete,
           interceptRequest: (_) async => localPage(chaoxingPage),
@@ -954,6 +957,7 @@ void registerAnswerWebViewTests() {
     });
     final store = PreviewStore(api.port, supportDirectory: profile)
       ..vision = true;
+    await store.open();
     const host = 'mooc1.chaoxing.com';
     final chapter = Uri.https(host, '/mycourse/studentstudy');
     final card = Uri.https(host, '/knowledge/cards');
@@ -1222,6 +1226,7 @@ void registerAnswerWebViewTests() {
       final store = PreviewStore(api.port, supportDirectory: profile)
         ..vision = true
         ..transcription = const TranscriptionSettings('fixture-asr');
+      await store.open();
       final browser = Completer<InAppWebViewController>();
       final manifest = delivery == 'HLS' ? '/clip.m3u8' : '/clip.mpd';
       const hls = '''
@@ -2013,7 +2018,7 @@ chunk.m4s
         <section class="TiMu" id="question100" data="1">
           $choiceStem
           <ul class="Zy_ulTop"><li>A. 水</li><li>B. 石头</li><li>C. 茶</li></ul>
-          <div class="correctAnswer">正确答案：AC</div>
+          <div class="correctAnswerBx"><span>正确答案</span><p>AC</p></div>
         </section>
       </div>
       <div id="workpop" hidden>
@@ -2031,15 +2036,16 @@ chunk.m4s
         };
         setTimeout(() => document.querySelector('#publicAnswers').innerHTML =
           '<div class="correctAnswer">第一空：<p>historic; historical</p></div>' +
-          '<div class="correctAnswer">第二空：<p>oriental</p></div>' +
+          '<div class="correctAnswer"><span>（2）</span><span>oriental</span></div>' +
           '<div class="correctAnswer" hidden>第三空：<p>unpublished</p></div>' +
           '<div class="correctAnswer">第四空：<p>ancient</p></div>', 180);
       </script>
     ''';
     String chapterWith(Uri module) =>
         '<script>window.submissions = 0; window.redos = 0;</script>'
-        '<iframe id="module" src="$module" style="width:96%;height:400px"></iframe>'
-        '<iframe id="nearby" src="$nearby" style="width:96%;height:60px"></iframe>';
+        '<iframe id="nearby" src="$nearby" style="width:96%;height:140px"></iframe>'
+        '<div style="height:2400px"></div>'
+        '<iframe id="module" src="$module" style="width:96%;height:400px"></iframe>';
     String wrapperWith(Uri page) =>
         '<iframe id="quiz" src="$page" style="width:96%;height:390px"></iframe>';
     final fixtures = {
@@ -2722,12 +2728,14 @@ chunk.m4s
     final requests = <String?>[];
     final summaryLoads = <String?>[];
     var rejectNextSummary = false;
+    final store = PreviewStore(ai.port, supportDirectory: profile);
+    await store.open();
     await tester.pumpWidget(
       MaterialApp(
         home: SchoolBrowser(
           site: Site.classviva,
           entry: math,
-          store: PreviewStore(ai.port),
+          store: store,
           environment: session.environment,
           onBrowserCreated: (created) => browser = created,
           interceptRequest: (request) async {
@@ -3053,7 +3061,7 @@ chunk.m4s
       <div class="ceyan_name"><h3>U3 TB 1</h3></div>
       <div id="RightCon"><form id="form1"><div class="TiMu">
         <div class="Zy_TItle"><div class="fontLabel">
-          <p>$stem</p><img src="$_cdnImage" width="240" height="120">
+          <p>According to Text B, $stem</p><img src="$_cdnImage" width="240" height="120">
         </div></div>
         <div class="blankItemDiv">
           <textarea id="answerEditor1">已有答案</textarea>

@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
@@ -30,6 +31,8 @@ import java.util.UUID
 class MainActivity : FlutterActivity() {
     private val microphoneRequestCode = 27318
     private var microphoneResult: MethodChannel.Result? = null
+    private val notificationRequestCode = 27322
+    private var notificationResult: MethodChannel.Result? = null
     private val documentRequestCode = 27319
     private val backupInputLimit = 32 * 1024 * 1024
     private var pendingDocument: DocumentRequest? = null
@@ -41,6 +44,11 @@ class MainActivity : FlutterActivity() {
         val io: (List<Uri>) -> Any,
     )
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        StudyBackgroundSync.appOpened()
+        super.onCreate(savedInstanceState)
+    }
+
     override fun onPause() {
         CookieManager.getInstance().flush()
         super.onPause()
@@ -50,6 +58,63 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         registerAppUpdate(this, flutterEngine.dartExecutor.binaryMessenger)
         registerQuestionMedia(this, flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "study_alarm/background_sync")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "schedule" -> {
+                            StudyBackgroundSync.schedule(this, call.arguments == true)
+                            result.success(null)
+                        }
+                        "take" -> result.success(StudyBackgroundSync.takeSnapshot(this, (application as StudyProfileApplication).activeProfile))
+                        else -> result.notImplemented()
+                    }
+                } catch (_: Exception) {
+                    result.error("BACKGROUND_SYNC", "Cannot read or schedule background synchronization", null)
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "study_alarm/profiles")
+            .setMethodCallHandler { call, result ->
+                val profiles = application as StudyProfileApplication
+                when (call.method) {
+                    "current" -> result.success(mapOf("id" to profiles.activeProfile, "available" to (Build.VERSION.SDK_INT >= 28)))
+                    "select" -> {
+                        val id = call.arguments as? String
+                        if (id != null && profiles.selectProfile(id)) result.success(null)
+                        else result.error("PROFILE", "Could not select the study profile", null)
+                    }
+                    "quit" -> {
+                        StudyBackgroundSync.schedule(this, false)
+                        CookieManager.getInstance().flush()
+                        StudyReminderSchedule.save(this, """{"events":[],"summary":"重新打开学习台，加载当前档案。"}""")
+                        result.success(null)
+                        finishAndRemoveTask()
+                        Handler(Looper.getMainLooper()).postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 300)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "study_alarm/reminders")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "schedule" -> try {
+                        StudyReminderSchedule.save(this, call.arguments as String)
+                        result.success(null)
+                    } catch (_: Exception) {
+                        result.error("REMINDERS", "Cannot save notification schedule", null)
+                    }
+                    "requestPermission" -> {
+                        if (notificationResult != null) result.success(false)
+                        else if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                            result.success(StudyReminderSchedule.allowed(this))
+                        } else {
+                            notificationResult = result
+                            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationRequestCode)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "study_alarm/assignment_export")
             .setMethodCallHandler { call, result ->
                 if (call.method == "save") {
@@ -63,6 +128,9 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "save" -> chooseFileDestination(
                         call.argument<String>("path"), "json", "application/json", "study-backup-", result,
+                    )
+                    "saveCalendar" -> chooseFileDestination(
+                        call.argument<String>("path"), "ics", "text/calendar", "study-backup-", result,
                     )
                     "open" -> chooseBackupSources(
                         call.argument<Boolean>("multiple") == true,
@@ -278,6 +346,11 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == notificationRequestCode) {
+            notificationResult?.success(StudyReminderSchedule.allowed(this))
+            notificationResult = null
+            return
+        }
         if (requestCode != microphoneRequestCode) return
         val result = microphoneResult
         microphoneResult = null
@@ -288,6 +361,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        StudyBackgroundSync.appClosed()
+        notificationResult?.success(false)
+        notificationResult = null
         microphoneResult?.success(false)
         microphoneResult = null
         pendingDocument?.let { it.result.success(it.cancelled) }

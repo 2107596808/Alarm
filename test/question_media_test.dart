@@ -195,6 +195,84 @@ void main() {
     );
   });
 
+  test('仅本地模式优先用字幕，否则使用解码的 PCM，不读取远程转写配置', () async {
+    final audio = File('fixture.pcm');
+    const spoken = MediaTranscript('Local dialogue', fromCaptions: false);
+    var uses = 0;
+    Future<MediaTranscript> process(QuestionMedia source) =>
+        transcribeQuestionMedia(
+          source,
+          read: (_, _, _) async => fail('本地不能走远程音频上传路径'),
+          settings: const TranscriptionSettings(
+            '',
+            mode: TranscriptionMode.local,
+            localModel: LocalSpeechModel.base,
+          ),
+          prepareAudio: () async => audio,
+          transcribeLocally: (model, prepare) async {
+            uses++;
+            expect(model, LocalSpeechModel.base);
+            expect(await prepare(), same(audio));
+            return spoken;
+          },
+        );
+    final subtitles = await process(
+      const QuestionMedia(
+        '音频',
+        ['https://media.chaoxing.com/q.mp3'],
+        [],
+        'https://mooc1.chaoxing.com',
+        cueText: 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nListen.\n',
+      ),
+    );
+    expect(subtitles.fromCaptions, isTrue);
+    expect(uses, 0);
+    final transcript = await process(clip);
+    expect(transcript.sourceLabel, '本地 Whisper base');
+    expect(transcript.hasSpeakers, isFalse);
+    expect(uses, 1);
+  });
+
+  test('服务限流才降级且保留原因，认证失败不被本地结果掩盖', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var status = HttpStatus.tooManyRequests;
+    var calls = 0;
+    server.listen((request) async {
+      await request.drain<void>();
+      request.response.statusCode = status;
+      await request.response.close();
+    });
+    Future<MediaTranscript> process() => transcribeQuestionMedia(
+      clip,
+      settings: TranscriptionSettings(
+        'remote-test',
+        baseUrl: 'http://127.0.0.1:${server.port}/v1',
+        mode: TranscriptionMode.fallback,
+      ),
+      read: (_, _, _) async => (mimeType: 'audio/mpeg', bytes: [1, 2, 3]),
+      transcribeLocally: (model, audio) async {
+        calls++;
+        return const MediaTranscript('Offline result', fromCaptions: false);
+      },
+    );
+    final fallback = await process();
+    expect(fallback.localModel, LocalSpeechModel.tiny);
+    expect(fallback.fallbackReason, contains('HTTP 429'));
+    status = HttpStatus.unauthorized;
+    await expectLater(
+      process(),
+      throwsA(
+        isA<TranscriptionProblem>().having(
+          (error) => error.message,
+          'message',
+          contains('HTTP 401'),
+        ),
+      ),
+    );
+    expect(calls, 1);
+  });
+
   test('分角色服务收到音频和分段参数，按首次出现顺序给说话人编号', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));

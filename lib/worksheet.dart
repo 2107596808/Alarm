@@ -11,6 +11,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'answer.dart';
 import 'materials.dart';
+import 'math_text.dart';
 import 'question_media.dart';
 import 'question_media_processing.dart';
 
@@ -587,7 +588,8 @@ class _WorksheetViewState extends State<WorksheetView> {
         : question.prompt;
     final numbers = {
       for (final draft in drafts)
-        if (!draft.blank.isChoice) draft.blank.number: draft,
+        if (!draft.blank.isChoice || draft.blank.kind == 'dropdown')
+          draft.blank.number: draft,
     };
     final style = Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.6);
     final spans = <InlineSpan>[];
@@ -597,7 +599,9 @@ class _WorksheetViewState extends State<WorksheetView> {
       final draft = numbers[number];
       if (number == null || draft == null) continue;
       if (offset < match.start) {
-        spans.add(TextSpan(text: prompt.substring(offset, match.start)));
+        spans.addAll(
+          mathTextSpans(prompt.substring(offset, match.start), style),
+        );
       }
       spans.add(
         WidgetSpan(
@@ -613,9 +617,11 @@ class _WorksheetViewState extends State<WorksheetView> {
       );
       offset = match.end;
     }
-    if (spans.isEmpty) return SelectableText(prompt, style: style);
     if (offset < prompt.length) {
-      spans.add(TextSpan(text: prompt.substring(offset)));
+      spans.addAll(mathTextSpans(prompt.substring(offset), style));
+    }
+    if (!spans.any((span) => span is WidgetSpan)) {
+      return SelectableText(prompt, style: style);
     }
     return SelectionArea(
       child: Text.rich(TextSpan(children: spans), style: style),
@@ -711,6 +717,26 @@ class _WorksheetViewState extends State<WorksheetView> {
       );
     }
     final multiple = blank.kind == 'multiple';
+    if (blank.kind == 'dropdown') {
+      return InputDecorator(
+        decoration: InputDecoration(labelText: '第 ${blank.number} 空 · 下拉选填'),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            isExpanded: true,
+            value: draft.selection.firstOrNull,
+            hint: const Text('请选择'),
+            items: [
+              for (final option in blank.options)
+                DropdownMenuItem(
+                  value: option.key,
+                  child: MathText(option.display),
+                ),
+            ],
+            onChanged: enabled ? (value) => _selectSingle(draft, value) : null,
+          ),
+        ),
+      );
+    }
     final options = Column(
       children: [
         for (final option in blank.options)
@@ -768,7 +794,7 @@ class _WorksheetViewState extends State<WorksheetView> {
         clipBehavior: Clip.antiAlias,
         child: multiple
             ? CheckboxListTile(
-                title: Text(option.display),
+                title: MathText(option.display),
                 value: selected,
                 controlAffinity: ListTileControlAffinity.leading,
                 onChanged: !enabled
@@ -783,7 +809,7 @@ class _WorksheetViewState extends State<WorksheetView> {
               )
             : RadioListTile<String>(
                 value: option.key,
-                title: Text(option.display),
+                title: MathText(option.display),
                 enabled: enabled,
                 toggleable: draft.canClearSingle,
               ),
@@ -1084,6 +1110,14 @@ class _WorksheetMaterialsState extends State<_WorksheetMaterials> {
                 ),
               ],
             ),
+            if (widget.clips.any((clip) => clip.isVideo))
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  '材料预览不计入原站视频任务进度。',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
             for (final (index, clip) in widget.clips.indexed)
               ListTile(
                 dense: true,

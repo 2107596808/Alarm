@@ -1,4 +1,4 @@
-({ site, username, password, submitted = [], prepared = [], fillOnly = false, expectedPage }) => {
+({ site, username, password, submitted = [], prepared = [], fillOnly = false, expectedPage, classvivaRoute }) => {
   const address = location.origin + location.pathname;
   const realm = address.toLowerCase();
   if (expectedPage && address !== expectedPage) return { state: "waiting", realm };
@@ -9,6 +9,7 @@
   const usable = element => visible(element) && !element.disabled && !element.readOnly;
   const first = (root, selector) => [...root.querySelectorAll(selector)].find(usable);
   const unipus = site === "unipus";
+  const classviva = site === "classviva";
   const unipusCas = unipus && address === "https://sso.unipus.cn/sso/login";
   let userSelector, passwordSelector, buttonSelector;
   if (site === "gdut" && address === "https://authserver.gdut.edu.cn/authserver/login") {
@@ -32,17 +33,20 @@
       } catch (_) { return false; }
     });
     const campusAccount = /@(?:connect\.)?hkust-gz\.edu\.cn$/i.test(username);
-    if (school && (campusAccount || !first(document, passwordSelector))) {
-      if (fillOnly) return { state: "waiting", realm };
+    const localForm = first(document, passwordSelector);
+    const useCampus = classvivaRoute === 'campus' || classvivaRoute !== 'platform' && (campusAccount || !localForm);
+    if (!fillOnly && useCampus) {
+      if (!school) return { state: 'unsupported', realm };
       if (submitted.includes(`${realm}:sso`)) return { state: "submitted", realm: `${realm}:sso` };
       school.click();
       return { state: "redirect", realm: `${realm}:sso` };
     }
-  } else if (site === "classviva" &&
-      address === "https://sso.hkust-gz.edu.cn/Account/Login") {
+  } else if (classviva &&
+      realm === "https://sso.hkust-gz.edu.cn/account/login") {
+    if (classvivaRoute === 'platform') return { state: 'unsupported', realm };
     userSelector = 'input#Username';
     passwordSelector = 'input#Password[type="password"]';
-    buttonSelector = 'button[type="submit"], button:not([type]), input[type="submit"]';
+    buttonSelector = 'button[type="submit"], input[type="submit"]';
   } else if (site === "chaoxing" &&
       address === "https://passport2.chaoxing.com/login") {
     userSelector = 'input#phone, input#uname, input[name="uname"], input#username';
@@ -105,16 +109,22 @@
     [...element.querySelectorAll('iframe, canvas, input, [role="slider"]')].some(shown) ||
     /验证码|拖动滑块|人机验证|captcha/i.test(element.textContent)));
   if (challengeField || challengeWidget) return { state: "challenge", realm };
-  const errors = [...document.querySelectorAll(
+  const errorNodes = [...document.querySelectorAll(
     '#loginerrormessage, .loginerrors, .validation-summary-errors, .field-validation-error, ' +
     '#errorMsg, #showErrorTip, #show_error, #login_err, #pwdError, #phoneError, #msg, .auth_error, ' +
     '.usso-message-warning, .usso-message-error' + (unipusCas ? ', #return-error' : '')
-  )].filter(visible).map(element => element.textContent.trim()).filter(Boolean);
+  )].filter(visible);
+  const before = classviva ? window.studyAlarmClassvivaLoginErrors : null;
+  const errors = errorNodes.filter(node => !classviva || submitted.includes(realm) &&
+    before?.get(node) !== node.textContent.trim()).map(node => node.textContent.trim()).filter(Boolean);
   if (errors.some(text => /错误|不正确|有误|不匹配|失败|锁定|无效|incorrect|invalid|failed|locked/i.test(text))) {
-    return { state: "failed", realm };
+    return { state: "failed", realm, allowPlatformFallback: classviva &&
+      errors.some(text => /密码|用户名|账号|password|username|credentials/i.test(text)) &&
+      !errors.some(text => /锁定|locked|too many|过多|频繁|rate limit/i.test(text)) };
   }
   if (submitted.includes(realm)) return { state: "submitted", realm };
   const button = first(unipusCas ? document : root, buttonSelector) ||
+    (classviva && first(root, 'button:not([type])')) ||
     (!unipusCas && unipus && [...root.querySelectorAll('button')]
       .find(element => usable(element) && /^登\s*录$/.test(element.textContent.trim())));
   if (!button) return { state: "waiting", realm };
@@ -137,6 +147,9 @@
     'input#rememberMe[type="checkbox"], input#RememberLogin[type="checkbox"]'
   )) {
     if (usable(checkbox) && !checkbox.checked) checkbox.click();
+  }
+  if (classviva) {
+    window.studyAlarmClassvivaLoginErrors = new Map(errorNodes.map(node => [node, node.textContent.trim()]));
   }
   button.click();
   return { state: "submitted", realm };

@@ -4,8 +4,11 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/app_update.dart';
+import 'package:study_alarm/main.dart';
+import 'package:study_alarm/study.dart';
 import 'package:study_alarm/update_dialog.dart';
 
 void main() {
@@ -119,6 +122,108 @@ void main() {
     );
   });
 
+  Future<void> startApp(
+    WidgetTester tester,
+    AppUpdater updater, {
+    StudyStore? store,
+  }) async {
+    await tester.pumpWidget(
+      StudyApp(
+        home: StudyHome(
+          key: UniqueKey(),
+          store: store ?? _DefaultUpdateStudyStore(),
+          updater: updater,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+  }
+
+  final preference = find.widgetWithText(SwitchListTile, '启动时自动检查更新');
+  final manualCheck = find.byTooltip('检查更新');
+
+  testWidgets('每次启动默认检查，关闭后保留设置且仍可手动检查', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final update = AppUpdate('0.1.10', '', url, bytes.length, hash, null);
+    final updater = _WindowsUpdater(windows, () async => update);
+    Future<void> restart() =>
+        startApp(tester, updater, store: _StartingStudyStore());
+
+    await restart();
+    expect(updater.checks, 1);
+    expect(find.text('发现新版本 0.1.10'), findsOneWidget);
+    expect(tester.widget<SwitchListTile>(preference).value, isTrue);
+    await tester.tap(find.text('关闭'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(updater.checks, 1);
+    expect(find.byType(UpdateDialog), findsNothing);
+
+    await restart();
+    expect(updater.checks, 2);
+    await tester.tap(preference);
+    await tester.pump();
+    expect(tester.widget<SwitchListTile>(preference).value, isFalse);
+    await tester.tap(find.text('关闭'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await restart();
+    expect(updater.checks, 2);
+    expect(find.byType(UpdateDialog), findsNothing);
+    await tester.tap(manualCheck);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(updater.checks, 3);
+    expect(find.text('发现新版本 0.1.10'), findsOneWidget);
+    expect(tester.widget<SwitchListTile>(preference).value, isFalse);
+    await tester.tap(preference);
+    await tester.pump();
+    expect(tester.widget<SwitchListTile>(preference).value, isTrue);
+    await tester.tap(find.text('关闭'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await restart();
+    expect(updater.checks, 4);
+    expect(find.text('发现新版本 0.1.10'), findsOneWidget);
+  });
+
+  testWidgets('手动检查复用正在执行的启动检查，只打开一个弹窗', (tester) async {
+    final pending = Completer<AppUpdate?>();
+    final updater = _WindowsUpdater(windows, () => pending.future);
+
+    await startApp(tester, updater);
+    expect(updater.checks, 1);
+    expect(find.byType(UpdateDialog), findsNothing);
+    await tester.tap(manualCheck);
+    pending.complete(AppUpdate('0.1.10', '', url, bytes.length, hash, null));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(UpdateDialog, skipOffstage: false), findsOneWidget);
+    expect(find.text('发现新版本 0.1.10'), findsOneWidget);
+    expect(updater.checks, 1);
+  });
+
+  testWidgets('启动检查无新版或离线时保持安静', (tester) async {
+    final current = _WindowsUpdater(windows, () async => null);
+    final offline = _WindowsUpdater(
+      windows,
+      () async => throw const SocketException('offline'),
+    );
+    for (final updater in [current, offline]) {
+      await startApp(tester, updater);
+      expect(updater.checks, 1);
+      expect(find.byType(UpdateDialog), findsNothing);
+    }
+  });
+
   testWidgets('Android 更新息屏恢复与重开弹窗沿用原下载', (tester) async {
     final updater = _AndroidUpdater(
       AppUpdate('0.1.21', '', url, 100, hash, 22),
@@ -181,6 +286,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(updater.installs, 1);
   });
+}
+
+class _StartingStudyStore extends StudyStore {
+  @override
+  Future<StudyData> open({bool recoverCorruption = true}) =>
+      Completer<StudyData>().future;
+}
+
+class _DefaultUpdateStudyStore extends _StartingStudyStore {
+  @override
+  Future<bool> autoCheckUpdates() async => true;
+}
+
+class _WindowsUpdater extends AppUpdater {
+  _WindowsUpdater(this.installed, this.respond);
+
+  final InstalledRelease installed;
+  final Future<AppUpdate?> Function() respond;
+  int checks = 0;
+
+  @override
+  Future<InstalledRelease> installedRelease() async => installed;
+
+  @override
+  Future<AppUpdate?> check(InstalledRelease installed) {
+    checks++;
+    return respond();
+  }
 }
 
 class _AndroidUpdater extends AppUpdater {

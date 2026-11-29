@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -69,7 +70,28 @@ Future<Uint8List?> openBackupFile(int limit, Exception tooLarge) async {
   return files.isEmpty ? null : files.single.read(limit, tooLarge);
 }
 
-Future<bool> saveBackupFile(Uint8List bytes, String name) async {
+Future<bool> saveBackupFile(Uint8List bytes, String name) =>
+    _saveFile(bytes, name, 'save', _types);
+
+Future<bool> saveCalendarFile(String text) => _saveFile(
+  Uint8List.fromList(utf8.encode(text)),
+  'StudyAlarm.ics',
+  'saveCalendar',
+  const [
+    XTypeGroup(
+      label: 'iCalendar',
+      extensions: ['ics'],
+      mimeTypes: ['text/calendar'],
+    ),
+  ],
+);
+
+Future<bool> _saveFile(
+  Uint8List bytes,
+  String name,
+  String method,
+  List<XTypeGroup> types,
+) async {
   if (Platform.isAndroid) {
     final folder = await (await getTemporaryDirectory()).createTemp(
       'study-backup-',
@@ -77,7 +99,7 @@ Future<bool> saveBackupFile(Uint8List bytes, String name) async {
     final file = File('${folder.path}/$name');
     try {
       await file.writeAsBytes(bytes, flush: true);
-      return await _channel.invokeMethod<bool>('save', {'path': file.path}) ??
+      return await _channel.invokeMethod<bool>(method, {'path': file.path}) ??
           false;
     } finally {
       if (await file.exists()) await file.delete();
@@ -86,7 +108,7 @@ Future<bool> saveBackupFile(Uint8List bytes, String name) async {
   }
   final target = await getSaveLocation(
     suggestedName: name,
-    acceptedTypeGroups: _types,
+    acceptedTypeGroups: types,
   );
   if (target == null) return false;
   await File(target.path).writeAsBytes(bytes, flush: true);

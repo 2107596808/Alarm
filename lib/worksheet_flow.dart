@@ -38,6 +38,8 @@ typedef _ReviewRow = ({
 });
 
 typedef WorksheetRecording = ({
+  String word,
+  String phonetic,
   String prompt,
   String score,
   String detail,
@@ -171,6 +173,8 @@ class WorksheetFlowPage {
         if (data['recordings'] case final List rows)
           for (final row in rows.whereType<Map>().take(100))
             (
+              word: text(row, 'word', 500),
+              phonetic: text(row, 'phonetic', 150),
               prompt: text(row, 'prompt', 6000),
               score: text(row, 'score', 120),
               detail: text(row, 'detail', 450),
@@ -190,7 +194,7 @@ class WorksheetFlowPage {
   }
 
   static final _recordingAction = RegExp(
-    r'^(?:record|stop|prepare|replay|sample[0-7]):\d{1,2}$',
+    r'^(?:record|stop|prepare|replay|previousWord|nextWord|sample[0-7]):\d{1,2}$',
   );
 }
 
@@ -263,11 +267,25 @@ class WorksheetRecordingView extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           SectionHeading(
-                            page.recordings.length == 1
+                            row.word.isNotEmpty
+                                ? '请朗读'
+                                : page.recordings.length == 1
                                 ? '录音作答'
                                 : '第 ${index + 1} 题',
                             icon: Icons.mic_none_rounded,
                           ),
+                          if (row.word.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            SelectableText(
+                              row.word,
+                              style: theme.textTheme.headlineSmall,
+                            ),
+                            if (row.phonetic.isNotEmpty)
+                              SelectableText(
+                                row.phonetic,
+                                style: theme.textTheme.bodyMedium,
+                              ),
+                          ],
                           if (row.prompt.isNotEmpty) ...[
                             const SizedBox(height: 12),
                             SelectableText(
@@ -314,6 +332,16 @@ class WorksheetRecordingView extends StatelessWidget {
                                     Icons.volume_up_outlined,
                                   ),
                                 ('replay', '回放录音', Icons.headphones_rounded),
+                                (
+                                  'previousWord',
+                                  '上一个词',
+                                  Icons.chevron_left_rounded,
+                                ),
+                                (
+                                  'nextWord',
+                                  '下一个词',
+                                  Icons.chevron_right_rounded,
+                                ),
                               ])
                                 if (page.recordingTickets.containsKey(
                                   '$action:$index',

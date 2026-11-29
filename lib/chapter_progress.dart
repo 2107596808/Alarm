@@ -4,6 +4,59 @@ import 'package:html/dom.dart';
 
 const chaoxingAttemptLimit = 5;
 
+class ChaoxingChapterTasks {
+  const ChaoxingChapterTasks._(this.remaining, this.completed, this.preview);
+
+  final int? remaining;
+  final bool completed, preview;
+
+  String get label => completed
+      ? '章节任务点已全部完成'
+      : preview
+      ? '章节为复习模式 · 无法完成任务点'
+      : '章节还有 $remaining 个待完成任务点';
+
+  Map<String, Object?> toJson() => {
+    if (remaining != null) 'remaining': remaining,
+    if (completed) 'completed': true,
+    if (preview) 'preview': true,
+  };
+
+  static ChaoxingChapterTasks? fromJson(Map data) {
+    final count = data['remaining'];
+    if (data['preview'] == true) {
+      return const ChaoxingChapterTasks._(null, false, true);
+    }
+    if (count is int && count > 0) {
+      return ChaoxingChapterTasks._(count, false, false);
+    }
+    if (data['completed'] == true) {
+      return const ChaoxingChapterTasks._(0, true, false);
+    }
+    return null;
+  }
+
+  static ChaoxingChapterTasks? fromDirectoryRow(Element? row) {
+    if (row == null) return null;
+    final count = row.querySelector(
+      'input.knowledgeJobCount, input.jobUnfinishCount',
+    );
+    final badge = row.querySelector('.catalog_points_yi');
+    return fromJson({
+      'remaining': int.tryParse(
+        (count?.attributes['value'] ??
+                badge?.querySelector('.orangeNew')?.text ??
+                badge?.text ??
+                '')
+            .trim(),
+      ),
+      'completed': row.querySelector('.icon_yiwanc, .icon_Completed') != null,
+      'preview':
+          row.querySelector('.icon-review, .catalog_points_review') != null,
+    });
+  }
+}
+
 class ChapterProgress {
   const ChapterProgress({
     this.lastAttempt,

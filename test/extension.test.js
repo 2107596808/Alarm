@@ -156,6 +156,20 @@ test('扩展不把 HTTP 403 当成登录失效', async context => {
   await assert.rejects(read(classvivaUrl), { code: 'login' });
 });
 
+test('扩展导入主应用快照，保留超星和 U校园且丢弃凭据与链接', async () => {
+  const { readAppSnapshot, reminderTasks } = await import('../extension/snapshot.js');
+  const due = Date.UTC(2026, 11, 1);
+  const snapshot = readAppSnapshot(JSON.stringify({format: 'StudyAlarm.extension-snapshot', version: 1,
+    generated: due, tasks: [
+      { site: 'chaoxing', state: 'pending', title: '章节测验', due, url: 'https://example.invalid/private' },
+      { site: 'unipus', state: 'unknown', title: '必修练习', due, password: 'fixture-secret' },
+      { site: 'classviva', state: 'below', title: '数学作业', due }
+    ] }));
+  assert.deepEqual(reminderTasks({ appSnapshot: snapshot, tasks: [] }).map(task => task.site), ['chaoxing', 'unipus']);
+  assert.equal(reminderTasks({ appSnapshot: snapshot }).length, 3);
+  assert.doesNotMatch(JSON.stringify(snapshot), /fixture-secret|private/);
+});
+
 test('扩展识别 Classviva 的最终成绩整句', async context => {
   const main = {
     querySelector() { return null; },
