@@ -27,6 +27,10 @@ const _unipusNotice = '$_unipusTitle即将截止';
 
 void registerStartupTests() {
   testWidgets('平台同步总超时保留快照，可重试且拒绝迟到结果', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
     final profile = await Directory.systemTemp.createTemp(
       'study-sync-timeout-',
     );
@@ -42,6 +46,7 @@ void registerStartupTests() {
       due: now.add(const Duration(hours: 8)),
     );
     existing.updateWork(Site.unipus, [item('既有快照')], complete: true);
+    existing.synced.addAll({for (final site in Site.values) site: now});
     await seed.save(existing);
     final late = Completer<SiteSync>();
     final retry = Completer<SiteSync>();
@@ -61,18 +66,29 @@ void registerStartupTests() {
         ),
       ),
     );
-    final platforms = find.descendant(
-      of: find.byType(NavigationBar).evaluate().isEmpty
-          ? find.byType(ListTile)
-          : find.byType(NavigationBar),
-      matching: find.text(Shelf.platforms.label),
-    );
+    final platforms = find.widgetWithText(ListTile, Shelf.platforms.label);
     await tester.tap(platforms);
+    await tester.pump();
     final card = find.ancestor(
       of: find.text(Site.unipus.title),
       matching: find.byType(Panel),
     );
-    final sync = find.descendant(of: card, matching: find.text('同步'));
+    final sync = find.descendant(
+      of: card,
+      matching: find.widgetWithText(TextButton, '同步'),
+    );
+    await _waitFor(
+      tester,
+      () =>
+          sync.evaluate().isNotEmpty &&
+          tester.widget<TextButton>(sync).onPressed != null,
+      '平台初始化并启用同步按钮',
+      settle: false,
+      attempts: 300,
+    );
+    await tester.ensureVisible(sync);
+    await tester.tap(sync);
+    await _waitFor(tester, () => attempts == 1, '手动同步已开始', settle: false);
     await _waitFor(
       tester,
       () => find.textContaining('读取原站数据超时').evaluate().isNotEmpty,
@@ -1087,8 +1103,9 @@ Future<void> _waitFor(
   bool Function() condition,
   String description, {
   bool settle = true,
+  int attempts = 100,
 }) async {
-  for (var attempt = 0; attempt < 100; attempt++) {
+  for (var attempt = 0; attempt < attempts; attempt++) {
     if (condition()) {
       if (settle) await tester.pumpAndSettle(const Duration(milliseconds: 100));
       return;
