@@ -25,6 +25,7 @@ class StudyToolsPage extends StatefulWidget {
     required this.onRestored,
     required this.reminders,
     required this.refreshReminders,
+    this.beforeRestore,
     this.profiles,
   });
 
@@ -34,6 +35,7 @@ class StudyToolsPage extends StatefulWidget {
   final void Function(StudyData) onRestored;
   final SystemReminders reminders;
   final Future<void> Function() refreshReminders;
+  final Future<void> Function()? beforeRestore;
   final StudyProfiles? profiles;
 
   @override
@@ -87,6 +89,8 @@ class _StudyToolsPageState extends State<StudyToolsPage> {
   }
 
   Future<void> _restore() async {
+    await widget.beforeRestore?.call();
+    if (!mounted) return;
     final file = await openBackupFile(fullBackupLimit, fullBackupTooLarge);
     if (file == null || !mounted) return;
     final password = await askBackupPassword(context, creating: false);

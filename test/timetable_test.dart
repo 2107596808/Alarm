@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/study.dart';
 import 'package:study_alarm/timetable.dart';
@@ -85,6 +86,41 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('窄屏课程块中的长教室名称换行且不显示省略号', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const room = '教学四号楼二层 203 智慧教室';
+    final longRoomTable = Timetable('20261', '2026–2027 第一学期', 13, {
+      13: WeekSchedule(
+        [monday],
+        [
+          _lesson('高等数学', monday, [1, 2], room: room),
+        ],
+      ),
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TimetablePage(
+            timetable: longRoomTable,
+            selectedWeek: 13,
+            onWeekChanged: (_) {},
+            now: now,
+            desktop: false,
+          ),
+        ),
+      ),
+    );
+
+    final roomText = tester.widget<Text>(find.text(room));
+    expect(roomText.maxLines, isNull);
+    expect(roomText.overflow, TextOverflow.clip);
+    expect(roomText.textDirection, isNull);
+    final paragraph = tester.renderObject<RenderParagraph>(find.text(room));
+    expect(paragraph.size.height, greaterThan(roomText.style!.fontSize! * 1.2));
+    expect(tester.takeException(), isNull);
+  });
 }
 
 Lesson _lesson(

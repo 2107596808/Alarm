@@ -503,17 +503,18 @@ class _CourseBlock extends StatelessWidget {
                       ),
                     ),
                     if (room)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 3),
-                        child: Text(
-                          lesson.room,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: textColor.withValues(alpha: 0.8),
-                            fontSize: font - 1,
-                            height: 1.2,
+                      Flexible(
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 3),
+                          child: Text(
+                            lesson.room,
+                            overflow: TextOverflow.clip,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: textColor.withValues(alpha: 0.8),
+                              fontSize: font - 1,
+                              height: 1.2,
+                            ),
                           ),
                         ),
                       ),

@@ -5,7 +5,6 @@ import 'ai_config.dart';
 import 'answer.dart';
 import 'backup_protection.dart';
 import 'local_speech_panel.dart';
-import 'platform_backup_page.dart';
 import 'question_media.dart';
 import 'school_login.dart';
 import 'school_session.dart';
@@ -27,6 +26,8 @@ class PlatformsPage extends StatelessWidget {
     required this.onLogin,
     required this.onSync,
     this.onTools,
+    this.onFullBackup,
+    this.onPlatformBackup,
     this.onDiagnostics,
   });
 
@@ -40,6 +41,8 @@ class PlatformsPage extends StatelessWidget {
   final Future<void> Function(Site) onLogin;
   final Future<void> Function(Site) onSync;
   final Future<void> Function()? onTools;
+  final Future<void> Function()? onFullBackup;
+  final Future<void> Function()? onPlatformBackup;
   final VoidCallback? onDiagnostics;
 
   Future<void> editAccount(BuildContext context, Site site) async {
@@ -118,9 +121,15 @@ class PlatformsPage extends StatelessWidget {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
+                  if (onFullBackup != null)
+                    FilledButton.icon(
+                      onPressed: ready ? onFullBackup : null,
+                      icon: const Icon(Icons.lock_outline),
+                      label: const Text('全量备份与恢复'),
+                    ),
                   if (onTools != null)
                     FilledButton.tonalIcon(
-                      onPressed: ready && running.isEmpty ? onTools : null,
+                      onPressed: ready ? onTools : null,
                       icon: const Icon(Icons.inventory_2_outlined),
                       label: const Text('数据与工具'),
                     ),
@@ -131,16 +140,7 @@ class PlatformsPage extends StatelessWidget {
                       label: const Text('同步诊断'),
                     ),
                   OutlinedButton.icon(
-                    onPressed: !ready || running.isNotEmpty
-                        ? null
-                        : () => Navigator.of(context).push<void>(
-                            MaterialPageRoute(
-                              builder: (_) => PlatformBackupPage(
-                                store: store,
-                                session: session,
-                              ),
-                            ),
-                          ),
+                    onPressed: ready ? onPlatformBackup : null,
                     icon: const Icon(Icons.backup_outlined),
                     label: const Text('平台账号与会话备份'),
                   ),

@@ -13,9 +13,11 @@ class PlatformBackupPage extends StatefulWidget {
     super.key,
     required this.store,
     required this.session,
+    this.beforeImport,
   });
   final StudyStore store;
   final SchoolSession? session;
+  final Future<void> Function()? beforeImport;
 
   @override
   State<PlatformBackupPage> createState() => _PlatformBackupPageState();
@@ -127,6 +129,8 @@ class _PlatformBackupPageState extends State<PlatformBackupPage> {
   });
 
   Future<void> _import() => _run(() async {
+    await widget.beforeImport?.call();
+    if (!mounted) return;
     final bytes = await openBackupFile(
       platformBackupLimit,
       const FormatException('平台备份文件过大。'),

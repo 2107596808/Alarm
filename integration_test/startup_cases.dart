@@ -26,6 +26,81 @@ const _unipusTitle = '英语第一单元 · 必修 1/3';
 const _unipusNotice = '$_unipusTitle即将截止';
 
 void registerStartupTests() {
+  testWidgets('同步中可打开全量备份，旧同步不会覆盖恢复前的数据', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1000, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final profile = await Directory.systemTemp.createTemp('study-backup-sync-');
+    final seed = StudyStore(supportDirectory: profile);
+    final snapshot = await seed.open();
+    const existing = Work(
+      id: 'backup-existing',
+      site: Site.unipus,
+      title: '备份中的原任务',
+      course: '英语',
+      state: WorkState.pending,
+    );
+    snapshot.mergeWork([existing]);
+    await seed.save(snapshot);
+    final pending = Completer<SiteSync>();
+    final fixture = _StartupFixture(
+      DateTime.now(),
+      '',
+      onUnipusRefresh: (_) => pending.future,
+    );
+    await tester.pumpWidget(
+      StudyApp(
+        home: StudyHome(
+          store: StudyStore(
+            supportDirectory: profile,
+            storageKeyPrefix: 'backup.${profile.path.hashCode}.',
+          ),
+          siteClient: fixture.connect,
+          unipusReader: fixture.unipus,
+        ),
+      ),
+    );
+    await tester.tap(find.text(Shelf.platforms.label));
+    await tester.pump();
+    final button = find.widgetWithText(FilledButton, '全量备份与恢复');
+    await _waitFor(
+      tester,
+      () =>
+          button.evaluate().isNotEmpty &&
+          tester.widget<FilledButton>(button).onPressed != null,
+      '同步期间的全量备份入口',
+      settle: false,
+    );
+    expect(find.text('正在同步'), findsWidgets);
+    await tester.tap(button);
+    await _waitFor(
+      tester,
+      () => find.text('导出全量备份').evaluate().isNotEmpty,
+      '全量备份页',
+    );
+    expect(find.text('导入并恢复'), findsOneWidget);
+    pending.complete(
+      SiteSync(
+        work: [
+          const Work(
+            id: 'backup-late',
+            site: Site.unipus,
+            title: '取消前发出的迟到任务',
+            course: '英语',
+            state: WorkState.pending,
+          ),
+        ],
+        workCount: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final saved = await StudyStore(supportDirectory: profile).open();
+    expect(saved.work[existing.key]?.title, existing.title);
+    expect(saved.work.values.any((work) => work.id == 'backup-late'), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('平台同步总超时保留快照，可重试且拒绝迟到结果', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1200, 800);

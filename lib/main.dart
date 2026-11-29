@@ -18,6 +18,7 @@ import 'study.dart';
 import 'study_appearance.dart';
 import 'study_profiles.dart';
 import 'study_tools.dart';
+import 'platform_backup_page.dart';
 import 'study_ui.dart';
 import 'sync_diagnostics.dart';
 import 'system_reminders.dart';
@@ -416,8 +417,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   }
 
   Future<void> _showStudyTools() async {
-    if (!ready || _toolsOpen || running.isNotEmpty) return;
+    if (!ready || _toolsOpen) return;
     _toolsOpen = true;
+    await _cancelSyncForTransfer();
+    if (!mounted) return;
     try {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -425,6 +428,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             store: store,
             data: () => data,
             session: session,
+            beforeRestore: _cancelSyncForTransfer,
             reminders: _reminders,
             refreshReminders: _refreshSystemReminders,
             profiles: widget.profiles,
@@ -440,6 +444,35 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
               });
               unawaited(_refreshSystemReminders());
             },
+          ),
+        ),
+      );
+    } finally {
+      _toolsOpen = false;
+    }
+  }
+
+  Future<void> _cancelSyncForTransfer() async {
+    final pending = inFlight.values.map((run) {
+      run.cancel();
+      return run.result;
+    }).toList();
+    await Future.wait(pending)
+        .timeout(const Duration(seconds: 2), onTimeout: () => []);
+  }
+
+  Future<void> _showPlatformBackup() async {
+    if (!ready || _toolsOpen) return;
+    _toolsOpen = true;
+    await _cancelSyncForTransfer();
+    if (!mounted) return;
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => PlatformBackupPage(
+            store: store,
+            session: session,
+            beforeImport: _cancelSyncForTransfer,
           ),
         ),
       );
@@ -1067,6 +1100,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                     onLogin: _showPlatformLogin,
                                     onSync: sync,
                                     onTools: _showStudyTools,
+                                    onFullBackup: _showStudyTools,
+                                    onPlatformBackup: _showPlatformBackup,
                                     onDiagnostics: () =>
                                         Navigator.of(context).push<void>(
                                           MaterialPageRoute(
