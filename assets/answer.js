@@ -87,9 +87,32 @@
   }
 
   const excluded = ".outcome, .feedback, .validation, .MathJax_Preview, .MathJax, " +
-    ".MathJax_SVG, .mjx-chtml, .MathJax_Display, mjx-container, [aria-hidden=true], noscript";
-  const imageExclusions = `${excluded}, .blankItemDiv, button, .questionflagimage`;
+    ".MathJax_SVG, .mjx-chtml, .MathJax_Display, mjx-container, [aria-hidden=true], noscript, " +
+    ".comp-abs-input > .placeholder, .audio-control-wave-time, " +
+    ".audio-control-bar :is(.startTime, .endTime, .playSpeed, .rateSelect)";
+  const unipusAudioBar = ".u-ls-audio-bar";
+  const mediaPlayers = `audio, video, .video-js, ${unipusAudioBar}`;
+  const imageExclusions = `${excluded}, ${unipusAudioBar}, .blankItemDiv, button, .questionflagimage`;
   const figures = 'img, svg, canvas';
+  const renderedFont = '.font-cxsecret';
+  const textExclusions = `input, textarea, select, button, script, style, ${excluded}`;
+
+  function textNodes(root) {
+    const nodes = [];
+    const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node);
+    return nodes;
+  }
+
+  function renderedTextNodes(root) {
+    if (site !== 'chaoxing' || !root || root.matches(figures)) return [];
+    const candidates = root.closest(renderedFont) ? [root] :
+      [...root.querySelectorAll(renderedFont)].filter(node => !node.parentElement.closest(renderedFont));
+    return candidates.filter(node => visible(node) && !node.closest(textExclusions) &&
+      textNodes(node).some(text => text.data.trim() &&
+        !text.parentElement.closest(textExclusions) && visible(text.parentElement)));
+  }
+
   function figureSize(figure) {
     if (figure.tagName === 'IMG') return [figure.naturalWidth, figure.naturalHeight];
     if (figure.tagName === 'CANVAS') return [figure.width, figure.height];
@@ -103,6 +126,9 @@
   }
 
   function questionText(fields, nodes, images, hasClips, optionRows) {
+    const mediaText = media => media.matches('video') ||
+      media.matches('.video-js') && !media.querySelector('audio')
+      ? ' [视频题干] ' : ' [音频题干] ';
     function imageText(image) {
       const number = images.indexOf(image) + 1;
       const alt = (image.getAttribute("alt") || "").trim().slice(0, 160);
@@ -110,6 +136,7 @@
     }
     const parts = nodes.filter(Boolean).map(node => {
       if (node.matches(figures)) return imageText(node).trim();
+      if (node.matches(mediaPlayers)) return mediaText(node).trim();
       const clone = node.cloneNode(true);
       const rows = optionRows.filter(row => node.contains(row));
       const copiedRows = [];
@@ -119,6 +146,21 @@
         for (const row of rows) copiedRows.push(copied[descendants.indexOf(row)]);
       }
       const doc = clone.ownerDocument;
+      const rendered = renderedTextNodes(node).filter(root => images.includes(root));
+      if (rendered.length) {
+        const originals = textNodes(node);
+        const copies = textNodes(clone);
+        const inserted = new Set();
+        originals.forEach((text, index) => {
+          if (!text.data.trim() || text.parentElement.closest(textExclusions) ||
+              !visible(text.parentElement)) return;
+          const root = rendered.find(candidate => candidate.contains(text));
+          if (!root) return;
+          copies[index].data = inserted.has(root) ? '' :
+            ` [题图 ${images.indexOf(root) + 1}：原站显示的文字] `;
+          inserted.add(root);
+        });
+      }
       const fieldSelector = "input, textarea, .uls-bc__blank-slot, .uls-ds__blank-slot";
       const originalsFields = [...node.querySelectorAll(fieldSelector)];
       clone.querySelectorAll(fieldSelector).forEach((field, position) => {
@@ -134,8 +176,8 @@
       for (const row of copiedRows) row?.remove();
       clone.querySelectorAll(`input, textarea, button, script, style, ${excluded}`)
         .forEach(element => element.remove());
-      clone.querySelectorAll("audio, video").forEach(media => {
-        media.replaceWith(doc.createTextNode(media.tagName === "AUDIO" ? " [音频题干] " : " [视频题干] "));
+      clone.querySelectorAll(mediaPlayers).forEach(media => {
+        if (clone.contains(media)) media.replaceWith(doc.createTextNode(mediaText(media)));
       });
       return clone.textContent.replace(/\s+/g, " ").trim();
     }).filter(Boolean);
@@ -251,6 +293,7 @@
   const videoInstruction = /\bwatch\b|\bvideo\b|观看|视频|短片/i;
   const aboveTable = /\b(?:(?:above|preceding)\s+table|table\s+above)\b|上表|上方表格/i;
   const introducesTable = /\b(?:following\s+table|table\s+below)\b|下表|下方表格/i;
+  const readingContext = /\b(?:passage|text\s+[ab]|reading|transcript|lyrics?|(?:above|following)\s+(?:text|table|figure|chart)|according\s+to\s+(?:the\s+)?text)\b|根据(?:课文|材料|下文|上文|上图|表格|歌词)/i;
 
   function documentScreen(frame) {
     const url = mediaUrl(frame, frame.getAttribute('src'));
@@ -421,14 +464,19 @@
   function questionDetails(fields, nodes, group, clips = [], options = [], extra = [], references = []) {
     const optionRows = options.map(option => option.row);
     const optionImages = [...options].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
-      .flatMap(option => option.images);
+      .flatMap(option => [...option.images, ...renderedTextNodes(option.row)]);
     const collect = nodes => nodes.filter(Boolean).flatMap(node =>
       [...(node.matches(figures) ? [node] : []), ...node.querySelectorAll(figures)].filter(image =>
-        figureElement(image) && visible(image) && !optionRows.some(row => row.contains(image))));
+        figureElement(image) && visible(image) && !optionRows.some(row => row.contains(image)))
+        .concat(renderedTextNodes(node).filter(text => !optionRows.some(row => row.contains(text)))));
     const localImages = new Set([...collect(nodes), ...optionImages]);
     const shared = collect(extra);
     const images = [...new Set([...localImages, ...shared])];
     const media = images.map((image, index) => {
+      if (!image.matches(figures)) return {
+        key: `${group}:rendered:${index}:${fingerprint(image.textContent)}`,
+        ready: visible(image), sharedMaterial: !localImages.has(image)
+      };
       const [width, height] = figureSize(image);
       const markup = image.tagName === 'IMG' ? image.currentSrc || image.getAttribute('src') :
         image.outerHTML.slice(0, 100000);
@@ -827,7 +875,70 @@
     return `${question.questionId}:${question.questionSignature}:${number}`;
   }
 
+  async function readRenderedText(root) {
+    if (!visible(root)) return null;
+    const doc = root.ownerDocument;
+    const canvas = doc.createElement('canvas');
+    canvas.width = 1120;
+    const padding = 24;
+    const lineHeight = 48;
+    const fontSize = 34;
+    const context = canvas.getContext('2d', {alpha: false});
+    const runs = textNodes(root).filter(node => node.data.trim() &&
+      !node.parentElement.closest(textExclusions) && visible(node.parentElement)).map(node => {
+        const style = doc.defaultView.getComputedStyle(node.parentElement);
+        return {
+          font: `${style.fontStyle} ${style.fontWeight} ${fontSize}px ${style.fontFamily}`,
+          text: node.data
+        };
+      });
+    if (!runs.length || runs.reduce((sum, run) => sum + run.text.length, 0) > 7000) return null;
+    const fonts = new Map(runs.map(({font}) => [font, '']));
+    for (const {font, text} of runs) fonts.set(font, fonts.get(font) + text);
+    let fontTimeout;
+    try {
+      await Promise.race([
+        Promise.allSettled([...fonts].map(([font, text]) => doc.fonts.load(font, text))),
+        new Promise(resolve => {fontTimeout = setTimeout(resolve, 2200);})
+      ]);
+    } finally {
+      clearTimeout(fontTimeout);
+    }
+    if (!visible(root)) return null;
+    const placements = [];
+    let left = padding;
+    let baseline = padding + fontSize;
+    for (const {font, text} of runs) {
+      context.font = font;
+      for (const token of text.match(/\s+|[A-Za-z0-9'’]+|./gu) ?? []) {
+        const space = /^\s+$/.test(token);
+        const value = space ? ' ' : token;
+        const width = context.measureText(value).width;
+        if (left > padding && left + width > canvas.width - padding) {
+          left = padding;
+          baseline += lineHeight;
+        }
+        if (space && left === padding) continue;
+        if (width > canvas.width - 2 * padding || baseline + padding > 2400) return null;
+        placements.push({font, value, left, baseline});
+        left += width;
+      }
+    }
+    if (!placements.length) return null;
+    canvas.height = baseline + padding;
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = '#111';
+    for (const {font, value, left, baseline} of placements) {
+      context.font = font;
+      context.fillText(value, left, baseline);
+    }
+    const data = canvas.toDataURL('image/png');
+    return data.length <= 1600000 ? {data} : null;
+  }
+
   async function readImage(image) {
+    if (!image.matches(figures)) return readRenderedText(image);
     const [figureWidth, figureHeight] = figureSize(image);
     if (!Number.isInteger(marker) || marker < 0 || marker > 0xffffff || !visible(image) ||
         !figureWidth || !figureHeight || image.tagName === 'IMG' && !image.complete) return null;
@@ -996,19 +1107,24 @@
   }
 
   function choiceOption(row, fallbackLabel = '', labelSelector = '.answerBg, .answerLabel, .option-label') {
-    const copy = row.cloneNode(true);
-    copy.querySelectorAll('input, button, script, style, .answerScore, .correctAnswer, .myAnswer, [aria-hidden=true]').forEach(node => node.remove());
-    const mark = copy.querySelector(labelSelector);
+    const markerSelector = row.matches('.Zy_ulTop > li')
+      ? `:scope > i:first-child, ${labelSelector}` : labelSelector;
+    const mark = row.querySelector(markerSelector);
     const markedLabel = mark?.textContent.trim().toUpperCase().match(/^([A-Z])[.)、．:：）]?$/)?.[1];
-    if (markedLabel) mark.remove();
+    const copy = row.cloneNode(true);
+    if (markedLabel) copy.querySelector(markerSelector).remove();
+    copy.querySelectorAll('input, button, script, style, .answerScore, .correctAnswer, .myAnswer, [aria-hidden=true]').forEach(node => node.remove());
     const raw = copy.textContent.replace(/\s+/g, ' ').trim();
-    const prefix = markedLabel ? null : raw.match(/^([A-Z])[.．、:：)）]\s*/i);
+    const shorthand = raw.match(/^([A-Z]) (?=[TFN]$)/);
+    const prefix = markedLabel ? null : raw.match(/^([A-Z])[.．、:：)）]\s*/i) ||
+      (shorthand?.[1] === fallbackLabel ? shorthand : null);
     const label = markedLabel || prefix?.[1]?.toUpperCase() || fallbackLabel;
     const text = (prefix ? raw.slice(prefix[0].length) : raw).trim();
     const images = [...row.querySelectorAll('img')].filter(image => !image.closest(imageExclusions));
     // Source identity ignores a relabeled/reordered option but includes its images.
     const key = JSON.stringify([text, images.map(image => stableImageUrl(image, row.ownerDocument))]);
-    return {text, key, reviewKey: fingerprint(key), label, images, row};
+    return {text, key, reviewKey: fingerprint(key), label, images, row,
+      labelNode: markedLabel ? mark : null, inlinePrefix: prefix?.[0].trim()};
   }
 
   function choicesFor(question, type, typeLabel) {
@@ -1167,10 +1283,16 @@
   }
 
   function choiceItems(options, images) {
-    return options.map(({key, reviewKey, text, label, images: pictures}) => ({
-      key, label, ...(reviewKey ? {reviewKey} : {}),
-      text: [text, ...pictures.map(image => `[题图 ${images.indexOf(image) + 1}]`)].filter(Boolean).join(' ')
-    }));
+    return options.map(({key, reviewKey, text, label, images: pictures, row, labelNode, inlinePrefix}) => {
+      let content = [text, ...pictures.map(image => `[题图 ${images.indexOf(image) + 1}]`)].filter(Boolean).join(' ');
+      if (renderedTextNodes(row).some(node => images.includes(node))) {
+        content = questionText([], [row], images, false, labelNode ? [labelNode] : []);
+        if (inlinePrefix && content.startsWith(inlinePrefix)) {
+          content = content.slice(inlinePrefix.length).trimStart();
+        }
+      }
+      return {key, label, ...(reviewKey ? {reviewKey} : {}), text: content};
+    });
   }
 
   const essayTypes = new Set([4, 5, 6, 7, 8, 18, 26]);
@@ -1251,7 +1373,9 @@
     });
   }
 
-  const unipusOral = '.oral-study-sentence, .oral-study-retell, .p-oral-aloud, .pure-record-fill-icon, .practice-recorder';
+  const unipusOral = '.oral-study-sentence, .oral-study-sentence-scoop, .oral-study-retell, ' +
+    '.oral-paragraph-container, .p-oral-aloud, .p-oral-personal-state, .question-state-record-pc, ' +
+    '.oral-state-record-margin, .dialog-follow-question-wrapper, .pure-record-fill-icon, .practice-recorder';
   const unipusSelected = '[aria-pressed=true], .selected, .uls-sc__option--selected';
   const unipusChoices = '.uls-sc__question, .question-common-abs-choice';
   const unipusReviewedChoice = '[tabindex="-1"], .uls-sc__option--right, .uls-sc__option--error, .uls-sc__option--correct-hint';
@@ -1284,7 +1408,7 @@
     return worksheetFlow(flow, {
       site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
       editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, visible, fingerprint, verify,
-      activeDocument
+      activeDocument, unipusOral
     });
   }
   if (operation === 'worksheetFlow' && !answers && typeof worksheetFlow === 'function') {
@@ -1378,7 +1502,7 @@
   function unipusDetails(fields, nodes, group, scope, options) {
     const listenSpeak = scope.closest('.uls-sc');
     const root = listenSpeak ?? scope.closest(unipusQuestion) ?? scope;
-    const audioBars = '.u-ls-audio-bar, .uls-directions__audio, .uls-sc__material-audio';
+    const audioBars = `${unipusAudioBar}, .uls-directions__audio, .uls-sc__material-audio`;
     const inGroup = element => {
       if (listenSpeak && element.closest('.uls-sc') !== listenSpeak) return false;
       if (!listenSpeak && element.closest(unipusQuestion) !== root.closest(unipusQuestion)) return false;
@@ -1407,7 +1531,7 @@
         break;
       }
     }
-    if (!targets.length && context.some(node => node && (node.querySelector('.u-ls-audio-bar') ||
+    if (!targets.length && context.some(node => node && (node.querySelector(unipusAudioBar) ||
         mediaInstruction.test(textOf(node))))) {
       targets.push({clip: missingMedia(context.map(textOf).join(' '))});
     }
@@ -1449,8 +1573,26 @@
     if (!status || status.optional) return [];
     const fields = [];
     let groupNumber = 0;
-    function nextGroup() {
-      return `${prefix}:u${++groupNumber}`;
+    const groupOccurrences = new Map();
+    function groupText(scope, ignoredSelector) {
+      const copy = scope?.cloneNode?.(true);
+      if (!copy) return '';
+      const selector = [excluded, mediaPlayers, ignoredSelector].filter(Boolean).join(', ');
+      for (const ignored of copy.querySelectorAll(selector)) ignored.textContent = '';
+      return (copy.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 800);
+    }
+    function nextGroup(scope, type, ignoredSelector = '') {
+      const ordinal = ++groupNumber;
+      const identity = [
+        type, scope?.tagName, scope?.id, scope?.getAttribute?.('data-id'),
+        scope?.getAttribute?.('data-question-id'),
+        fingerprint(groupText(scope, ignoredSelector))
+      ].filter(value => value != null && value !== '').join('|');
+      const base = fingerprint(identity || `u${ordinal}`);
+      const seen = groupOccurrences.get(base) || 0;
+      groupOccurrences.set(base, seen + 1);
+      const token = seen ? `${base}-${seen + 1}` : base;
+      return `${prefix}:${token}`;
     }
     function addChoice(details, options, kind, editor, index, count = 1, slotKey = index) {
       if (!details.prompt || (!options.length && editor.mode !== 'inline')) return;
@@ -1461,7 +1603,7 @@
 
     for (const question of doc.querySelectorAll(unipusChoices)) {
       if (!visible(question)) continue;
-      const group = nextGroup();
+      const group = nextGroup(question, 'choice', '.option-wrap, .uls-sc__option');
       if (targetGroup && targetGroup !== group) continue;
       const custom = question.matches('.uls-sc__question');
       const rows = [...question.querySelectorAll(custom
@@ -1486,9 +1628,10 @@
 
     for (const section of doc.querySelectorAll('.uls-bc, .uls-ds')) {
       if (!visible(section)) continue;
-      const group = nextGroup();
-      if (targetGroup && targetGroup !== group) continue;
       const bank = section.matches('.uls-bc');
+      const group = nextGroup(section, bank ? 'bank' : 'dropdown',
+        '.uls-bc__blank, .uls-ds__select-value, input, textarea');
+      if (targetGroup && targetGroup !== group) continue;
       const slots = [...section.querySelectorAll(bank ? '.uls-bc__blank-slot' : '.uls-ds__blank-slot')].filter(visible);
       const keys = slots.map((slot, index) => slot.dataset.blankIndex ?? String(index));
       const rows = [...section.querySelectorAll(bank ? '.uls-bc__option' : '.uls-ds__candidate')].filter(visible);
@@ -1513,7 +1656,7 @@
 
     for (const list of doc.querySelectorAll(unipusSequence)) {
       if (!visible(list)) continue;
-      const group = nextGroup();
+      const group = nextGroup(list, 'sequence', '.sequence-reply-view-item-text');
       if (targetGroup && targetGroup !== group) continue;
       const stems = [...list.children].filter(row => row.matches('.sortable-list-question-no') && visible(row));
       const rows = [...list.children].filter(row => row.matches('.sequence-reply-view-item-text') && visible(row));
@@ -1544,7 +1687,7 @@
       byRoot.get(root).push(input);
     }
     for (const [root, controls] of byRoot) {
-      const group = nextGroup();
+      const group = nextGroup(root, 'fill', 'input, textarea, [contenteditable]');
       if (targetGroup && targetGroup !== group) continue;
       const details = unipusDetails(controls, [root], group, root);
       controls.forEach((input, index) => {
@@ -1916,7 +2059,8 @@
         const localTargets = clips.length ? clips : sharedTargets.get(question) ?? [];
         const usesAboveTable = aboveTable.test(mediaStem);
         const needsContext = usesAboveTable ||
-          /\b(?:passage|text\s+[ab]|reading|transcript|lyrics?|(?:above|following)\s+(?:text|table|figure))\b|根据(?:课文|材料|下文|上文|上图|表格|歌词)/i.test(mediaStem);
+          readingContext.test(`${workTitle} ${mediaStem}`) ||
+          !material.targets.length && readingContext.test(material.instruction);
         const hasChapterPictures = material.nodes.some(node => node.matches(figures) || node.querySelector(figures));
         const imageExerciseWithMaterial = questions.length === 1 && stem.querySelector(figures) &&
           (material.references.length || hasChapterPictures || material.targets.length);
@@ -2030,13 +2174,18 @@
     });
   }
   if (operation === "status") {
-    if (site === 'unipus') return {
-      editable: projected.length,
-      filled: projected.length > 0 && projected.every(field => !field.editor.empty()),
-      reorderableSequence: projected.some(field => field.editor.mode === 'sequence' && field.editor.reorder),
-      oral: documents.some(({doc}) => unipusStatus(doc)?.oral),
-      optional: documents.some(({doc}) => unipusStatus(doc)?.optional),
-    };
+    if (site === 'unipus') {
+      const current = documents.filter(({doc}) => activeDocument(doc));
+      return {
+        editable: projected.length,
+        filled: projected.length > 0 && projected.every(field => !field.editor.empty()),
+        reorderableSequence: projected.some(field => field.editor.mode === 'sequence' && field.editor.reorder),
+        oral: current.some(({doc}) => unipusStatus(doc)?.oral),
+        optional: current.some(({doc}) => unipusStatus(doc)?.optional),
+        mediaOnly: projected.length === 0 && current.some(({doc}) =>
+          visible(doc.querySelector('video, audio, ' + unipusAudioBar))),
+      };
+    }
     if (site !== "chaoxing") return [];
     return questionDocuments.flatMap(({ doc, trail }) => {
       const panel = doc.querySelector("#RightCon");

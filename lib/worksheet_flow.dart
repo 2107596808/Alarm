@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'chaoxing_review.dart';
+import 'study_ui.dart';
 
 enum WorksheetAction {
   submit,
@@ -36,6 +37,13 @@ typedef _ReviewRow = ({
   String feedback,
 });
 
+typedef WorksheetRecording = ({
+  String prompt,
+  String score,
+  String detail,
+  bool recording,
+});
+
 class WorksheetFlowPage {
   WorksheetFlowPage._(
     this._rows, {
@@ -52,6 +60,10 @@ class WorksheetFlowPage {
     required this.published,
     required this.quiz,
     required this.rejected,
+    required this.recordings,
+    required this.recordingTickets,
+    required this.instructions,
+    required this.recordingNotice,
   });
 
   final String key, attempt, source, version, title, score, message;
@@ -62,10 +74,18 @@ class WorksheetFlowPage {
   final PublishedReview? published;
   final WorksheetQuiz? quiz;
   final bool rejected;
+  final List<WorksheetRecording> recordings;
+  final Map<String, String> recordingTickets;
+  final String instructions, recordingNotice;
+
+  bool get recording => recordings.any((row) => row.recording);
 
   bool supports(WorksheetAction action) => tickets.containsKey(action);
 
-  Map<String, Object> toRequest([WorksheetAction? action]) => {
+  Map<String, Object> toRequest({
+    WorksheetAction? action,
+    String? recordingAction,
+  }) => {
     'key': key,
     'attempt': attempt,
     if (quiz case final quiz?) ...{
@@ -75,6 +95,11 @@ class WorksheetFlowPage {
     if (action != null) ...{
       'action': action.name,
       'ticket': tickets[action]!,
+      'version': version,
+    },
+    if (recordingAction != null) ...{
+      'action': recordingAction,
+      'ticket': recordingTickets[recordingAction]!,
       'version': version,
     },
   };
@@ -142,6 +167,203 @@ class WorksheetFlowPage {
         _ => null,
       },
       rejected: data['rejected'] == true,
+      recordings: [
+        if (data['recordings'] case final List rows)
+          for (final row in rows.whereType<Map>().take(100))
+            (
+              prompt: text(row, 'prompt', 6000),
+              score: text(row, 'score', 120),
+              detail: text(row, 'detail', 450),
+              recording: row['recording'] == true,
+            ),
+      ],
+      recordingTickets: {
+        for (final entry in (data['tickets'] as Map).entries)
+          if (entry.key is String &&
+              entry.value is String &&
+              _recordingAction.hasMatch(entry.key as String))
+            entry.key as String: entry.value as String,
+      },
+      instructions: text(data, 'instructions', 2400),
+      recordingNotice: text(data, 'recordingNotice', 450),
+    );
+  }
+
+  static final _recordingAction = RegExp(
+    r'^(?:record|stop|prepare|replay|sample[0-7]):\d{1,2}$',
+  );
+}
+
+class WorksheetRecordingView extends StatelessWidget {
+  const WorksheetRecordingView({
+    super.key,
+    required this.page,
+    required this.busy,
+    required this.stale,
+    required this.status,
+    required this.onReload,
+    required this.onRecordingAction,
+    required this.onWorksheetAction,
+  });
+
+  final WorksheetFlowPage page;
+  final bool busy, stale;
+  final String? status;
+  final VoidCallback onReload;
+  final ValueChanged<String> onRecordingAction;
+  final ValueChanged<WorksheetAction> onWorksheetAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final canAct = !busy && !stale;
+    VoidCallback? run(WorksheetAction action) =>
+        canAct ? () => onWorksheetAction(action) : null;
+    return ColoredBox(
+      color: theme.colorScheme.surfaceContainerLow,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 780),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (stale) ...[
+                  InlineStatus('平台题页已切换。', icon: Icons.info_outline),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: busy ? null : onReload,
+                      child: const Text('重新读取'),
+                    ),
+                  ),
+                ] else if (status ??
+                        (page.recordingNotice.isEmpty
+                            ? null
+                            : page.recordingNotice)
+                    case final message?)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: InlineStatus(message, icon: Icons.info_outline),
+                    ),
+                  ),
+                if (page.instructions.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: SelectableText(page.instructions),
+                  ),
+                for (final (index, row) in page.recordings.indexed)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Panel(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SectionHeading(
+                            page.recordings.length == 1
+                                ? '录音作答'
+                                : '第 ${index + 1} 题',
+                            icon: Icons.mic_none_rounded,
+                          ),
+                          if (row.prompt.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            SelectableText(
+                              row.prompt,
+                              style: theme.textTheme.bodyLarge,
+                            ),
+                          ],
+                          if (row.recording || row.score.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                row.recording
+                                    ? '正在录音…'
+                                    : RegExp(r'^\d+(?:\.\d+)?$')
+                                          .hasMatch(row.score)
+                                    ? '${row.score} 分'
+                                    : row.score,
+                              ),
+                            ),
+                          ],
+                          if (row.detail.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(row.detail),
+                          ],
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              for (final (action, label, icon) in [
+                                ('record', '开始录音', Icons.mic_rounded),
+                                ('stop', '结束录音', Icons.stop_rounded),
+                                ('prepare', '开始练习', Icons.play_arrow_rounded),
+                                for (var sample = 0; sample < 8; sample++)
+                                  (
+                                    'sample$sample',
+                                    sample == 0 &&
+                                            !page.recordingTickets.containsKey(
+                                              'sample1:$index',
+                                            )
+                                        ? '播放范读'
+                                        : '播放范读 ${sample + 1}',
+                                    Icons.volume_up_outlined,
+                                  ),
+                                ('replay', '回放录音', Icons.headphones_rounded),
+                              ])
+                                if (page.recordingTickets.containsKey(
+                                  '$action:$index',
+                                ))
+                                  FilledButton.tonalIcon(
+                                    onPressed: canAct
+                                        ? () => onRecordingAction(
+                                            '$action:$index',
+                                          )
+                                        : null,
+                                    icon: Icon(icon),
+                                    label: Text(label),
+                                  ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (page.supports(WorksheetAction.previous))
+                      OutlinedButton(
+                        onPressed: run(WorksheetAction.previous),
+                        child: const Text('上一页'),
+                      ),
+                    if (page.supports(WorksheetAction.next))
+                      OutlinedButton(
+                        onPressed: run(WorksheetAction.next),
+                        child: const Text('下一页'),
+                      ),
+                    if (page.supports(WorksheetAction.step))
+                      FilledButton(
+                        onPressed: run(WorksheetAction.step),
+                        child: const Text('确认本题'),
+                      ),
+                    if (page.supports(WorksheetAction.submit))
+                      FilledButton(
+                        onPressed: run(WorksheetAction.submit),
+                        child: const Text('提交作答'),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

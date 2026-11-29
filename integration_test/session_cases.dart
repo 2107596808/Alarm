@@ -4,9 +4,64 @@ import 'dart:io' as io show Cookie, SameSite;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/school_session.dart';
+import 'package:study_alarm/session_cookie.dart';
 import 'package:study_alarm/study.dart';
 
 void registerSessionTests() {
+  testWidgets('迁移会话使用原生 Cookie 存储，已有会话不覆盖', (tester) async {
+    final profile = await Directory.systemTemp.createTemp(
+      'study-portable-session-',
+    );
+    final store = StudyStore(supportDirectory: profile);
+    await store.open();
+    final session = await SchoolSession.open(profile, store: store);
+    final address = Uri.https(
+      'portable-session.chaoxing.com',
+      '/fixture/lesson',
+    );
+    const name = 'StudyAlarmPortableFixture';
+    SessionCookie entry(String value) => SessionCookie(
+      url: address,
+      name: name,
+      value: value,
+      domain: address.host,
+      path: '/fixture',
+      secure: true,
+      httpOnly: true,
+      sameSite: 'Lax',
+    );
+    addTearDown(() async {
+      await session.receive(address, [
+        io.Cookie(name, '')
+          ..path = '/fixture'
+          ..maxAge = 0,
+      ]);
+      await session.persist();
+    });
+    expect(
+      await session.restorePortableSession(Site.chaoxing, [entry('restored')]),
+      1,
+    );
+    expect(
+      await session.restorePortableSession(Site.chaoxing, [
+        entry('replacement'),
+      ]),
+      0,
+    );
+    expect(
+      (await session.cookies(address))
+          .singleWhere((cookie) => cookie.name == name)
+          .value,
+      'restored',
+    );
+    expect(
+      (await store.sessionCookies()).whereType<Map>().singleWhere(
+        (cookie) => cookie['name'] == name,
+      )['httpOnly'],
+      isTrue,
+    );
+  });
+
   testWidgets('重开恢复会话及安全属性，保留更新令牌且退出后不会恢复旧会话', (tester) async {
     final profile = await Directory.systemTemp.createTemp(
       'study-session-restore-',

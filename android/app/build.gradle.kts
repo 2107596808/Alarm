@@ -5,6 +5,16 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseSigning = listOf(
+    "STUDY_ALARM_KEYSTORE",
+    "STUDY_ALARM_STORE_PASSWORD",
+    "STUDY_ALARM_KEY_ALIAS",
+    "STUDY_ALARM_KEY_PASSWORD",
+).map { providers.environmentVariable(it).orNull?.takeIf(String::isNotBlank) }
+require(releaseSigning.all { it == null } || releaseSigning.all { it != null }) {
+    "Set all four StudyAlarm signing variables or none for local test builds."
+}
+
 android {
     namespace = "cn.studyhub.study_alarm"
     compileSdk = 36
@@ -30,11 +40,20 @@ android {
         versionName = flutter.versionName
     }
 
+    val portableSigning = if (releaseSigning.first() != null) {
+        signingConfigs.create("studyAlarmRelease") {
+            storeFile = file(releaseSigning[0]!!)
+            storePassword = releaseSigning[1]
+            keyAlias = releaseSigning[2]
+            keyPassword = releaseSigning[3]
+        }
+    } else {
+        signingConfigs.getByName("debug")
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = portableSigning
         }
     }
 }

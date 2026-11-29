@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { access, readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { classvivaUrl, mergeClassvivaTasks, parseDeadline, syncClassviva } from '../extension/adapters/classviva.js';
+import { classvivaUrl, mergeClassvivaTasks, parseDeadline, parseQuiz, syncClassviva } from '../extension/adapters/classviva.js';
+import { read } from '../extension/adapters/common.js';
 
 test('扩展声明的后台、弹窗和作答页资源都可加载', async () => {
   const base = new URL('../extension/', import.meta.url);
@@ -98,4 +99,86 @@ test('扩展保留失败课程的旧提醒，成功同步后按新作业和成�
     failedCourses: [{ id: '18', title: '高等数学' }]
   }, previous), [refreshed, { ...previous[2], stale: true }]);
   assert.deepEqual(mergeClassvivaTasks({ tasks: [], failedCourses: [] }, previous), []);
+});
+
+test('扩展角标计入状态待确认的临期作业，过期后移除', async context => {
+  const day = 24 * 60 * 60 * 1000;
+  const base = Date.UTC(2026, 10, 29);
+  let now = base;
+  let badge;
+  let when;
+  let changed;
+  const event = { addListener() {} };
+  context.mock.method(Date, 'now', () => now);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+  context.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'chrome', previous);
+    else Reflect.deleteProperty(globalThis, 'chrome');
+  });
+  Object.defineProperty(globalThis, 'chrome', { configurable: true, value: {
+    runtime: { onInstalled: event, onStartup: event },
+    storage: {
+      local: { get: async () => ({ tasks: [
+        { state: 'unknown', due: base + 1000 },
+        { state: 'full', due: base + 1000 },
+        { state: 'unknown', due: base + day + 5000 },
+        { state: 'pending', due: base - 1000 },
+        { state: 'unknown', due: null }
+      ] }) },
+      onChanged: { addListener(listener) { changed = listener; } }
+    },
+    alarms: {
+      onAlarm: event,
+      async create(name, schedule) { when = schedule.when; },
+      async clear() { when = undefined; }
+    },
+    action: { async setBadgeText({ text }) { badge = text; } }
+  } });
+  await import('../extension/background.js');
+  await changed({ tasks: {} }, 'local');
+  assert.equal(badge, '1');
+  assert.equal(when, base + 1000);
+  now = base + 1000;
+  await changed({ tasks: {} }, 'local');
+  assert.equal(badge, '');
+  assert.equal(when, base + 5000);
+  now = base + 5000;
+  await changed({ tasks: {} }, 'local');
+  assert.equal(badge, '1');
+  assert.equal(when, base + day + 5000);
+});
+
+test('扩展不把 HTTP 403 当成登录失效', async context => {
+  let status = 403;
+  context.mock.method(globalThis, 'fetch', async () => new Response('', { status }));
+  await assert.rejects(read(classvivaUrl), { code: 'error', message: /HTTP 403/ });
+  status = 401;
+  await assert.rejects(read(classvivaUrl), { code: 'login' });
+});
+
+test('扩展识别 Classviva 的最终成绩整句', async context => {
+  const main = {
+    querySelector() { return null; },
+    querySelectorAll() { return [{ textContent: '您这次测验的最终成绩是9.00/9.00。' }]; }
+  };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'DOMParser');
+  context.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'DOMParser', previous);
+    else Reflect.deleteProperty(globalThis, 'DOMParser');
+  });
+  Object.defineProperty(globalThis, 'DOMParser', {
+    configurable: true,
+    value: class {
+      parseFromString() {
+        return {
+          body: { id: 'page-mod-quiz-view' },
+          querySelectorAll: () => [],
+          querySelector: selector => selector === '[role="main"]' || selector.includes('/login/logout.php') ? main : null
+        };
+      }
+    }
+  });
+  assert.deepEqual(parseQuiz('', { id: 'fixture', due: null }), {
+    id: 'fixture', due: null, state: 'full', score: 9, maximum: 9
+  });
 });

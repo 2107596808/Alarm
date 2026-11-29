@@ -46,6 +46,35 @@ void main() {
     expect(draft.canUseSuggestion, isTrue);
   });
 
+  test('同题干兄弟题按题组和媒体区分，避免草稿串题', () {
+    WorksheetDraft draft({required String group, required String media}) =>
+        WorksheetDraft(
+          Blank(
+            '1',
+            '第 1 空',
+            'Complete the sentence.',
+            1,
+            1,
+            group: group,
+            mediaKey: media,
+          ),
+          {'worksheetInstance': 'attempt'},
+        );
+    final source = draft(group: 'first', media: 'audio-a');
+    expect(
+      source.sameStructure(draft(group: 'first', media: 'audio-a')),
+      isTrue,
+    );
+    expect(
+      source.sameStructure(draft(group: 'second', media: 'audio-a')),
+      isFalse,
+    );
+    expect(
+      source.sameStructure(draft(group: 'first', media: 'audio-b')),
+      isFalse,
+    );
+  });
+
   testWidgets('统一作答随窗宽切换导航，切题和缩放保留草稿', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1100, 720);

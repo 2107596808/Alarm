@@ -70,6 +70,56 @@ class MediaTranscript {
   final List<TranscriptSegment> segments;
 }
 
+class AudioTranscriptCache {
+  static const _limit = 16;
+  static const _lifetime = Duration(minutes: 30);
+  final _entries = <Object, ({DateTime time, MediaTranscript transcript})>{};
+
+  Object? _key(QuestionMedia clip, AiSettings? settings) {
+    final source = Uri.tryParse(clip.sources.firstOrNull ?? '');
+    if (clip.isVideo ||
+        clip.blob.isNotEmpty ||
+        source?.scheme != 'https' ||
+        source?.host.isNotEmpty != true) {
+      return null;
+    }
+    final asr = settings?.transcription;
+    return (
+      clip.key,
+      asr?.baseUrl.isNotEmpty == true ? asr!.baseUrl : settings?.baseUrl,
+      asr?.model,
+      asr?.provider,
+      asr?.format,
+      asr?.mimoLanguage,
+      asr?.autoChunking,
+    );
+  }
+
+  MediaTranscript? read(QuestionMedia clip, AiSettings? settings) {
+    final key = _key(clip, settings);
+    final entry = _entries.remove(key);
+    if (key == null ||
+        entry == null ||
+        DateTime.now().difference(entry.time) >= _lifetime) {
+      return null;
+    }
+    _entries[key] = entry;
+    return entry.transcript;
+  }
+
+  void remember(
+    QuestionMedia clip,
+    AiSettings? settings,
+    MediaTranscript transcript,
+  ) {
+    final key = _key(clip, settings);
+    if (key == null || transcript.text.length > 60000) return;
+    _entries.remove(key);
+    _entries[key] = (time: DateTime.now(), transcript: transcript);
+    if (_entries.length > _limit) _entries.remove(_entries.keys.first);
+  }
+}
+
 class TranscriptSegment {
   const TranscriptSegment(
     this.text, {

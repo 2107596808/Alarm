@@ -94,11 +94,15 @@ class StudyHome extends StatefulWidget {
     this.siteClient = SiteHttp.new,
     this.unipusReader = const UnipusReader(),
     this.interceptBrowserRequest,
+    this.syncTimeout = const Duration(minutes: 3),
+    this.targetSyncTimeout = const Duration(seconds: 45),
   });
 
   final StudyStore? store;
   final SiteHttp Function(Site, ReadCookies, WriteCookies) siteClient;
   final UnipusReader unipusReader;
+  final Duration syncTimeout;
+  final Duration targetSyncTimeout;
   final Future<WebResourceResponse?> Function(WebResourceRequest)?
   interceptBrowserRequest;
 
@@ -113,8 +117,10 @@ class _SiteRefresh {
   late final Future<void> result;
   SiteHttp? client;
   bool cancelled = false;
+  String stage = '读取原站数据';
 
   void cancel() {
+    if (cancelled) return;
     cancelled = true;
     client?.close();
   }
@@ -239,9 +245,22 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
 
   Future<void> refreshSite(Site site, _SiteRefresh run) async {
     try {
-      await syncSite(site, DateTime.now(), run);
+      await syncSite(site, DateTime.now(), run).timeout(
+        run.target == null ? widget.syncTimeout : widget.targetSyncTimeout,
+        onTimeout: () {
+          if (run.cancelled) return;
+          run.cancel();
+          if (mounted) {
+            setState(() {
+              messages[site] = '${run.stage}超时，已保留已有记录。可立即重试。';
+              data.checkDeadlines(DateTime.now(), site: site);
+            });
+            unawaited(persist());
+          }
+        },
+      );
     } finally {
-      if (mounted) {
+      if (mounted && identical(inFlight[site], run)) {
         setState(() {
           inFlight.remove(site);
         });
@@ -275,9 +294,11 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   Future<void> syncSite(Site site, DateTime now, _SiteRefresh run) async {
     SiteHttp connect() => run.client = widget.siteClient(
       site,
-      session!.cookies,
+      (url) => session!.cookies(url, isCurrent: () => !run.cancelled),
       (url, cookies) async {
-        if (!run.cancelled) await session!.receive(url, cookies);
+        if (!run.cancelled) {
+          await session!.receive(url, cookies, isCurrent: () => !run.cancelled);
+        }
       },
     );
     var client = connect();
@@ -321,11 +342,16 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       } on SiteProblem catch (problem) {
         if (!problem.login || run.cancelled) rethrow;
         client.close();
-        final restored = await login!.ensure(site);
+        run.stage = '自动续登';
+        final restored = await login!.ensure(
+          site,
+          isCurrent: () => !run.cancelled,
+        );
         if (run.cancelled) return;
         if (!restored.success) {
           throw SiteProblem(restored.message, login: true);
         }
+        run.stage = '续登后读取原站数据';
         client = connect();
         result = await read();
       }
@@ -383,7 +409,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           }
           messages[site] = switch (error) {
             SiteProblem() => error.message,
-            TimeoutException() || SocketException() => '连接原站失败，稍后可重试。',
+            TimeoutException() => '${run.stage}超时，已保留已有记录。可立即重试。',
+            SocketException() => '连接原站失败，稍后可重试。',
             _ => '原站数据暂时无法读取。',
           };
         });
@@ -392,7 +419,11 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       client.close();
       if (!run.cancelled) {
         try {
-          await session!.checkpoint(site: site);
+          run.stage = '保存登录状态';
+          await session!.checkpoint(
+            site: site,
+            isCurrent: () => !run.cancelled,
+          );
         } catch (_) {
           if (mounted && !run.cancelled) {
             setState(() => messages[site] = '本次登录状态未能保存，请检查系统凭据存储。');
@@ -406,8 +437,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       data.checkDeadlines(DateTime.now(), site: site);
       added += data.notices.length - before;
     });
+    run.stage = '保存本地快照';
     await persist();
-    if (mounted && added > 0) {
+    if (mounted && !run.cancelled && added > 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('有 $added 条新提醒'),
@@ -789,6 +821,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                   Shelf.catalog => unifiedCatalog(),
                                   Shelf.platforms => PlatformsPage(
                                     store: store,
+                                    session: session,
                                     messages: messages,
                                     synced: data.synced,
                                     running: running,
@@ -1535,7 +1568,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     final expired = work.needsAttention && data.isExpired(work, now);
     final positive =
         work.full || work.state == WorkState.submitted && !work.below;
-    final (background, foreground) = expired
+    final (background, foreground) = expired || work.state == WorkState.closed
         ? (colors.errorContainer, colors.onErrorContainer)
         : dueSoon || work.needsAttention
         ? (const Color(0xfffff0d7), const Color(0xff75430d))

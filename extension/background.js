@@ -4,7 +4,7 @@ async function updateBadge() {
   const { tasks = [] } = await chrome.storage.local.get('tasks');
   const now = Date.now();
   const active = tasks.filter(task => Number.isFinite(task.due) && task.due > now &&
-    ['pending', 'in_progress', 'below'].includes(task.state));
+    ['pending', 'in_progress', 'below', 'unknown'].includes(task.state));
   const upcoming = active.filter(task => task.due - now <= day);
   await chrome.action.setBadgeText({ text: upcoming.length ? String(upcoming.length) : '' });
   const next = Math.min(...active.map(task => task.due - now > day ? task.due - day : task.due));

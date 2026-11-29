@@ -76,7 +76,7 @@ class SessionCookie {
         path is! String ||
         !path.startsWith('/') ||
         path.contains(RegExp(r'[\r\n;]')) ||
-        expires != null && expires is! int ||
+        expires != null && (expires is! int || expires > 8640000000000000) ||
         data['secure'] is! bool ||
         data['httpOnly'] is! bool ||
         sameSite != null &&

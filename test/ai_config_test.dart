@@ -118,7 +118,7 @@ void main() {
       [0xff, 0xfe],
       utf8.encode('{'),
       utf8.encode('{"format":"Other"}'),
-      utf8.encode(valid.replaceFirst('"version": 1', '"version": 2')),
+      utf8.encode(valid.replaceFirst('"version": 1', '"version": 3')),
       utf8.encode(valid.replaceFirst('"xhigh"', '"unsupported"')),
       utf8.encode(
         valid.replaceFirst('"autoChunking": false', '"autoChunking": "false"'),
@@ -131,5 +131,64 @@ void main() {
     ]) {
       expect(() => decodeAiConfig(bytes), throwsFormatException);
     }
+  });
+
+  test('可单独迁移答题或转写，缺少的部分保持本机值', () {
+    final answer = AiConfigDocument.parse(
+      encodeAiConfig(_settings, includeTranscription: false),
+    );
+    expect(answer.hasAnswer, isTrue);
+    expect(answer.hasTranscription, isFalse);
+    expect(
+      answer.read(saved: _settings).transcription,
+      same(_settings.transcription),
+    );
+    final audio = AiConfigDocument.parse(
+      encodeAiConfig(
+        _settings,
+        includeAnswer: false,
+        includeTranscriptionKey: true,
+      ),
+    );
+    expect(audio.hasAnswer, isFalse);
+    expect(audio.hasTranscription, isTrue);
+    expect(audio.hasAnswerKey, isFalse);
+    expect(audio.hasTranscriptionKey, isTrue);
+    final merged = audio.read(
+      saved: const AiSettings('https://local.test/v1', 'local', 'local-key'),
+    );
+    expect(merged.model, 'local');
+    expect(merged.apiKey, 'local-key');
+    expect(merged.transcription?.apiKey, 'speech-test-key');
+  });
+
+  test('备份中的两种密钥分别选择，未选择时不覆盖同址本机密钥', () {
+    final document = AiConfigDocument.parse(
+      encodeAiConfig(_settings, includeApiKeys: true),
+    );
+    const saved = AiSettings(
+      'https://models.example.test/v1',
+      'local-model',
+      'local-answer-key',
+      transcription: TranscriptionSettings(
+        'local-audio',
+        baseUrl: 'https://speech.example.test/asr',
+        apiKey: 'local-audio-key',
+      ),
+    );
+    final answerOnly = document.read(
+      saved: saved,
+      includeAnswerKey: true,
+      includeTranscription: false,
+    );
+    expect(answerOnly.apiKey, 'answer-test-key');
+    expect(answerOnly.transcription, same(saved.transcription));
+    final withoutKeys = document.read(
+      saved: saved,
+      includeAnswerKey: false,
+      includeTranscriptionKey: false,
+    );
+    expect(withoutKeys.apiKey, 'local-answer-key');
+    expect(withoutKeys.transcription?.apiKey, 'local-audio-key');
   });
 }

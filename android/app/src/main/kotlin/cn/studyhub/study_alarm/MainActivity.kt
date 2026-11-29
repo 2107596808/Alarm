@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
@@ -24,18 +25,20 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 class MainActivity : FlutterActivity() {
     private val microphoneRequestCode = 27318
     private var microphoneResult: MethodChannel.Result? = null
     private val documentRequestCode = 27319
+    private val backupInputLimit = 32 * 1024 * 1024
     private var pendingDocument: DocumentRequest? = null
-    private val aiConfigLimit = 64 * 1024
+    @Volatile private var pickedDocuments = emptyMap<String, Uri>()
 
     private class DocumentRequest(
         val result: MethodChannel.Result,
         val cancelled: Any?,
-        val io: (Uri) -> Any,
+        val io: (List<Uri>) -> Any,
     )
 
     override fun onPause() {
@@ -50,16 +53,23 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "study_alarm/assignment_export")
             .setMethodCallHandler { call, result ->
                 if (call.method == "save") {
-                    chooseAssignmentDestination(call.argument<String>("path"), result)
+                    chooseFileDestination(call.argument<String>("path"), "zip", "application/zip", "study-assignment-", result)
                 } else {
                     result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "study_alarm/ai_config")
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "study_alarm/backup_file")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "open" -> chooseAiConfig(result)
-                    "save" -> chooseAiConfigDestination(call.arguments as? ByteArray, result)
+                    "save" -> chooseFileDestination(
+                        call.argument<String>("path"), "json", "application/json", "study-backup-", result,
+                    )
+                    "open" -> chooseBackupSources(
+                        call.argument<Boolean>("multiple") == true,
+                        call.argument<List<String>>("mimeTypes").orEmpty(),
+                        result,
+                    )
+                    "read" -> readBackupSource(call.argument<String>("document"), call.argument<Int>("limit"), result)
                     else -> result.notImplemented()
                 }
             }
@@ -94,75 +104,105 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private fun chooseAssignmentDestination(path: String?, result: MethodChannel.Result) {
+    private fun chooseFileDestination(
+        path: String?,
+        extension: String,
+        mime: String,
+        directoryPrefix: String,
+        result: MethodChannel.Result,
+    ) {
         val file = try {
             path?.let { File(it).canonicalFile }
         } catch (_: IOException) {
             null
         }
-        if (file == null || !file.isFile || file.extension != "zip" ||
-            file.parentFile?.parentFile != cacheDir.canonicalFile) {
-            result.error("ASSIGNMENT", "Missing assignment archive", null)
+        val parent = file?.parentFile
+        if (file == null || !file.isFile || file.extension != extension ||
+            parent == null || parent.parentFile != cacheDir.canonicalFile ||
+            !parent.name.startsWith(directoryPrefix)) {
+            result.error("DOCUMENT", "Missing export file", null)
             return
         }
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/zip"
+            type = mime
             putExtra(Intent.EXTRA_TITLE, file.name)
         }
-        chooseDocument(intent, result, cancelled = false) { uri ->
-            val output = contentResolver.openOutputStream(uri, "w") ?: throw IOException()
+        chooseDocument(intent, result, cancelled = false) { uris ->
+            val output = contentResolver.openOutputStream(uris.single(), "w") ?: throw IOException()
             output.use { stream -> file.inputStream().use { input -> input.copyTo(stream) } }
             true
         }
     }
 
-    private fun chooseAiConfig(result: MethodChannel.Result) {
+    private fun chooseBackupSources(multiple: Boolean, mimeTypes: List<String>, result: MethodChannel.Result) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
-            putExtra(
-                Intent.EXTRA_MIME_TYPES,
-                arrayOf("application/json", "text/plain", "application/octet-stream"),
-            )
+            if (mimeTypes.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
         }
-        chooseDocument(intent, result, cancelled = null) { uri ->
-            val input = contentResolver.openInputStream(uri) ?: throw IOException()
-            val bytes = ByteArray(aiConfigLimit + 1)
-            var length = 0
-            input.use {
-                while (length < bytes.size) {
-                    val read = it.read(bytes, length, bytes.size - length)
-                    if (read <= 0) break
-                    length += read
+        chooseDocument(intent, result, cancelled = null) { uris ->
+            val picked = if (multiple) uris else uris.take(1)
+            if (picked.size > 128 || picked.any { it.scheme != "content" }) throw IOException()
+            val grants = picked.associateBy { UUID.randomUUID().toString() }
+            val rows = grants.entries.mapIndexed { index, (key, uri) ->
+                val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
                 }
+                mapOf("document" to key, "name" to (name?.takeIf { it.isNotBlank() } ?: "文件 ${index + 1}"))
             }
-            bytes.copyOf(length)
+            pickedDocuments = grants
+            rows
         }
     }
 
-    private fun chooseAiConfigDestination(bytes: ByteArray?, result: MethodChannel.Result) {
-        if (bytes == null || bytes.isEmpty() || bytes.size > aiConfigLimit) {
-            result.error("AI_CONFIG", "Invalid AI configuration file size", null)
+    private fun readBackupSource(document: String?, limit: Int?, result: MethodChannel.Result) {
+        val uri = document?.let { pickedDocuments[it] }
+        if (uri == null || limit == null || limit !in 1..backupInputLimit) {
+            result.error("DOCUMENT", "Missing or invalid selected document", null)
             return
         }
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/json"
-            putExtra(Intent.EXTRA_TITLE, "StudyAlarm-AI.json")
-        }
-        chooseDocument(intent, result, cancelled = false) { uri ->
-            val output = contentResolver.openOutputStream(uri, "wt") ?: throw IOException()
-            output.use { it.write(bytes) }
-            true
-        }
+        Thread {
+            var tooLarge = false
+            val bytes = try {
+                val input = contentResolver.openInputStream(uri) ?: throw IOException()
+                input.use {
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = it.read(buffer, 0, minOf(buffer.size, limit - output.size() + 1))
+                        if (count <= 0) break
+                        if (count > limit - output.size()) {
+                            tooLarge = true
+                            break
+                        }
+                        output.write(buffer, 0, count)
+                    }
+                    if (tooLarge) null else output.toByteArray()
+                }
+            } catch (_: IOException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            runOnUiThread {
+                when {
+                    tooLarge -> result.error("FILE_LIMIT", "Selected file exceeds the limit", null)
+                    bytes == null -> result.error("DOCUMENT", "Could not read selected file", null)
+                    else -> result.success(bytes)
+                }
+            }
+        }.start()
     }
 
     private fun chooseDocument(
         intent: Intent,
         result: MethodChannel.Result,
         cancelled: Any?,
-        io: (Uri) -> Any,
+        io: (List<Uri>) -> Any,
     ) {
         if (pendingDocument != null || isFinishing || isDestroyed) {
             result.success(cancelled)
@@ -184,15 +224,20 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != documentRequestCode) return
         val request = pendingDocument ?: return
-        val uri = data?.data
-        if (resultCode != Activity.RESULT_OK || uri == null) {
+        val clip = data?.clipData
+        val uris = if (clip != null) {
+            (0 until minOf(clip.itemCount, 129)).mapNotNull { clip.getItemAt(it).uri }.distinct()
+        } else {
+            listOfNotNull(data?.data)
+        }
+        if (resultCode != Activity.RESULT_OK || uris.isEmpty()) {
             pendingDocument = null
             request.result.success(request.cancelled)
             return
         }
         Thread {
             val value = try {
-                request.io(uri)
+                request.io(uris)
             } catch (_: IOException) {
                 null
             } catch (_: SecurityException) {
@@ -247,6 +292,7 @@ class MainActivity : FlutterActivity() {
         microphoneResult = null
         pendingDocument?.let { it.result.success(it.cancelled) }
         pendingDocument = null
+        pickedDocuments = emptyMap()
         super.onDestroy()
     }
 

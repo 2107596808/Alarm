@@ -4,6 +4,7 @@ import 'dart:io' as io;
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import 'platform_backup.dart';
 import 'session_cookie.dart';
 import 'sites.dart';
 import 'study.dart';
@@ -170,6 +171,47 @@ class SchoolSession {
     } catch (_) {}
   }
 
+  Future<int> restorePortableSession(
+    Site site,
+    List<SessionCookie> entries,
+  ) async {
+    if (store == null || !_backupReadable) return 0;
+    final cookies = entries
+        .where(
+          (cookie) =>
+              cookie.site == site &&
+              !cookie.expired &&
+              isPortableSession(cookie),
+        )
+        .toList();
+    if (cookies.isEmpty ||
+        _saved.values.any((cookie) => cookie.site == site && !cookie.expired)) {
+      return 0;
+    }
+    final targets = {
+      Uri.parse(site.entry),
+      ...cookies.map((cookie) => cookie.url),
+    };
+    for (final url in targets) {
+      if ((await _read(url)).isNotEmpty) return 0;
+    }
+    var restored = 0;
+    try {
+      for (final cookie in cookies) {
+        if (!_saved.containsKey(cookie.key) &&
+            _saved.length < 256 &&
+            !cookie.expired &&
+            await _write(cookie.url, cookie)) {
+          _saved[cookie.key] = cookie;
+          restored++;
+        }
+      }
+    } finally {
+      if (restored != 0) await persist();
+    }
+    return restored;
+  }
+
   void _remember(Uri url, List<Cookie> values) {
     if (store == null || !Site.values.any((site) => site.permits(url))) return;
     _saved.removeWhere(
@@ -223,8 +265,12 @@ class SchoolSession {
     ]);
   }
 
-  Future<void> checkpoint({Uri? current, Site? site}) async {
-    if (store == null) return;
+  Future<void> checkpoint({
+    Uri? current,
+    Site? site,
+    bool Function()? isCurrent,
+  }) async {
+    if (store == null || isCurrent?.call() == false) return;
     final targets = <String, Uri>{
       for (final cookie in _saved.values)
         if (site == null || cookie.site == site)
@@ -236,14 +282,21 @@ class SchoolSession {
         ),
     };
     for (final url in targets.values) {
-      _remember(url, await _read(url));
+      final cookies = await _read(url).timeout(const Duration(seconds: 10));
+      if (isCurrent?.call() == false) return;
+      _remember(url, cookies);
     }
     await persist();
   }
 
-  Future<void> receive(Uri url, List<io.Cookie> values) async {
+  Future<void> receive(
+    Uri url,
+    List<io.Cookie> values, {
+    bool Function()? isCurrent,
+  }) async {
     if (!Site.values.any((site) => site.permits(url))) return;
     for (final value in values) {
+      if (isCurrent?.call() == false) return;
       final separator = url.path.lastIndexOf('/');
       final defaultPath = separator <= 0
           ? '/'
@@ -272,6 +325,7 @@ class SchoolSession {
       if (cookie == null || !await _write(url, cookie, delete: delete)) {
         continue;
       }
+      if (isCurrent?.call() == false) return;
       _pendingRestore.remove(cookie.key);
       if (delete) {
         _saved.remove(cookie.key);
@@ -279,11 +333,14 @@ class SchoolSession {
         _saved[cookie.key] = cookie;
       }
     }
-    _remember(url, await _read(url));
+    if (isCurrent?.call() == false) return;
+    final current = await _read(url);
+    if (isCurrent?.call() != false) _remember(url, current);
   }
 
-  Future<List<io.Cookie>> cookies(Uri url) async {
+  Future<List<io.Cookie>> cookies(Uri url, {bool Function()? isCurrent}) async {
     final values = await _read(url);
+    if (isCurrent?.call() == false) return [];
     _remember(url, values);
     final results = <io.Cookie>[];
     for (final value in values) {

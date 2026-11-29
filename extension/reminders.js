@@ -5,7 +5,7 @@ import { errorStatus } from './adapters/common.js';
 const byId = id => document.getElementById(id);
 const store = chrome.storage.local;
 const time = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-const states = { full: '已满分', below: '未满分', pending: '待完成', in_progress: '进行中', unknown: '状态未知' };
+const states = { full: '已满分', below: '未满分', pending: '待完成', in_progress: '进行中', unknown: '状态待确认' };
 
 function render({ schedule, changes = [], tasks }) {
   byId('schedule-status').textContent = schedule ? (changes.length ? '' : '已同步，暂无课表变动。') : '点击同步读取课表。';

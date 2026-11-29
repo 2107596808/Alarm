@@ -1013,7 +1013,165 @@ void registerUnipusTests() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('U校园麦克风请求需要确认，切题会取消待授权请求', (tester) async {
+  testWidgets('U校园统一录音页播放、录制、回放并确认提交', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-unipus-oral-');
+    const testMicrophone = bool.fromEnvironment('ALARM_TEST_MICROPHONE');
+    final useMicrophone = Platform.isWindows || testMicrophone;
+    final environment = Platform.isWindows
+        ? await WebViewEnvironment.create(
+            settings: WebViewEnvironmentSettings(
+              userDataFolder: profile.path,
+              additionalBrowserArguments: '--use-fake-device-for-media-stream',
+            ),
+          )
+        : null;
+    final found = Completer<InAppWebViewController>();
+    final html =
+        '''
+      <div class="pc-header-task-activity">Read aloud</div>
+      <div class="abs-direction">Listen and read aloud.</div>
+      <article class="oral-study-sentence-scoop">
+        <div class="sentence-html-container">Where are the books?</div>
+        <div class="button-start" onclick="prepare(this)">开始</div>
+        <span class="audio-origin audio-control-box"
+          onclick="play('sample')">Play</span>
+        <span class="ucomp-recorder" hidden>
+          <span class="button-record record-circle-click-long">
+            <button class="click-view" onclick="record(this)">Record</button>
+          </span>
+        </span>
+        <span class="score_layout"></span>
+        <span class="audio-replay audio-control-box disabled"
+          onclick="play('replay')">Replay</span>
+      </article>
+      <button id="submit" onclick="submitAnswer()">提交</button>
+      <script>
+        function prepare(button) {
+          button.remove();
+          document.querySelector('.ucomp-recorder').hidden = false;
+        }
+        const wave = new ArrayBuffer(16044);
+        const header = new DataView(wave);
+        for (const [offset, label] of [[0, 'RIFF'], [8, 'WAVEfmt '], [36, 'data']]) {
+          for (let index = 0; index < label.length; index++) {
+            header.setUint8(offset + index, label.charCodeAt(index));
+          }
+        }
+        for (const [offset, value] of [[4, 16036], [16, 16], [24, 8000], [28, 16000], [40, 16000]]) {
+          header.setUint32(offset, value, true);
+        }
+        for (const [offset, value] of [[20, 1], [22, 1], [32, 2], [34, 16]]) {
+          header.setUint16(offset, value, true);
+        }
+        const player = new Audio(URL.createObjectURL(new Blob([wave], {type: 'audio/wav'})));
+        function play(action) {
+          player.currentTime = 0;
+          player.play().then(() => {
+            document.body.dataset[action] = 'played';
+          }, error => document.body.dataset[action] = error.name);
+        }
+        let capture;
+        async function record(button) {
+          const marker = button.parentElement.querySelector('.countdown-display');
+          if (!marker) {
+            if ($useMicrophone) {
+              try {
+                capture = await navigator.mediaDevices.getUserMedia({audio: true});
+              } catch (error) {
+                document.body.dataset.recordError = error.name;
+                return;
+              }
+            }
+            button.insertAdjacentHTML('beforebegin', '<span class="countdown-display">30s</span>');
+            return;
+          }
+          capture?.getTracks().forEach(track => track.stop());
+          marker.remove();
+          document.querySelector('.score_layout').textContent = '86';
+          document.querySelector('.audio-replay').classList.remove('disabled');
+        }
+        function submitAnswer() {
+          document.body.insertAdjacentHTML('beforeend', `
+            <div class="ant-modal-confirm">
+              <div class="ant-modal-confirm-content">确定提交吗？</div>
+              <div class="ant-modal-confirm-btns">
+                <button onclick="this.closest('.ant-modal-confirm').remove()">取消</button>
+                <button class="ant-btn-primary" onclick="showSummary()">确定</button>
+              </div>
+            </div>`);
+        }
+        function showSummary() {
+          document.body.innerHTML = `
+            <div class="summary">
+              <div class="summary-title"><span class="title">答题小结</span></div>
+              <div class="info-wrap"><div class="grap-info"><div class="grade">86</div></div></div>
+              <div class="answer-info"><div class="item-wrap"><div class="item-done">1</div></div></div>
+            </div>`;
+        }
+      </script>
+    ''';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.unipus,
+          entry: Uri.https(_content, '/course/pc.html'),
+          store: StudyStore(supportDirectory: profile),
+          environment: environment,
+          preferWorksheet: true,
+          onBrowserCreated: found.complete,
+          interceptRequest: (_) async => _response(html),
+        ),
+      ),
+    );
+    final browser = await found.future;
+    Future<void> visible(String text) =>
+        _waitForUi(tester, () => find.text(text).evaluate().isNotEmpty, text);
+    Future<void> tap(String text) async {
+      await visible(text);
+      await tester.ensureVisible(find.text(text));
+      await tester.tap(find.text(text));
+      await tester.pumpAndSettle();
+    }
+
+    await visible('Where are the books?');
+    expect(find.text('Listen and read aloud.'), findsOneWidget);
+    expect(find.byTooltip('AI 填答'), findsNothing);
+    await tap('播放范读');
+    expect(
+      parseWebValue(
+        await browser.evaluateJavascript(
+          source: 'document.body.dataset.sample',
+        ),
+      ),
+      'played',
+    );
+
+    await tap('开始练习');
+    await tap('开始录音');
+    if (useMicrophone) await tap('允许麦克风');
+    await visible('正在录音…');
+    expect(find.text('提交作答'), findsNothing);
+    await tap('结束录音');
+    await visible('86 分');
+    await tap('回放录音');
+    expect(
+      parseWebValue(
+        await browser.evaluateJavascript(
+          source: 'document.body.dataset.replay',
+        ),
+      ),
+      'played',
+    );
+
+    await tap('提交作答');
+    await tap('确认提交');
+    await tap('确认平台提示并提交');
+    await visible('提交结果');
+    expect(find.text('本次得分 86 分'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('U校园麦克风记住授权，切题会取消待授权请求', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-unipus-mic-');
     final environment = Platform.isWindows
         ? await WebViewEnvironment.create(
@@ -1038,12 +1196,13 @@ void registerUnipusTests() {
         };
       </script>
     ''';
+    final store = StudyStore(supportDirectory: profile);
     await tester.pumpWidget(
       MaterialApp(
         home: SchoolBrowser(
           site: Site.unipus,
           entry: Uri.https(_content, '/course/pc.html'),
-          store: StudyStore(supportDirectory: profile),
+          store: store,
           environment: environment,
           onBrowserCreated: found.complete,
           interceptRequest: (_) async => _response(html),
@@ -1105,6 +1264,17 @@ void registerUnipusTests() {
         'granted',
         attempts: Platform.isAndroid ? 350 : 100,
       );
+      expect(await store.unipusMicrophoneAllowed(), isTrue);
+      await loadPage('/course/fourth/pc.html');
+      await browser.evaluateJavascript(source: 'window.record()');
+      await expectRecording('granted');
+      expect(prompt, findsNothing);
+
+      await store.saveUnipusMicrophonePermission(false);
+      await loadPage('/course/fifth/pc.html');
+      await requestMicrophone();
+      await tester.tap(find.text('拒绝'));
+      await expectRecording('NotAllowedError');
     }
     await loadPage('/course/catalog.html');
     await browser.evaluateJavascript(source: 'window.record()');

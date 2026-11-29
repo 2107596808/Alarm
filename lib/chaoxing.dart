@@ -495,23 +495,28 @@ Work parseChaoxingWork(Document document, Work item) {
   if (panel == null) throw const SiteProblem('无法识别超星章节测验。');
   final status = elementText(panel.querySelector('.testTit_status'));
   final heading = panel.querySelector('.ceyan_name');
-  final maximum = _labelledNumber(elementText(heading), r'满分');
-  final score = double.tryParse(
-    elementText(
-      panel.querySelector(
-        '.achievement i, .newAnswerScore .scoreNum, .answerScore .scoreNum',
-      ),
-    ),
-  );
+  final details = elementText(heading);
+  final maximum = _labelledNumber(details, r'满分');
+  final total = panel.querySelector('.achievement');
+  final score =
+      double.tryParse(elementText(total?.querySelector('i'))) ??
+      _labelledNumber(elementText(total), r'本次成绩|总分|得分');
   final deadline = RegExp(r'(?:截止(?:时间)?|结束时间)\s*[:：]\s*(.{1,100})')
       .firstMatch(elementText(panel))
       ?.group(1);
   final title = elementText(heading?.querySelector('h3'));
-  final state = RegExp(r'待完成|未完成').hasMatch(status)
+  final awaitingReview = RegExp(r'待批阅|未批阅|批阅中').hasMatch(status);
+  final submitted = awaitingReview || RegExp(r'已完成|已提交|已批阅').hasMatch(status);
+  final closed = RegExp(r'已截止\s*[,，、]?\s*不能作答').hasMatch(details);
+  final state = submitted
+      ? WorkState.submitted
+      : closed
+      ? WorkState.closed
+      : RegExp(r'待完成|未完成').hasMatch(status)
       ? WorkState.pending
       : RegExp(r'进行中|未提交|继续').hasMatch(status)
       ? WorkState.inProgress
-      : RegExp(r'已完成|已提交|待批阅|已批阅').hasMatch(status) || score != null
+      : score != null
       ? WorkState.submitted
       : WorkState.unknown;
   return Work(
@@ -524,12 +529,19 @@ Work parseChaoxingWork(Document document, Work item) {
     dateHint: _titleDeadline(title) ?? item.dateHint,
     score: score,
     maximum: maximum,
+    gradeStatus: awaitingReview
+        ? WorkGradeStatus.awaitingReview
+        : state == WorkState.submitted && (score == null || maximum == null)
+        ? WorkGradeStatus.notShown
+        : null,
     url: item.url,
     progress: ChapterProgress.fromDocument(document),
   );
 }
 
 double? _labelledNumber(String text, String label) => double.tryParse(
-  RegExp('$label\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)').firstMatch(text)?.group(1) ??
+  RegExp('(?:$label)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)')
+          .firstMatch(text)
+          ?.group(1) ??
       '',
 );

@@ -3,17 +3,21 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'ai_config.dart';
 import 'answer.dart';
+import 'backup_protection.dart';
+import 'platform_backup_page.dart';
 import 'question_media.dart';
 import 'school_login.dart';
 import 'school_session.dart';
 import 'sites.dart';
 import 'study.dart';
 import 'study_ui.dart';
+import 'transfer_selection.dart';
 
 class PlatformsPage extends StatelessWidget {
   const PlatformsPage({
     super.key,
     required this.store,
+    required this.session,
     required this.messages,
     required this.synced,
     required this.running,
@@ -24,6 +28,7 @@ class PlatformsPage extends StatelessWidget {
   });
 
   final StudyStore store;
+  final SchoolSession? session;
   final Map<Site, String> messages;
   final Map<Site, DateTime> synced;
   final Set<Site> running;
@@ -49,6 +54,46 @@ class PlatformsPage extends StatelessWidget {
     }
   }
 
+  Future<void> _manageUnipusMicrophone(BuildContext context) async {
+    try {
+      final allowed = await store.unipusMicrophoneAllowed();
+      if (!context.mounted) return;
+      final revoke = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('U校园麦克风'),
+          content: Text(
+            allowed
+                ? '已记住 U校园录音作答的麦克风授权。撤回后，下次录音会重新询问。'
+                : '首次在 U校园录音练习中使用麦克风时，学习台会请求授权。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('关闭'),
+            ),
+            if (allowed)
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('撤回授权'),
+              ),
+          ],
+        ),
+      );
+      if (revoke != true) return;
+      await store.saveUnipusMicrophonePermission(false);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('已撤回学习台的 U校园麦克风授权。')));
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('暂时无法读取或更新麦克风授权。')));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, bounds) {
@@ -60,6 +105,26 @@ class PlatformsPage extends StatelessWidget {
         spacing: gap,
         runSpacing: gap,
         children: [
+          SizedBox(
+            width: bounds.maxWidth,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: !ready || running.isNotEmpty
+                    ? null
+                    : () => Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => PlatformBackupPage(
+                            store: store,
+                            session: session,
+                          ),
+                        ),
+                      ),
+                icon: const Icon(Icons.backup_outlined),
+                label: const Text('平台账号与会话备份'),
+              ),
+            ),
+          ),
           for (final site in Site.values)
             SizedBox(width: width, child: _siteCard(context, site)),
         ],
@@ -147,6 +212,14 @@ class PlatformsPage extends StatelessWidget {
                 icon: const Icon(Icons.open_in_new_rounded, size: 17),
                 label: const Text('打开原站'),
               ),
+              if (site == Site.unipus)
+                TextButton.icon(
+                  onPressed: ready
+                      ? () => _manageUnipusMicrophone(context)
+                      : null,
+                  icon: const Icon(Icons.mic_none_rounded, size: 17),
+                  label: const Text('麦克风授权'),
+                ),
             ],
           ),
         ],
@@ -512,6 +585,8 @@ class AiPage extends StatefulWidget {
   State<AiPage> createState() => _AiPageState();
 }
 
+enum _AiTransfer { answer, transcription, answerKey, transcriptionKey }
+
 class _AiPageState extends State<AiPage> {
   final address = TextEditingController();
   final model = TextEditingController();
@@ -557,12 +632,19 @@ class _AiPageState extends State<AiPage> {
     }
   }
 
-  void _fillSettings(AiSettings? settings) {
-    address.text = settings?.baseUrl ?? '';
-    model.text = settings?.model ?? '';
-    secret.text = settings?.apiKey ?? '';
-    vision = settings?.vision ?? false;
-    reasoning = settings?.reasoning;
+  void _fillSettings(
+    AiSettings? settings, {
+    bool answer = true,
+    bool audioSection = true,
+  }) {
+    if (answer) {
+      address.text = settings?.baseUrl ?? '';
+      model.text = settings?.model ?? '';
+      secret.text = settings?.apiKey ?? '';
+      vision = settings?.vision ?? false;
+      reasoning = settings?.reasoning;
+    }
+    if (!audioSection) return;
     final audio = settings?.transcription;
     transcription = audio != null;
     audioProvider = audio?.provider ?? TranscriptionProvider.compatible;
@@ -617,11 +699,39 @@ class _AiPageState extends State<AiPage> {
   Future<void> _importConfig() async {
     setState(() => busy = true);
     try {
-      final settings = await importAiConfig(saved: _savedSettings);
-      if (settings == null || !mounted) return;
-      _fillSettings(settings);
+      var bytes = await openAiConfig();
+      if (bytes == null || !mounted) return;
+      if (isProtectedBackup(bytes)) {
+        final password = await askBackupPassword(context, creating: false);
+        if (!mounted || password == null) return;
+        bytes = await unlockBackup(bytes, password);
+      }
+      final document = AiConfigDocument.parse(bytes);
+      if (!mounted) return;
+      final selection = await _selectAiConfig(
+        importing: true,
+        answer: document.hasAnswer,
+        audio: document.hasTranscription,
+        audioEnabled: document.transcriptionEnabled,
+        answerKey: document.hasAnswerKey,
+        audioKey: document.hasTranscriptionKey,
+      );
+      if (!mounted || selection == null) return;
+      final answer = selection.contains(_AiTransfer.answer);
+      final audio = selection.contains(_AiTransfer.transcription);
+      final settings = document.read(
+        saved: _savedSettings,
+        currentAnswerAddress: address.text,
+        includeAnswer: answer,
+        includeTranscription: audio,
+        includeAnswerKey: selection.contains(_AiTransfer.answerKey),
+        includeTranscriptionKey: selection.contains(
+          _AiTransfer.transcriptionKey,
+        ),
+      );
+      _fillSettings(settings, answer: answer, audioSection: audio);
       invalid = false;
-      message = '已导入到表单。核对服务地址和 API Key 后，点击「保存 AI 配置」。';
+      message = '已导入所选配置，未选项不变。核对后点击「保存 AI 配置」。';
     } on FormatException catch (problem) {
       invalid = true;
       message = problem.message;
@@ -633,41 +743,105 @@ class _AiPageState extends State<AiPage> {
     }
   }
 
+  Future<List<_AiTransfer>?> _selectAiConfig({
+    required bool importing,
+    required bool answer,
+    required bool audio,
+    required bool audioEnabled,
+    required bool answerKey,
+    required bool audioKey,
+  }) async => (await selectTransferItems(
+    context,
+    title: importing ? '选择要导入的 AI 配置' : '选择要导出的 AI 配置',
+    action: importing ? '导入所选' : '继续导出',
+    description: importing
+        ? 'API Key 默认不导入；未选的设置不变。'
+        : 'API Key 默认不导出；勾选任一密钥后需设置备份口令。',
+    items: [
+      if (answer)
+        (
+          value: _AiTransfer.answer,
+          title: '答题模型',
+          subtitle: '服务地址、模型、图片输入和思考模式',
+        ),
+      if (answer && answerKey)
+        (
+          value: _AiTransfer.answerKey,
+          title: '答题 API Key',
+          subtitle: '敏感数据，需单独勾选',
+        ),
+      if (audio)
+        (
+          value: _AiTransfer.transcription,
+          title: '音视频转写',
+          subtitle: audioEnabled ? '转写服务、模型及识别选项' : '保持转写关闭',
+        ),
+      if (audio && audioKey)
+        (
+          value: _AiTransfer.transcriptionKey,
+          title: '独立转写 API Key',
+          subtitle: '敏感数据，需单独勾选',
+        ),
+    ],
+    sensitive: const {_AiTransfer.answerKey, _AiTransfer.transcriptionKey},
+    requires: const {
+      _AiTransfer.answerKey: _AiTransfer.answer,
+      _AiTransfer.transcriptionKey: _AiTransfer.transcription,
+    },
+  ))?.items;
+
   Future<void> _exportConfig() async {
-    final settings = _readSettings(requireAudioKey: false);
-    if (settings == null) return;
     setState(() => busy = true);
     try {
-      var includeKeys = false;
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => StatefulBuilder(
-          builder: (context, update) => AlertDialog(
-            scrollable: true,
-            title: const Text('导出 AI 配置'),
-            content: CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              title: const Text('包含 API Key'),
-              subtitle: const Text('勾选后，密钥会以明文写入 JSON 文件。'),
-              value: includeKeys,
-              onChanged: (value) => update(() => includeKeys = value == true),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('选择保存位置'),
-              ),
-            ],
-          ),
-        ),
+      final selection = await _selectAiConfig(
+        importing: false,
+        answer: true,
+        audio: true,
+        audioEnabled: transcription,
+        answerKey: secret.text.trim().isNotEmpty,
+        audioKey:
+            transcription &&
+            (usingMimo
+                ? mimoSecret.text.trim().isNotEmpty
+                : audioAddress.text.trim().isNotEmpty &&
+                      audioSecret.text.trim().isNotEmpty),
       );
-      if (confirmed != true || !mounted) return;
-      if (await exportAiConfig(settings, includeApiKeys: includeKeys)) {
+      if (!mounted || selection == null) return;
+      final answer = selection.contains(_AiTransfer.answer);
+      final audio = selection.contains(_AiTransfer.transcription);
+      if (answer &&
+          (aiEndpoint(address.text) == null || model.text.trim().isEmpty)) {
+        throw const FormatException('请填写 HTTPS 服务地址和模型名称，或取消选择答题模型。');
+      }
+      final speech = audio && transcription
+          ? _readAudioSettings(requireKey: false)
+          : null;
+      if (audio && transcription && speech == null) return;
+      final includeAnswerKey = selection.contains(_AiTransfer.answerKey);
+      final includeTranscriptionKey = selection.contains(
+        _AiTransfer.transcriptionKey,
+      );
+      String? password;
+      if (includeAnswerKey || includeTranscriptionKey) {
+        password = await askBackupPassword(context, creating: true);
+        if (!mounted || password == null) return;
+      }
+      final settings = AiSettings(
+        address.text.trim(),
+        model.text.trim(),
+        secret.text.trim(),
+        vision: vision,
+        reasoning: reasoning,
+        transcription: speech,
+      );
+      if (await exportAiConfig(
+        settings,
+        includeAnswer: answer,
+        includeTranscription: audio,
+        includeAnswerKey: includeAnswerKey,
+        includeTranscriptionKey: includeTranscriptionKey,
+        password: password,
+      )) {
         invalid = false;
         message = 'AI 配置已导出。';
       }

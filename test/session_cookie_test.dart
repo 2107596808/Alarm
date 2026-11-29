@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -45,6 +46,97 @@ void main() {
       ['before'],
       isEmpty,
     ]);
+  });
+
+  test('原站响应持续滴流也会结束，请求超时后仍可重试', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      final response = request.response..bufferOutput = false;
+      if (request.uri.path == '/slow') {
+        try {
+          for (var chunk = 0; chunk < 100; chunk++) {
+            response.write('data\n');
+            await response.flush();
+            await Future<void>.delayed(const Duration(milliseconds: 15));
+          }
+          await response.close();
+        } on Object {
+          return;
+        }
+      } else {
+        response.write('ready');
+        await response.close();
+      }
+    });
+    await _LoopbackOverrides(server.port).run(() async {
+      final client = SiteHttp(
+        Site.classviva,
+        (_) async => [],
+        (_, _) async {},
+        responseTimeout: const Duration(milliseconds: 180),
+      );
+      addTearDown(client.close);
+      await expectLater(
+        client.fetch(Uri.https(classvivaHost, '/slow')),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(
+        (await client.fetch(Uri.https(classvivaHost, '/ready'))).text,
+        'ready',
+      );
+    });
+  });
+
+  test('403 和陌生跳转不是会话失效，401 与已知登录跳转仍是', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      final response = request.response;
+      switch (request.uri.path) {
+        case '/forbidden':
+          response.statusCode = HttpStatus.forbidden;
+        case '/unauthorized':
+          response.statusCode = HttpStatus.unauthorized;
+        case '/sign-in':
+        case '/outside':
+          response.statusCode = HttpStatus.temporaryRedirect;
+          response.headers.set(
+            HttpHeaders.locationHeader,
+            request.uri.path == '/sign-in'
+                ? '/login/index.php'
+                : 'https://outside.invalid/redirect',
+          );
+      }
+      await response.close();
+    });
+    await _LoopbackOverrides(server.port).run(() async {
+      final client = SiteHttp(Site.classviva, (_) async => [], (_, _) async {});
+      addTearDown(client.close);
+      for (final (path, login) in [
+        ('/forbidden', false),
+        ('/unauthorized', true),
+        ('/sign-in', true),
+        ('/outside', false),
+      ]) {
+        await expectLater(
+          client.fetch(Uri.https(classvivaHost, path), readQuery: {}),
+          throwsA(
+            isA<SiteProblem>().having((error) => error.login, 'login', login),
+          ),
+        );
+      }
+    });
+    expect(
+      () => parseGdutWeek('<h1>Forbidden</h1>'),
+      throwsA(
+        isA<SiteProblem>().having((error) => error.login, 'login', false),
+      ),
+    );
+    expect(
+      () => parseGdutWeek('<input type="password">'),
+      throwsA(isA<SiteProblem>().having((error) => error.login, 'login', true)),
+    );
   });
 
   Map<String, Object?> data() => {

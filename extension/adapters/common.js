@@ -20,9 +20,10 @@ export async function read(url, options = {}) {
     cache: "no-store",
     signal: AbortSignal.timeout(12000)
   });
-  if (response.type === "opaqueredirect" || [401, 403].includes(response.status)) {
+  if (response.type === "opaqueredirect" || response.status === 401) {
     throw new SiteError("请在当前浏览器打开原站，确认已登录并具备访问权限。", "login");
   }
+  if (response.status === 403) throw new SiteError("原站拒绝访问（HTTP 403），请核对权限或稍后重试。");
   if (!response.ok) throw new SiteError(`原站返回 HTTP ${response.status}。`);
   const bytes = await response.arrayBuffer();
   const charset = response.headers.get("content-type")?.match(/charset\s*=\s*["']?([\w-]+)/i)?.[1];

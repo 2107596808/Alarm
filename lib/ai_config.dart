@@ -1,101 +1,158 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:file_selector/file_selector.dart';
-import 'package:flutter/services.dart' show MethodChannel;
-
 import 'answer.dart';
+import 'backup_file.dart';
+import 'backup_protection.dart';
 import 'question_media.dart';
 import 'study.dart';
 
 const _format = 'StudyAlarm.ai';
-const _version = 1;
 const _fileLimit = 64 * 1024;
 const _fileTooLarge = FormatException('AI 配置文件超过 64 KB。');
-const _channel = MethodChannel('study_alarm/ai_config');
-const _fileTypes = [
-  XTypeGroup(label: 'JSON 配置文件', extensions: ['json']),
-];
-
-Future<AiSettings?> importAiConfig({AiSettings? saved}) async {
-  if (Platform.isAndroid) {
-    final bytes = await _channel.invokeMethod<Uint8List>('open');
-    return bytes == null ? null : decodeAiConfig(bytes, saved: saved);
-  }
-  final file = await openFile(acceptedTypeGroups: _fileTypes);
-  if (file == null) return null;
-  final bytes = BytesBuilder(copy: false);
-  await for (final chunk in file.openRead()) {
-    if (bytes.length + chunk.length > _fileLimit) throw _fileTooLarge;
-    bytes.add(chunk);
-  }
-  return decodeAiConfig(bytes.takeBytes(), saved: saved);
-}
+Future<Uint8List?> openAiConfig() =>
+    openBackupFile(_fileLimit * 2, const FormatException('AI 配置文件过大。'));
 
 Future<bool> exportAiConfig(
   AiSettings settings, {
-  required bool includeApiKeys,
+  bool includeAnswer = true,
+  bool includeTranscription = true,
+  bool includeAnswerKey = false,
+  bool includeTranscriptionKey = false,
+  String? password,
 }) async {
-  final bytes = encodeAiConfig(settings, includeApiKeys: includeApiKeys);
-  if (bytes.length > _fileLimit) throw _fileTooLarge;
-  if (Platform.isAndroid) {
-    return await _channel.invokeMethod<bool>('save', bytes) ?? false;
+  if ((includeAnswerKey || includeTranscriptionKey) && password == null) {
+    throw const FormatException('包含 API Key 的备份需要加密。');
   }
-  final destination = await getSaveLocation(
-    suggestedName: 'StudyAlarm-AI.json',
-    acceptedTypeGroups: _fileTypes,
+  final bytes = encodeAiConfig(
+    settings,
+    includeAnswer: includeAnswer,
+    includeTranscription: includeTranscription,
+    includeAnswerKey: includeAnswerKey,
+    includeTranscriptionKey: includeTranscriptionKey,
   );
-  if (destination == null) return false;
-  await File(destination.path).writeAsBytes(bytes, flush: true);
-  return true;
+  if (bytes.length > _fileLimit) throw _fileTooLarge;
+  return saveBackupFile(
+    password == null ? bytes : await protectBackup(bytes, password),
+    'StudyAlarm-AI${password == null ? '' : '-encrypted'}.json',
+  );
 }
 
-Uint8List encodeAiConfig(AiSettings settings, {bool includeApiKeys = false}) {
+Uint8List encodeAiConfig(
+  AiSettings settings, {
+  bool includeApiKeys = false,
+  bool includeAnswer = true,
+  bool includeTranscription = true,
+  bool? includeAnswerKey,
+  bool? includeTranscriptionKey,
+}) {
+  if (!includeAnswer && !includeTranscription) {
+    throw const FormatException('请至少选择一项 AI 配置。');
+  }
   final audio = settings.transcription;
   final json = const JsonEncoder.withIndent('  ').convert({
     'format': _format,
-    'version': _version,
-    'answer': {
-      'baseUrl': settings.baseUrl,
-      'model': settings.model,
-      'vision': settings.vision,
-      'reasoning': settings.reasoning?.value,
-      if (includeApiKeys) 'apiKey': settings.apiKey,
-    },
-    'transcription': audio == null
-        ? null
-        : {
-            'baseUrl': audio.baseUrl,
-            'model': audio.model,
-            'provider': audio.provider.name,
-            'format': audio.format.value,
-            'autoChunking': audio.autoChunking,
-            'language': audio.mimoLanguage.name,
-            if (includeApiKeys &&
-                !_usesAnswerService(audio.provider, audio.baseUrl))
-              'apiKey': audio.apiKey,
-          },
+    'version': includeAnswer && includeTranscription ? 1 : 2,
+    if (includeAnswer)
+      'answer': {
+        'baseUrl': settings.baseUrl,
+        'model': settings.model,
+        'vision': settings.vision,
+        'reasoning': settings.reasoning?.value,
+        if (includeAnswerKey ?? includeApiKeys) 'apiKey': settings.apiKey,
+      },
+    if (includeTranscription)
+      'transcription': audio == null
+          ? null
+          : {
+              'baseUrl': audio.baseUrl,
+              'model': audio.model,
+              'provider': audio.provider.name,
+              'format': audio.format.value,
+              'autoChunking': audio.autoChunking,
+              'language': audio.mimoLanguage.name,
+              if ((includeTranscriptionKey ?? includeApiKeys) &&
+                  !_usesAnswerService(audio.provider, audio.baseUrl))
+                'apiKey': audio.apiKey,
+            },
   });
   return Uint8List.fromList(utf8.encode('$json\n'));
 }
 
-AiSettings decodeAiConfig(List<int> bytes, {AiSettings? saved}) {
-  if (bytes.length > _fileLimit) throw _fileTooLarge;
-  final Object? json;
-  try {
-    json = jsonDecode(utf8.decode(bytes));
-  } on FormatException {
-    throw const FormatException('配置文件不是有效的 UTF-8 JSON。');
+AiSettings decodeAiConfig(List<int> bytes, {AiSettings? saved}) =>
+    AiConfigDocument.parse(bytes).read(saved: saved);
+
+class AiConfigDocument {
+  const AiConfigDocument._(this._json);
+  final Map<String, dynamic> _json;
+
+  bool get hasAnswer => _json.containsKey('answer');
+  bool get hasTranscription =>
+      _json['version'] == 1 || _json.containsKey('transcription');
+  bool get transcriptionEnabled => _json['transcription'] != null;
+  bool get hasAnswerKey => _hasKey(_json['answer']);
+  bool get hasTranscriptionKey => _hasKey(_json['transcription']);
+
+  static bool _hasKey(Object? section) =>
+      section is Map && section.containsKey('apiKey');
+
+  factory AiConfigDocument.parse(List<int> bytes) {
+    if (bytes.length > _fileLimit) throw _fileTooLarge;
+    final Object? json;
+    try {
+      json = jsonDecode(utf8.decode(bytes));
+    } on FormatException {
+      throw const FormatException('配置文件不是有效的 UTF-8 JSON。');
+    }
+    if (json is! Map<String, dynamic> || json['format'] != _format) {
+      throw const FormatException('请选择学习台导出的 AI 配置文件。');
+    }
+    final version = json['version'];
+    if (version is! int || (version != 1 && version != 2)) {
+      throw const FormatException('此版本的学习台无法读取该配置文件版本。');
+    }
+    if (version == 1 && !json.containsKey('answer') ||
+        version == 2 &&
+            !json.containsKey('answer') &&
+            !json.containsKey('transcription')) {
+      throw const FormatException('文件缺少可导入的 AI 配置。');
+    }
+    return AiConfigDocument._(json);
   }
-  if (json is! Map<String, dynamic> || json['format'] != _format) {
-    throw const FormatException('请选择学习台导出的 AI 配置文件。');
+
+  AiSettings read({
+    AiSettings? saved,
+    bool includeAnswer = true,
+    bool includeTranscription = true,
+    bool includeAnswerKey = true,
+    bool includeTranscriptionKey = true,
+    String? currentAnswerAddress,
+  }) {
+    final answer = includeAnswer && hasAnswer
+        ? _readAnswer(_json['answer'], saved, includeAnswerKey)
+        : saved ?? const AiSettings('', '', '');
+    final address = includeAnswer && hasAnswer
+        ? answer.baseUrl
+        : currentAnswerAddress ?? answer.baseUrl;
+    return AiSettings(
+      answer.baseUrl,
+      answer.model,
+      answer.apiKey,
+      vision: answer.vision,
+      reasoning: answer.reasoning,
+      transcription: includeTranscription && hasTranscription
+          ? _readTranscription(
+              _json['transcription'],
+              address,
+              saved?.transcription,
+              includeTranscriptionKey,
+            )
+          : saved?.transcription,
+    );
   }
-  final version = json['version'];
-  if (version is! int || version != _version) {
-    throw const FormatException('此版本的学习台无法读取该配置文件版本。');
-  }
-  final answer = json['answer'];
+}
+
+AiSettings _readAnswer(Object? answer, AiSettings? saved, bool includeKey) {
   if (answer is! Map<String, dynamic>) {
     throw const FormatException('配置文件缺少答题模型设置。');
   }
@@ -121,14 +178,9 @@ AiSettings decodeAiConfig(List<int> bytes, {AiSettings? saved}) {
   return AiSettings(
     address.trim(),
     model.trim(),
-    _readKey(answer, previousKey),
+    includeKey ? _readKey(answer, previousKey) : previousKey,
     vision: vision,
     reasoning: reasoning,
-    transcription: _readTranscription(
-      json['transcription'],
-      address,
-      saved?.transcription,
-    ),
   );
 }
 
@@ -136,6 +188,7 @@ TranscriptionSettings? _readTranscription(
   Object? audio,
   String answerAddress,
   TranscriptionSettings? saved,
+  bool includeKey,
 ) {
   if (audio == null) return null;
   if (audio is! Map<String, dynamic>) {
@@ -166,6 +219,9 @@ TranscriptionSettings? _readTranscription(
     provider: provider,
   );
   if (endpoint == null) {
+    if (shared) {
+      throw const FormatException('这份转写配置复用答题服务。请先填写或同时导入答题服务地址。');
+    }
     throw const FormatException('配置文件中的转写服务地址无效。');
   }
   final previousKey =
@@ -176,7 +232,7 @@ TranscriptionSettings? _readTranscription(
           transcriptionEndpoint(saved.baseUrl, provider: provider) == endpoint
       ? saved.apiKey
       : '';
-  final key = _readKey(audio, previousKey);
+  final key = includeKey ? _readKey(audio, previousKey) : previousKey;
   return TranscriptionSettings(
     model.trim(),
     baseUrl: address.trim(),

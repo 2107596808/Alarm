@@ -267,3 +267,7 @@ Windows 正式版用现有会话同步并保存了 17 项作业，全部带截�
 
 - `dist/StudyAlarm-0.1.13-windows-x64.zip`，17,803,588 字节，SHA-256 `963C708F6575D3895934FE4E19DFC249C9DC9C83974E63B6EC4B641D68070E10`。已解压程序为 `dist/StudyAlarm-0.1.13-windows-x64/study_alarm.exe`。
 - `dist/StudyAlarm-0.1.13-android.apk`，76,577,025 字节，版本码 14，SHA-256 `DC8D5ED095348F86E0D9094C29EE3E709FE5F541594A0D9A080FD6026E968F89`。
+
+## 后续版本
+
+本文件保留当时的适配记录，不作为现行功能或发版清单。U 校园、统一作答、分项备份、浏览器扩展与发布检查见 [README](README.md)。

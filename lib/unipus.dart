@@ -378,11 +378,38 @@ const _findTask = r'''
       return markers.some(value => typeof value === 'string' &&
         (value === task || value.endsWith('/' + task)));
     });
-    if (matches.length === 1) {
-      const [node] = matches;
+    if (matches.length) {
+      const containers = new Map();
+      for (const node of matches) {
+        const container = node.closest('[class*="_taskItemContainer"]') ?? node;
+        const markers = [container.id, container.getAttribute('data-task-id'),
+          container.getAttribute('data-id'), container.getAttribute('data-key'),
+          container.getAttribute('href')];
+        let fiber = container[Object.keys(container).find(key => key.startsWith('__reactFiber$'))];
+        for (let level = 0; fiber && level < 8; level++, fiber = fiber.return) {
+          if (typeof fiber.key === 'string') markers.push(fiber.key);
+        }
+        const exact = markers.some(value => value === task);
+        const nested = markers.some(value => typeof value === 'string' && value.endsWith('/' + task));
+        const score = (container.matches('[class*="_taskItemContainer"]') ? 4 : 0) +
+          (exact ? 4 : nested ? 2 : 0) +
+          (container.getClientRects().length > 0 ? 2 : 0) +
+          (container.getAttribute('href') ? 1 : 0);
+        const previous = containers.get(container);
+        if (!previous || score > previous.score) containers.set(container, {score});
+      }
+      const [node] = [...containers.entries()].sort((left, right) => right[1].score - left[1].score)[0];
       if (select) {
-        const props = node[Object.keys(node).find(key => key.startsWith('__reactProps$'))];
-        if (node.matches('[class*="_taskItemContainer"]') && typeof props?.onClick === 'function') {
+        let props;
+        for (let level = 0, fiber = node[Object.keys(node).find(key => key.startsWith('__reactFiber$'))];
+             fiber && level < 8; level++, fiber = fiber.return) {
+          if (typeof fiber.memoizedProps?.onClick === 'function') {
+            props = fiber.memoizedProps;
+            break;
+          }
+        }
+        props ??= node[Object.keys(node).find(key => key.startsWith('__reactProps$'))];
+        if (typeof props?.onClick === 'function') {
           props.onClick(new MouseEvent('click', {bubbles: true, cancelable: true, view: window}));
         } else {
           node.click();
@@ -427,6 +454,7 @@ Future<String?> unipusOpenTask(
 class UnipusReader {
   const UnipusReader({this.interceptRequest});
 
+  static const _nativeTimeout = Duration(seconds: 10);
   final Future<WebResourceResponse?> Function(WebResourceRequest)?
   interceptRequest;
 
@@ -505,7 +533,7 @@ class UnipusReader {
       ),
     );
     try {
-      await view.run();
+      await view.run().timeout(_nativeTimeout);
       final browser = await created.future.timeout(const Duration(seconds: 15));
       final books = targetBook == null
           ? parseUnipusBooks(
@@ -534,9 +562,9 @@ class UnipusReader {
             title: listed.title,
           );
           if (targetBook == null && listed.id.isNotEmpty) {
-            await browser.loadUrl(
-              urlRequest: URLRequest(url: WebUri('$directory')),
-            );
+            await browser
+                .loadUrl(urlRequest: URLRequest(url: WebUri('$directory')))
+                .timeout(_nativeTimeout);
           }
           final root = unipusProgress(
             await _waitFor(
@@ -603,7 +631,13 @@ class UnipusReader {
                   timeout: const Duration(seconds: 8),
                 ),
               );
-              final label = await unipusTab(browser, unit, select: false) ?? '';
+              final label =
+                  await unipusTab(
+                    browser,
+                    unit,
+                    select: false,
+                  ).timeout(_nativeTimeout) ??
+                  '';
               final overview = units[unit] as Map;
               final item = parseUnipusUnit(
                 book: book,
@@ -650,7 +684,9 @@ class UnipusReader {
         excludedWork: excluded,
       );
     } finally {
-      await view.dispose();
+      try {
+        await view.dispose().timeout(_nativeTimeout);
+      } catch (_) {}
     }
   }
 
@@ -660,14 +696,19 @@ class UnipusReader {
     String title,
     bool Function()? cancelled,
   ) async {
-    if ((await browser.getUrl())?.uriValue.path != home.path) {
-      await browser.loadUrl(urlRequest: URLRequest(url: WebUri('$home')));
+    if ((await browser.getUrl().timeout(_nativeTimeout))?.uriValue.path !=
+        home.path) {
+      if (cancelled?.call() == true) throw const SiteProblem('原站同步已取消。');
+      await browser
+          .loadUrl(urlRequest: URLRequest(url: WebUri('$home')))
+          .timeout(_nativeTimeout);
     }
     final timer = Stopwatch()..start();
     var clicked = false;
     while (timer.elapsed < const Duration(seconds: 10) &&
         cancelled?.call() != true) {
-      final page = (await browser.getUrl())?.uriValue;
+      final page = (await browser.getUrl().timeout(_nativeTimeout))?.uriValue;
+      if (cancelled?.call() == true) break;
       if (page != null && clicked && _directoryId(page) != null) return page;
       if (page != null && isLoginUrl(Site.unipus, page)) {
         throw const SiteProblem('请登录 U校园后同步。', login: true);
@@ -675,9 +716,10 @@ class UnipusReader {
       if (!clicked && page?.origin == home.origin && page?.path == home.path) {
         clicked =
             parseWebValue(
-              await browser.evaluateJavascript(
-                source:
-                    '''
+              await browser
+                  .evaluateJavascript(
+                    source:
+                        '''
           (title => {
             const roots = [document];
             const covers = new Set();
@@ -697,7 +739,8 @@ class UnipusReader {
             return true;
           })(${jsonEncode(title)})
         ''',
-              ),
+                  )
+                  .timeout(_nativeTimeout),
             ) ==
             true;
       }
@@ -720,7 +763,9 @@ class UnipusReader {
     var unmatched = false;
     final arguments = jsonEncode([kind, course, unit]);
     while (timer.elapsed < timeout && cancelled?.call() != true) {
-      final current = (await browser.getUrl())?.uriValue;
+      final current = (await browser.getUrl().timeout(_nativeTimeout))
+          ?.uriValue;
+      if (cancelled?.call() == true) break;
       if (current != null && isLoginUrl(Site.unipus, current)) {
         throw const SiteProblem('请登录 U校园后同步。', login: true);
       }
@@ -729,9 +774,10 @@ class UnipusReader {
           current.host == page.host &&
           current.path == page.path) {
         final record = parseWebValue(
-          await browser.evaluateJavascript(
-            source:
-                '''
+          await browser
+              .evaluateJavascript(
+                source:
+                    '''
               JSON.stringify(((args) => {
                 const frames = [window];
                 for (let index = 0; index < frames.length && index < 40; index++) {
@@ -745,13 +791,18 @@ class UnipusReader {
                 return null;
               })($arguments))
             ''',
-          ),
+              )
+              .timeout(_nativeTimeout),
         );
+        if (cancelled?.call() == true) break;
         unmatched = record is Map && record['unmatched'] == true;
         if (record is Map && !unmatched) {
           final status = record['status'];
-          if (status == 401 || status == 403) {
+          if (status == 401) {
             throw const SiteProblem('U校园需要重新登录或验证。', login: true);
+          }
+          if (status == 403) {
+            throw const SiteProblem('U校园拒绝访问（HTTP 403），请核对权限或稍后重试。');
           }
           if (record['value'] case final Map value when status == 200) {
             return value;
@@ -759,7 +810,13 @@ class UnipusReader {
           throw const SiteProblem('U校园暂时无法读取课程进度。');
         }
         if (unit != null && !selected) {
-          selected = await unipusTab(browser, unit, select: true) != null;
+          selected =
+              await unipusTab(
+                browser,
+                unit,
+                select: true,
+              ).timeout(_nativeTimeout) !=
+              null;
         }
       }
       await Future<void>.delayed(const Duration(milliseconds: 200));

@@ -49,9 +49,18 @@ enum WorkState {
   pending('待完成'),
   inProgress('进行中'),
   submitted('已提交'),
+  closed('已截止 · 无法作答'),
   unknown('状态待确认');
 
   const WorkState(this.label);
+  final String label;
+}
+
+enum WorkGradeStatus {
+  awaitingReview('已提交 · 待批阅'),
+  notShown('已完成 · 原站未显示成绩');
+
+  const WorkGradeStatus(this.label);
   final String label;
 }
 
@@ -66,6 +75,7 @@ class Work {
     this.dateHint,
     this.score,
     this.maximum,
+    this.gradeStatus,
     this.url,
     this.stale = false,
     this.progress,
@@ -80,6 +90,7 @@ class Work {
   final String? dateHint;
   final double? score;
   final double? maximum;
+  final WorkGradeStatus? gradeStatus;
   final Uri? url;
   final bool stale;
   final ChapterProgress? progress;
@@ -97,7 +108,7 @@ class Work {
       : below
       ? '未满分'
       : state == WorkState.submitted
-      ? (site == Site.unipus ? '已完成' : '已提交 · 成绩待确认')
+      ? gradeStatus?.label ?? (site == Site.unipus ? '已完成' : '已提交 · 成绩待确认')
       : state.label;
 
   Work markStale({Work? listing}) => Work(
@@ -110,6 +121,7 @@ class Work {
     dateHint: listing?.dateHint ?? dateHint,
     score: score,
     maximum: maximum,
+    gradeStatus: gradeStatus,
     url: listing?.url ?? url,
     stale: true,
     progress: progress,
@@ -125,6 +137,7 @@ class Work {
     'dateHint': dateHint,
     'score': score,
     'maximum': maximum,
+    if (gradeStatus != null) 'gradeStatus': gradeStatus!.name,
     'stale': stale,
     if (progress != null) 'progress': progress!.toJson(),
     if (site == Site.classviva || site == Site.unipus) 'url': url?.toString(),
@@ -140,6 +153,9 @@ class Work {
     dateHint: data['dateHint'] as String?,
     score: (data['score'] as num?)?.toDouble(),
     maximum: (data['maximum'] as num?)?.toDouble(),
+    gradeStatus: WorkGradeStatus.values
+        .where((status) => status.name == data['gradeStatus'])
+        .firstOrNull,
     url:
         chapterLink ??
         (Uri.tryParse(data['url'] as String? ?? '')?.hasAuthority == true
@@ -940,6 +956,15 @@ class StudyStore {
             ]),
     );
   }
+
+  String get _unipusMicrophoneKey =>
+      '${storageKeyPrefix}permission.ucontent.unipus.cn.microphone';
+
+  Future<bool> unipusMicrophoneAllowed() async =>
+      await _readSecret(_unipusMicrophoneKey) == 'allowed';
+
+  Future<void> saveUnipusMicrophonePermission(bool allowed) =>
+      _writeSecret(_unipusMicrophoneKey, allowed ? 'allowed' : null);
 
   Future<List> sessionCookies() async {
     final stored = await _readSecret(_sessionKey);

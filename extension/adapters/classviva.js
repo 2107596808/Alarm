@@ -152,8 +152,14 @@ export function parseQuiz(text, task) {
   if (document.body.id !== "page-mod-quiz-view") throw new SiteError("无法识别 Classviva 作业详情。");
   const main = document.querySelector('[role="main"]');
   if (!main) throw new SiteError("Classviva 作业详情缺少内容区。");
-  const headings = main.querySelectorAll("#feedback h3, .gradingoption h3");
-  let grade = [...headings].map(node => gradePair(clean(node.textContent))).find(Boolean);
+  const headings = main.querySelectorAll("h2, h3, h4, #feedback, .quizgradefeedback");
+  const overall = /^(?:(?:最高分|最终成绩|综合成绩|成绩|评分|您的成绩|your (?:final )?grade|highest grade|final grade|overall grade)\s*[:：]|您(?:这次|本次)测验的最终成绩\s*(?:是|为|[:：])|your final grade for this quiz\s+(?:is\b|[:：]))/i;
+  let grade = [...headings].map(node => clean(node.textContent))
+    .filter(value => overall.test(value)).map(gradePair).find(Boolean);
+  if (!grade) {
+    grade = [...main.querySelectorAll("#feedback h3, .gradingoption h3")]
+      .map(node => gradePair(clean(node.textContent))).find(Boolean);
+  }
   const attempts = main.querySelector(".quizattemptsummary, .quizattempt table");
   if (!grade && attempts) {
     const headers = [...attempts.querySelectorAll("thead th")];

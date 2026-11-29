@@ -1,7 +1,7 @@
 (request, {
   site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
   editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, visible, fingerprint, verify,
-  activeDocument
+  activeDocument, unipusOral
 }) => {
   function nodes(root, selector) {
     return [...(root?.querySelectorAll(selector) ?? [])].filter(visible);
@@ -235,9 +235,85 @@
       summary: published?.attempt ? [{label: '作答次数', value: `第 ${published.attempt} 次`}] : []};
   }
 
+  function oralQuestions(doc, actions) {
+    const recordSelector = '.ucomp-recorder .button-record, .pure-record-fill-icon, .record-circle-click-long';
+    const recordingMark = '.wave-ani, .countdown-display, .record-countdown-ring-center, [aria-pressed=true]';
+    const stageSelector = '.button-start, .p-oral-aloud-button button, .p-oral-personal-state-button button';
+    const stemSelector = '.sentence-html-container, .p-oral-aloud-sentence, ' +
+      '.p-oral-personal-state-sentence, .retell-analysis-title, .question-vocabulary-intro .exp';
+    const audioControl = '.audio-control-box, .audio-play-wrapper, button, [role=button]';
+    const scopes = nodes(doc, unipusOral).filter(node =>
+      !nodes(node, unipusOral).some(child =>
+        !child.matches('.pure-record-fill-icon, .practice-recorder')));
+    const controls = nodes(doc, recordSelector)
+      .filter(node => node.closest(unipusOral) && !node.parentElement?.closest(recordSelector));
+    const questions = controls.map(control => {
+      let scope = control.closest(unipusOral);
+      if (scope?.matches('.practice-recorder, .pure-record-fill-icon')) {
+        scope = control.closest('.question-vocabulary-intro') ??
+          scope.parentElement?.closest(unipusOral) ?? scope.parentElement;
+      }
+      let parent = scope;
+      while (parent && parent !== doc.body && !nodes(parent, stemSelector).length &&
+          !parent.matches('.question-abs-question, .question-vocabulary-intro')) {
+        const enclosing = parent.parentElement;
+        if (!enclosing || enclosing === doc.body || nodes(enclosing, recordSelector)
+            .some(node => !node.contains(control) && !control.contains(node))) break;
+        parent = enclosing;
+      }
+      return {scope: parent ?? scope, control};
+    });
+    for (const scope of scopes) {
+      if (scope.matches('.pure-record-fill-icon, .practice-recorder') ||
+          questions.some(row => row.scope?.contains(scope) || scope.contains(row.control))) continue;
+      questions.push({scope, control: null});
+    }
+    return questions.slice(0, 100).map(({scope, control}, index) => {
+      const recording = !!control && (control.matches(recordingMark) ||
+        nodes(control, recordingMark).length > 0 ||
+        control.matches('.record-icon') && !!control.querySelector('path[d^="M645.744434,351"]'));
+      const record = control?.matches('.record-circle-click-long')
+        ? one(control, '.click-view') : control;
+      const row = (verb, node) => {
+        if (available(node)) actions[`${verb}:${index}`] = node;
+      };
+      if (available(control)) row(recording ? 'stop' : 'record', record);
+      const sample = nodes(scope, '.audio-origin, .sample-audio, .paragraphPlayerContainer')
+        .flatMap(wrapper => wrapper.matches(audioControl) ? [wrapper] : nodes(wrapper, audioControl))
+        .filter(available);
+      for (const [sampleIndex, node] of [...new Set(sample)].slice(0, 8).entries()) {
+        row(`sample${sampleIndex}`, node);
+      }
+      const replay = nodes(scope, '.audio-replay, .audio-replay-wrapper, .practice-recorder .audio-player')
+        .flatMap(wrapper => wrapper.matches(audioControl) ? [wrapper] : nodes(wrapper, audioControl))
+        .find(available);
+      row('replay', replay);
+      const stage = one(scope, stageSelector, node => node.matches('.button-start') ||
+        /^(?:开始(?:练习|朗读|准备)?|准备好了|继续|begin|start|continue)$/i.test(label(node)));
+      row('prepare', stage);
+      let prompt = [...new Set(nodes(scope, stemSelector)
+        .filter(node => !node.parentElement?.closest(stemSelector))
+        .map(node => text(node, 5000)).filter(Boolean))].join('\n');
+      if (!prompt && scope) {
+        const stem = one(scope, '.sentence-container') ?? scope;
+        const copy = stem.cloneNode(true);
+        for (const node of copy.querySelectorAll(
+          '.record-button-group, .ucomp-recorder, .score_layout, .score_retell_layout, ' +
+          '.paragraphPlayerContainer, .record-tips, .ant-message, .retell-analysis, ' + stageSelector)) {
+          node.remove();
+        }
+        prompt = (copy.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 5000);
+      }
+      const score = text(nodes(scope, '.score_layout, .score_retell_layout, .practice-score').find(node =>
+        /\d|已完成/.test(text(node, 120))), 120);
+      const detail = text(one(scope, '.sentence-result-score-detail'), 450);
+      return {prompt, score, detail, recording};
+    });
+  }
+
   function unipus(doc) {
     const status = unipusStatus(doc);
-    if (!status || status.optional || status.oral) return null;
+    if (!status || status.optional) return null;
     const task = doc.defaultView?.studyAlarmUnipusTaskKey?.() ?? doc.location.href;
     const page = {key: `unipus:${fingerprint(task)}`, attempt: '',
       title: text(doc.querySelector('.pc-header-task-activity'), 180)};
@@ -311,17 +387,30 @@
         }};
       }
     }
-    if (!nodes(doc, `.question-abs-question, ${unipusParts}`).length) return null;
+    if (!status.oral && !nodes(doc, `.question-abs-question, ${unipusParts}`).length) return null;
     const courseControls = '.question-common-course-page > a.btn';
     const action = (pattern, selector) => one(doc, selector, node =>
       !node.closest('.ant-modal, .ant-popover, .footer-view') && matches(pattern, label(node)));
     const submit = /^(?:提交\s*(?:作答|答案|练习)?|submit(?:\s+answers?)?)$/i;
-    return {...page, phase: 'editor', scope: doc, actions: {
+    const actions = {
       submit: action(submit, courseControls) ?? action(submit, button),
       next: action(/^(?:下一[题页]|next(?:\s+(?:question|page))?)$/i, `${courseControls}, ${button}`),
       previous: action(/^(?:上一[题页]|previous(?:\s+(?:question|page))?)$/i, `${courseControls}, ${button}`),
       step: one(doc, '.btn-view > button.submit-btn', node => /^(?:确定|确认|OK)$/i.test(label(node)))
-    }};
+    };
+    if (!status.oral) return {...page, phase: 'editor', scope: doc, actions};
+    const recordings = oralQuestions(doc, actions);
+    if (!recordings.length) return null;
+    if (recordings.some(row => row.recording)) {
+      for (const name of Object.keys(actions)) {
+        if (!name.startsWith('stop:')) delete actions[name];
+      }
+    }
+    const instructions = nodes(doc, '.abs-direction, .question-direction')
+      .map(node => text(node, 1200)).filter(Boolean).join('\n').slice(0, 2400);
+    const recordingNotice = nodes(doc, '.ant-message-error, .ant-message-warning')
+      .map(node => text(node, 200)).filter(Boolean).join('\n');
+    return {...page, phase: 'editor', scope: doc, actions, recordings, instructions, recordingNotice};
   }
 
   const candidates = (site === 'chaoxing' ? visibleQuizDocuments({all: !!request?.key}) : documents).flatMap(({doc}) => {
@@ -336,13 +425,14 @@
     if (request?.source && (page.phase !== 'editor' || request.source !== source)) return [];
     const editorText = site === 'unipus' && page.phase === 'editor'
       ? nodes(doc, '.question-abs-question, .uls-sc__stem-card').map(node => text(node, 180)).join('|') : '';
-    const version = `${source}:${fingerprint(JSON.stringify([page.phase, page.message ?? '', editorText]))}`;
+    const oralState = page.recordings?.map(row => [row.prompt, row.score, row.detail, row.recording]);
+    const version = `${source}:${fingerprint(JSON.stringify([page.phase, page.message ?? '', editorText, oralState]))}`;
     return [{...page, source, version, doc}];
   });
   if (candidates.length !== 1) return request?.action ? false : null;
   const {doc, scope, actions = {}, rows, summary, ...page} = candidates[0];
   const tickets = Object.fromEntries(Object.entries(actions).filter(([, node]) =>
-    page.phase === 'editor' ? visible(node) : available(node))
+    page.phase === 'editor' && !page.recordings ? visible(node) : available(node))
     .map(([name, node]) => [name, worksheetBinding(doc, node).worksheetInstance]));
   if (request?.action) {
     if (!request.key || !request.ticket || tickets[request.action] !== request.ticket ||

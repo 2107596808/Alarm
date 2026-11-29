@@ -6,6 +6,7 @@ import 'dart:math' show Random;
 import 'dart:typed_data' show BytesBuilder;
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -112,13 +113,14 @@ class _ChaoxingRedo {
 class _Worksheet {
   _Worksheet(this.drafts, this.generation, this.page, {this.quizKey});
 
-  final List<WorksheetDraft> drafts;
+  List<WorksheetDraft> drafts;
   final int generation;
   final Uri? page;
   final String? quizKey;
   final images = AnswerCancellation();
   bool viewingSource = false;
   String? status;
+  String? recordingAction;
   WorksheetFlowPage? flow;
 }
 
@@ -217,12 +219,18 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   _classvivaLanding;
   bool _closingWorksheet = false;
   _AnswerStage? _answerStage;
+  String? _answerModelProgress;
   DialogRoute<Object>? _answerReview;
   Object? _microphoneRequest;
   DialogRoute<bool>? _microphonePrompt;
+  Timer? _recordingRefresh;
+  bool _readingRecording = false;
   VoidCallback? resumeAnswerReview;
   String? playbackStatus;
   final questionTranscripts = <String, MediaTranscript>{};
+  static final _audioTranscripts = Expando<AudioTranscriptCache>();
+  late final _cachedAudio = _audioTranscripts[widget.store] ??=
+      AudioTranscriptCache();
   bool signingIn = false;
   bool automaticLoginStopped = false;
   ({Uri page, String message})? _loginChallenge;
@@ -255,6 +263,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     setState(() {
       _answerRequest = request;
       _answerStage = stage;
+      _answerModelProgress = null;
       busy = true;
       resumeAnswerReview = null;
     });
@@ -267,6 +276,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     setState(() {
       _answerRequest = null;
       _answerStage = null;
+      _answerModelProgress = null;
       busy = false;
     });
   }
@@ -278,13 +288,14 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           _answerStage == _AnswerStage.worksheet) {
         _worksheetMessage('已取消读取题目。', fromCatalog: true);
       }
-      request.cancel();
       _finishAnswer(request);
+      request.cancel();
     }
   }
 
   void _invalidateAnswerPage() {
     _cancelUnipusPageOperation();
+    _recordingRefresh?.cancel();
     _worksheet?.images.cancel();
     if (_answerReview case final route? when route.isActive) {
       route.navigator?.removeRoute(route);
@@ -296,6 +307,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         request.cancel();
         _answerRequest = null;
         _answerStage = null;
+        _answerModelProgress = null;
         busy = false;
       }
       questionTranscripts.clear();
@@ -335,6 +347,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   @override
   void dispose() {
     _cancelUnipusPageOperation();
+    _recordingRefresh?.cancel();
+    _cancelMicrophoneRequest();
     _answerRequest?.cancel();
     _worksheet?.images.cancel();
     super.dispose();
@@ -444,33 +458,45 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     _microphoneRequest = token;
     try {
       if (!await stillCurrent() || !mounted) return denied;
-      final prompt = DialogRoute<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('允许 U校园使用麦克风？'),
-          content: const Text('录音由当前原站练习处理，用于跟读作答。'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('拒绝'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('允许麦克风'),
-            ),
-          ],
-        ),
-      );
-      _microphonePrompt = prompt;
-      final accepted = await Navigator.of(context).push(prompt);
-      if (accepted != true || !await stillCurrent()) return denied;
+      final remembered = await widget.store.unipusMicrophoneAllowed();
+      if (!await stillCurrent() || !mounted) return denied;
+      if (!remembered) {
+        final prompt = DialogRoute<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('允许 U校园使用麦克风？'),
+            content: const Text('录音由 U校园处理并评分。学习台会记住授权，你可以在「平台」撤回。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('拒绝'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('允许麦克风'),
+              ),
+            ],
+          ),
+        );
+        _microphonePrompt = prompt;
+        final accepted = await Navigator.of(context).push(prompt);
+        if (accepted != true || !await stillCurrent()) return denied;
+      }
       if (Platform.isAndroid) {
         final granted = await _webViewChannel.invokeMethod<bool>(
           'requestMicrophonePermission',
         );
         if (granted != true) {
-          if (await stillCurrent()) feedback('请在系统设置中允许学习台使用麦克风，再回到原站跟读。');
+          if (await stillCurrent()) feedback('请在系统设置中允许学习台使用麦克风，再试一次。');
           return denied;
+        }
+        if (!await stillCurrent()) return denied;
+      }
+      if (!remembered) {
+        try {
+          await widget.store.saveUnipusMicrophonePermission(true);
+        } catch (_) {
+          if (await stillCurrent()) feedback('本次已授权，暂时无法记住麦克风权限。');
         }
         if (!await stillCurrent()) return denied;
       }
@@ -754,10 +780,15 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 await unipusTab(browser, unit, select: true) != null;
           }
           if (await unipusOpenTask(browser, task, select: true) != null) {
-            for (var wait = 0; wait < 8 && mounted; wait++) {
+            for (var wait = 0; wait < 16 && mounted; wait++) {
               await Future<void>.delayed(const Duration(milliseconds: 250));
               if (!_isUnipusTaskDirectory(currentPage)) {
                 _selectedUnipusTask = true;
+                return;
+              }
+              if (await _unipusWorksheetReady(browser)) {
+                _selectedUnipusTask = true;
+                unawaited(_openUnipusWorksheet(browser));
                 return;
               }
             }
@@ -864,16 +895,28 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             source: r'''
               !!document.querySelector(
                 '.question-abs-question, .uls-sc, .uls-bc, .uls-ds, ' +
-                '.question-common-abs-scoop, .pc-body-tip-disReuired, ' +
+                '.question-common-abs-scoop, ' +
                 '.summary .summary-title, ' +
                 '.sequence-view .sortable-list-wrapper, ' +
-                '.oral-study-sentence, .oral-study-retell, .p-oral-aloud, ' +
+                '.oral-study-sentence, .oral-study-sentence-scoop, .oral-study-retell, ' +
+                '.oral-paragraph-container, .p-oral-aloud, .p-oral-personal-state, .question-state-record-pc, ' +
+                '.oral-state-record-margin, .dialog-follow-question-wrapper, ' +
                 '.pure-record-fill-icon, .practice-recorder'
               )
             ''',
           )
           .timeout(const Duration(seconds: 2));
-      return parseWebValue(rendered) == true;
+      if (parseWebValue(rendered) == true) return true;
+      final status = await _operate(browser, {
+        'operation': 'status',
+      }, currentPage: true).timeout(const Duration(seconds: 3));
+      if (status case {'editable': final int editable} when editable > 0) {
+        return true;
+      }
+      if (status case {'oral': true}) return true;
+      if (status case {'mediaOnly': true}) return true;
+      if (status case {'optional': true}) return true;
+      return WorksheetFlowPage.fromWeb(await _worksheetFlow(browser)) != null;
     } catch (_) {
       return false;
     }
@@ -887,7 +930,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     Duration remaining() => _unipusWorksheetTimeout - elapsed.elapsed;
     try {
       while (waiting() && remaining() > Duration.zero) {
-        if (!loading && !busy && _isUnipusExercise(currentPage)) {
+        if (!loading && !busy) {
           final generation = pageGeneration;
           if (await _unipusWorksheetReady(browser) &&
               waiting() &&
@@ -1021,6 +1064,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     InAppWebViewController browser,
     Map<String, Object?> arguments, {
     bool currentPage = false,
+    bool userGesture = false,
   }) async {
     final generation = pageGeneration;
     final script = await _answerScript;
@@ -1096,6 +1140,21 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       }
       return parseWebValue(response?.value);
     }
+    if (userGesture && Platform.isWindows) {
+      if (!mounted || generation != pageGeneration || loading) return null;
+      final response = await browser.callDevToolsProtocolMethod(
+        methodName: 'Runtime.evaluate',
+        parameters: {
+          'expression': '($script)($payload$flow)',
+          'returnByValue': true,
+          'userGesture': true,
+          'allowUnsafeEvalBlockedByCSP': false,
+        },
+      );
+      return response is Map && response['result'] is Map
+          ? parseWebValue(response['result']['value'])
+          : null;
+    }
     return parseWebValue(
       await browser.evaluateJavascript(source: '($script)($payload$flow)'),
     );
@@ -1118,24 +1177,30 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     String? quizKey,
     WorksheetFlowPage? page,
     WorksheetAction? action,
+    String? recordingAction,
     WorksheetPhase? transition,
     List<WorksheetDraft>? drafts,
     bool poll = false,
     bool currentPage = true,
-  }) => _operate(browser, {
-    'operation': 'worksheetFlow',
-    'targetQuizKey': ?quizKey,
-    'flow': {
-      ...?page?.toRequest(action),
-      'source': ?source,
-      'transition': ?transition?.name,
-      if (poll) 'poll': true,
-      if (action != null)
-        'expiresAt': DateTime.now().millisecondsSinceEpoch + 5000,
+  }) => _operate(
+    browser,
+    {
+      'operation': 'worksheetFlow',
+      'targetQuizKey': ?quizKey,
+      'flow': {
+        ...?page?.toRequest(action: action, recordingAction: recordingAction),
+        'source': ?source,
+        'transition': ?transition?.name,
+        if (poll) 'poll': true,
+        if (action != null || recordingAction != null)
+          'expiresAt': DateTime.now().millisecondsSinceEpoch + 5000,
+      },
+      if (drafts != null)
+        'answers': drafts.map((draft) => draft.toSubmissionCheck()).toList(),
     },
-    if (drafts != null)
-      'answers': drafts.map((draft) => draft.toSubmissionCheck()).toList(),
-  }, currentPage: currentPage).timeout(const Duration(seconds: 5));
+    currentPage: currentPage,
+    userGesture: recordingAction != null,
+  ).timeout(const Duration(seconds: 5));
 
   List<WorksheetDraft> _readWorksheetDrafts(Object? data) => [
     if (data is List)
@@ -1223,6 +1288,19 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           ),
         );
         if (!active()) return;
+        if (flow != null &&
+            flow.phase == WorksheetPhase.editor &&
+            flow.recordings.isNotEmpty) {
+          final sheet = _Worksheet([], generation, page)..flow = flow;
+          _worksheet?.images.cancel();
+          setState(() => _worksheet = sheet);
+          _recordingRefresh?.cancel();
+          _recordingRefresh = Timer.periodic(
+            const Duration(milliseconds: 650),
+            (_) => unawaited(_refreshRecordings(sheet, browser)),
+          );
+          return;
+        }
         if (editor == null &&
             flow != null &&
             const {
@@ -1317,7 +1395,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       _worksheetMessage(switch (status) {
         {'review': true} => '当前是批阅页。原站允许重做时，可点「重做」再打开统一作答。',
         {'optional': true} => '此任务为非必修，请从统一目录打开一个必修任务。',
-        {'oral': true} => '这是录音练习，请在原站完成。',
+        {'oral': true} => '未读到此录音练习的操作控件。请重新读取，或查看原站题目。',
+        {'mediaOnly': true} => '当前任务是视频或听力材料，没有可填写的题目。可在原站观看完成。',
         _ => '当前题页没有可在统一页编辑的题目。请确认原站题目已加载。',
       }, fromCatalog: fromCatalog);
     } on TimeoutException {
@@ -1332,6 +1411,110 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       }
     } finally {
       _finishAnswer(request);
+    }
+  }
+
+  Future<void> _refreshRecordings(
+    _Worksheet sheet,
+    InAppWebViewController browser,
+  ) async {
+    final before = sheet.flow;
+    bool active() =>
+        !busy &&
+        !loading &&
+        identical(_visibleWorksheet, sheet) &&
+        _currentWorksheet(sheet) &&
+        sheet.recordingAction == null;
+    if (before == null || !active() || _readingRecording) return;
+    _readingRecording = true;
+    try {
+      final next = WorksheetFlowPage.fromWeb(
+        await _worksheetFlow(browser, page: before),
+      );
+      if (!active() || next == null || !identical(sheet.flow, before)) return;
+      if (next.phase == WorksheetPhase.editor &&
+          next.recordings.isNotEmpty &&
+          (next.version != before.version ||
+              next.recordingNotice != before.recordingNotice ||
+              next.instructions != before.instructions ||
+              !mapEquals(next.recordingTickets, before.recordingTickets) ||
+              !mapEquals(next.tickets, before.tickets))) {
+        setState(() => sheet.flow = next);
+      }
+    } catch (_) {
+    } finally {
+      _readingRecording = false;
+    }
+  }
+
+  Future<void> _runRecordingAction(_Worksheet sheet, String action) async {
+    final browser = controller;
+    final before = sheet.flow;
+    bool active() =>
+        _currentWorksheet(sheet) &&
+        identical(_visibleWorksheet, sheet) &&
+        !loading;
+    if (browser == null ||
+        before == null ||
+        busy ||
+        !active() ||
+        sheet.recordingAction != null ||
+        !before.recordingTickets.containsKey(action)) {
+      return;
+    }
+    setState(() {
+      sheet.recordingAction = action;
+      sheet.status = null;
+    });
+    try {
+      final clicked = await _worksheetFlow(
+        browser,
+        page: before,
+        recordingAction: action,
+      );
+      if (!active()) return;
+      if (clicked != true) {
+        setState(() => sheet.status = '录音控件已变化，请核对当前题目后重试。');
+        return;
+      }
+      final waitsForChange =
+          action.startsWith('record:') ||
+          action.startsWith('stop:') ||
+          action.startsWith('prepare:');
+      if (!waitsForChange) return;
+      final elapsed = Stopwatch()..start();
+      do {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (!active()) return;
+        if (_microphoneRequest != null) {
+          elapsed.reset();
+          continue;
+        }
+        final next = WorksheetFlowPage.fromWeb(
+          await _worksheetFlow(browser, page: before),
+        );
+        if (!active()) return;
+        if (next != null &&
+            next.phase == WorksheetPhase.editor &&
+            next.recordings.isNotEmpty &&
+            (next.version != before.version ||
+                next.recordingNotice.isNotEmpty ||
+                !next.recordingTickets.containsKey(action))) {
+          setState(() => sheet.flow = next);
+          return;
+        }
+      } while (elapsed.elapsed < const Duration(seconds: 6));
+      if (active()) {
+        setState(() => sheet.status = '平台尚未更新录音状态。请核对麦克风权限后重试。');
+      }
+    } catch (_) {
+      if (active()) {
+        setState(() => sheet.status = '暂时无法操作当前录音，请重试。');
+      }
+    } finally {
+      if (_currentWorksheet(sheet)) {
+        setState(() => sheet.recordingAction = null);
+      }
     }
   }
 
@@ -1417,7 +1600,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
 
   void _returnToSource() {
     final sheet = _visibleWorksheet;
-    if (sheet == null || busy) return;
+    if (sheet == null || busy || _recordingInProgress(sheet)) {
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => sheet.viewingSource = true);
   }
@@ -1432,9 +1617,18 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   bool get _hasWorksheetEdits =>
       _worksheet?.drafts.any((draft) => draft.changed) == true;
 
+  bool _recordingInProgress(_Worksheet? sheet) =>
+      sheet != null &&
+      _currentWorksheet(sheet) &&
+      (sheet.recordingAction != null || sheet.flow?.recording == true);
+
   Future<void> _leaveBrowser() async {
     final sheet = _worksheet;
     if (_closingWorksheet || _worksheetSubmission?.waiting == true) return;
+    if (_recordingInProgress(sheet)) {
+      feedback('请先结束录音。');
+      return;
+    }
     _closingWorksheet = true;
     try {
       if (_hasWorksheetEdits) {
@@ -1539,7 +1733,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
 
   String _worksheetTitle(WorksheetFlowPage page, [_Worksheet? sheet]) {
     return [
-      sheet?.drafts.first.blank.workTitle,
+      sheet?.drafts.firstOrNull?.blank.workTitle,
       page.title,
       widget.chapterTitle,
       widget.courseTitle,
@@ -1608,6 +1802,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     if (browser == null ||
         page == null ||
         !page.supports(action) ||
+        page.recording ||
+        sheet.recordingAction != null ||
         busy ||
         loading ||
         _worksheetSubmission != null ||
@@ -1620,7 +1816,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       if (action == WorksheetAction.submit || action == WorksheetAction.step) {
         if (!await _confirmWorksheetSubmit(
           action,
-          sheet.drafts.where((draft) => !draft.answered).length,
+          sheet.drafts.isEmpty
+              ? page.recordings.where((row) => row.score.isEmpty).length
+              : sheet.drafts.where((draft) => !draft.answered).length,
         )) {
           return;
         }
@@ -1740,7 +1938,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             page: before,
             action: action,
             transition: transition(),
-            drafts: sheet?.drafts,
+            drafts: sheet?.drafts.isNotEmpty == true ? sheet?.drafts : null,
           );
         } catch (_) {
           // WebView may end evaluation as the native button navigates.
@@ -2973,6 +3171,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       }
 
       try {
+        if (_cachedAudio.read(clip, settings) case final cached?) {
+          questionTranscripts.putIfAbsent(entry.key, () => cached);
+        }
         if (!questionTranscripts.containsKey(entry.key)) {
           setState(() => _answerStage = _AnswerStage.transcripts);
           try {
@@ -2991,7 +3192,10 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               cancelled: cancellation.whenCancelled,
               prepareAudio: () async => (await prepare(audio: true)).audio,
             );
-            if (isCurrent()) questionTranscripts[entry.key] = transcript;
+            if (isCurrent()) {
+              questionTranscripts[entry.key] = transcript;
+              _cachedAudio.remember(clip, settings, transcript);
+            }
           } on TranscriptionProblem catch (problem) {
             errors[entry.key] = problem.message;
           } catch (_) {
@@ -3024,7 +3228,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     return errors;
   }
 
-  Future<void> _showQuestionTranscripts() async {
+  Future<void> _showQuestionTranscripts({_Worksheet? sheet}) async {
     final browser = controller;
     if (browser == null || busy || loading) return;
     final generation = pageGeneration;
@@ -3036,12 +3240,19 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         !cancellation.isCancelled;
     try {
       final settings = await widget.store.aiSettings();
-      await _prepareQuestionMedia(browser);
+      if (sheet == null) await _prepareQuestionMedia(browser);
       if (!active()) return;
-      final data = await _operate(browser, {
-        'operation': 'media',
-      }, currentPage: true);
+      final data = sheet == null
+          ? await _operate(browser, {'operation': 'media'}, currentPage: true)
+          : null;
+      if (!active()) return;
       final entries = [
+        if (sheet != null)
+          for (final (index, clip) in {
+            for (final draft in sheet.drafts)
+              for (final clip in draft.blank.clips) clip.key: clip,
+          }.values.indexed)
+            (label: '${clip.kind} ${index + 1}', clip: clip),
         if (data is List)
           for (final row in data.whereType<Map>())
             for (final (index, clip)
@@ -3223,38 +3434,57 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     }
   }
 
+  void _reconcileWorksheet(_Worksheet sheet, List<WorksheetDraft> live) {
+    final previous = [...sheet.drafts];
+    final reconciled = <WorksheetDraft>[];
+    int uniqueIndex(bool Function(WorksheetDraft) test) {
+      var found = -1;
+      for (var index = 0; index < previous.length; index++) {
+        if (!test(previous[index])) continue;
+        if (found >= 0) return -1;
+        found = index;
+      }
+      return found;
+    }
+
+    for (final current in live) {
+      var index = uniqueIndex((draft) => draft.sameSource(current));
+      if (index < 0) {
+        index = uniqueIndex((draft) => draft.sameStructure(current));
+      }
+      if (index < 0) {
+        reconciled.add(current);
+        continue;
+      }
+      final draft = previous.removeAt(index);
+      if (draft.sameSource(current)) {
+        reconciled.add(draft);
+        continue;
+      }
+      if (draft.changed) current.resume(draft);
+      reconciled.add(current);
+    }
+    final removed = previous.where((draft) => draft.changed).length;
+    if (!listEquals(sheet.drafts, reconciled)) sheet.drafts = reconciled;
+    if (removed > 0) {
+      sheet.status = '$removed 项草稿已不在当前题页，请重新核对。';
+    }
+  }
+
   Future<void> _answer({Map<String, _MathCheck> repairs = const {}}) async {
     final browser = controller;
     if (browser == null || busy || loading) return;
     final sheet = _visibleWorksheet;
+    if (sheet != null && !_currentWorksheet(sheet)) return;
     final candidates = <String, WorksheetDraft>{};
     final sequences = <String, List<WorksheetDraft>>{};
-    if (sheet != null) {
-      if (!_currentWorksheet(sheet)) return;
-      for (final draft in sheet.drafts) {
-        if (draft.sequence) {
-          (sequences[draft.blank.questionKey] ??= []).add(draft);
-        } else if (draft.canUseSuggestion) {
-          candidates[draft.blank.id] = draft;
-        }
-      }
-      final hasSequence = sequences.isNotEmpty;
-      sequences.removeWhere(
-        (_, group) => group.any((draft) => !draft.canUseSuggestion),
-      );
-      if (candidates.isEmpty && sequences.isEmpty) {
-        feedback(
-          hasSequence ? '当前没有可生成 AI 草稿的配对题，已保留现有草稿。' : '当前统一作答页没有空白答题项。',
-        );
-        return;
-      }
-    }
     final generation = pageGeneration;
     final request = _beginAnswer(stage: _AnswerStage.questions);
     bool active() =>
         mounted &&
         generation == pageGeneration &&
         _answerRequest == request &&
+        !request.isCancelled &&
         (sheet == null || _currentWorksheet(sheet));
     try {
       if (sheet == null && widget.site == Site.unipus) {
@@ -3262,6 +3492,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           'operation': 'status',
         }, currentPage: true).timeout(_questionReadTimeout);
         if (!active()) return;
+        if (status case {'oral': true, 'editable': 0}) {
+          _finishAnswer(request);
+          await _openWorksheet();
+          return;
+        }
         if (status case {'reorderableSequence': true}) {
           _finishAnswer(request);
           await _openWorksheet();
@@ -3295,51 +3530,36 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         );
       }
 
-      final sequenceDrafts = {
-        for (final group in sequences.values)
-          for (final draft in group) draft.blank.id: draft,
-      };
-      Future<Map<String, WorksheetDraft>> readCurrentSequences({
-        bool refresh = false,
-      }) async {
-        if (sequenceDrafts.isEmpty) return {};
-        final rows = _readWorksheetDrafts(
-          await operate({
-            'operation': 'worksheet',
-            'fieldIds': sequenceDrafts.keys.toList(),
-          }),
-        );
-        final source = {for (final draft in rows) draft.blank.id: draft};
-        final current = <String, WorksheetDraft>{};
-        for (final group in sequences.values) {
-          if (!group.every((draft) => draft.canUseSuggestion)) continue;
-          final live = {
-            for (final draft in group) draft.blank.id: source[draft.blank.id],
-          };
-          if (live.values.any((draft) => draft == null) ||
-              group.any(
-                (draft) =>
-                    !draft.sameQuestion(live[draft.blank.id]!) ||
-                    (refresh
-                        ? !live[draft.blank.id]!.canUseSuggestion
-                        : !live[draft.blank.id]!.sameSource(draft)),
-              )) {
-            continue;
-          }
-          for (final draft in group) {
-            final currentDraft = live[draft.blank.id]!;
-            if (refresh) draft.refreshSource(currentDraft);
-            current[draft.blank.id] = draft;
-          }
-        }
-        if (refresh && current.isNotEmpty) setState(() {});
-        return current;
-      }
-
       await _prepareQuestionMedia(browser).timeout(_questionReadTimeout);
       if (!active()) return;
-      final currentSequences = await readCurrentSequences(refresh: true);
-      if (!active()) return;
+      if (sheet != null) {
+        final live = _readWorksheetDrafts(
+          await operate({'operation': 'worksheet'}),
+        );
+        if (!active()) return;
+        if (live.isEmpty) {
+          feedback('原站题目或答题状态已变化，请返回原站核对。');
+          return;
+        }
+        setState(() => _reconcileWorksheet(sheet, live));
+      }
+      for (final draft in sheet?.drafts ?? const <WorksheetDraft>[]) {
+        if (draft.sequence) {
+          (sequences[draft.blank.questionKey] ??= []).add(draft);
+        } else if (draft.canUseSuggestion) {
+          candidates[draft.blank.id] = draft;
+        }
+      }
+      final hasSequence = sequences.isNotEmpty;
+      sequences.removeWhere(
+        (_, group) => group.any((draft) => !draft.canUseSuggestion),
+      );
+      if (sheet != null && candidates.isEmpty && sequences.isEmpty) {
+        feedback(
+          hasSequence ? '当前没有可生成 AI 草稿的配对题，已保留现有草稿。' : '当前统一作答页没有空白答题项。',
+        );
+        return;
+      }
       final values = sheet != null && candidates.isEmpty
           ? null
           : await operate({
@@ -3368,7 +3588,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           if ((repairs.isEmpty || repairs[blank.id]?.matches(blank) == true) &&
               (sheet == null || candidates[blank.id]?.matches(blank) == true))
             blank,
-        for (final draft in currentSequences.values) draft.blank,
+        for (final group in sequences.values)
+          for (final draft in group) draft.blank,
       ];
       if (blanks.isEmpty) {
         if (sheet != null) {
@@ -3393,7 +3614,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         } else if (status is Map && status['optional'] == true) {
           feedback('当前练习标为非必修。请在目录中选择带「必修」标记的任务。');
         } else if (status is Map && status['oral'] == true) {
-          feedback('当前是录音练习，请在原站完成跟读。');
+          feedback('当前是录音练习，请打开「统一作答」录制。');
+        } else if (status is Map && status['mediaOnly'] == true) {
+          feedback('当前任务是视频或听力材料，没有可填写的题目。可在原站观看完成。');
         } else if (status is Map && status['essay'] == true) {
           feedback('已识别简答题，但原站编辑器尚未就绪；请等题目加载完成后重试。');
         } else if (status is Map && status['editable'] == 0) {
@@ -3467,12 +3690,22 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         pageDocuments: documents.documents,
         documentErrors: documents.errors,
         cancellation: request,
+        onBatch: (current, total) {
+          if (!active() || total < 2) return;
+          setState(() {
+            _answerModelProgress = '正在等待 AI 回复 · 第 $current/$total 批';
+          });
+        },
         expressionErrors: {
           for (final blank in blanks)
             if (repairs[blank.id] case final repair?) blank.id: repair.detail,
         },
       );
       if (!active()) return;
+      if (preview.answers.isEmpty && preview.skipped.isEmpty) {
+        feedback('AI 没有返回可核对的答案，请重试。');
+        return;
+      }
       setState(() => _answerStage = null);
       await _applyPreview(
         browser,
@@ -3482,23 +3715,44 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         keepDrafts: sheet == null
             ? null
             : (accepted) async {
+                final currentDrafts = _readWorksheetDrafts(
+                  await operate({'operation': 'worksheet'}),
+                );
+                if (!active()) return;
+                if (currentDrafts.isEmpty) {
+                  feedback('原站题目或答题状态已变化，请返回原站核对。');
+                  return;
+                }
                 final hasSequence = accepted.answers.any(
                   (suggestion) => suggestion.blank.sequence,
                 );
-                final live = hasSequence ? await readCurrentSequences() : null;
-                if (!active()) return;
+                final live = {
+                  for (final draft in currentDrafts) draft.blank.id: draft,
+                };
+                final verifiedSequences = {
+                  for (final group in sequences.values)
+                    if (group.every(
+                      (draft) =>
+                          live[draft.blank.id]?.sameSource(draft) == true,
+                    ))
+                      for (final draft in group) draft.blank.id,
+                };
                 var added = 0;
                 var stale = false;
                 setState(() {
+                  _reconcileWorksheet(sheet, currentDrafts);
+                  final targets = {
+                    for (final draft in sheet.drafts)
+                      if (draft.canUseSuggestion) draft.blank.id: draft,
+                  };
                   for (final suggestion in accepted.answers) {
                     final blank = suggestion.blank;
-                    if (blank.sequence && live?.containsKey(blank.id) != true) {
+                    if (blank.sequence &&
+                        !verifiedSequences.contains(blank.id)) {
                       stale = true;
                       continue;
                     }
-                    final draft = blank.sequence
-                        ? sequenceDrafts[blank.id]
-                        : candidates[blank.id];
+                    final draft = targets[blank.id];
                     if (draft != null &&
                         draft.useSuggestion(suggestion) &&
                         draft.changed) {
@@ -3529,7 +3783,10 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     if (sheet == null) return null;
     final theme = Theme.of(context);
     final color = theme.colorScheme;
-    final workTitle = sheet.drafts.first.blank.workTitle;
+    final oral =
+        sheet.drafts.isEmpty && sheet.flow?.recordings.isNotEmpty == true;
+    final workTitle =
+        sheet.drafts.firstOrNull?.blank.workTitle ?? sheet.flow?.title ?? '';
     final title = workTitle.isNotEmpty
         ? workTitle
         : widget.chapterTitle ?? widget.site.title;
@@ -3550,7 +3807,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       ),
       leading: IconButton(
         tooltip: widget.preferWorksheet ? '返回学习台' : '返回原站',
-        onPressed: busy
+        onPressed: busy || _recordingInProgress(sheet)
             ? null
             : widget.preferWorksheet
             ? _leaveBrowser
@@ -3582,7 +3839,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         if (widget.preferWorksheet)
           IconButton(
             tooltip: '查看原站',
-            onPressed: busy ? null : _returnToSource,
+            onPressed: busy || _recordingInProgress(sheet)
+                ? null
+                : _returnToSource,
             icon: const Icon(Icons.open_in_browser_outlined),
           ),
         if (widget.site == Site.chaoxing)
@@ -3606,7 +3865,15 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                     ),
                   ),
                 ),
-        if (compact)
+        if (sheet.drafts.any((draft) => draft.blank.clips.isNotEmpty))
+          IconButton(
+            tooltip: '题目转写',
+            onPressed: canAnswer
+                ? () => _showQuestionTranscripts(sheet: sheet)
+                : null,
+            icon: const Icon(Icons.subtitles_outlined),
+          ),
+        if (!oral && compact)
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: IconButton.filledTonal(
@@ -3615,7 +3882,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               icon: const Icon(Icons.auto_awesome_rounded, size: 20),
             ),
           )
-        else
+        else if (!oral)
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton.tonalIcon(
@@ -3815,6 +4082,18 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             ),
           ),
         )
+      else if (_worksheet case final saved?
+          when saved.drafts.isEmpty && saved.flow != null)
+        WorksheetRecordingView(
+          key: ObjectKey(saved),
+          page: saved.flow!,
+          busy: busy || saved.recordingAction != null,
+          stale: !_currentWorksheet(saved),
+          status: saved.status,
+          onReload: () => _reopenWorksheet(saved),
+          onRecordingAction: (action) => _runRecordingAction(saved, action),
+          onWorksheetAction: (action) => _startWorksheetAction(saved, action),
+        )
       else if (_worksheet case final saved?)
         WorksheetView(
           key: ObjectKey(saved),
@@ -3919,6 +4198,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         _isClassvivaPage(currentPage) && currentPage?.path == _classvivaAttempt;
     final supportsAi =
         canCheckMath || widget.site == Site.chaoxing || unipusExercise;
+    final answerStageLabel = _answerStage == _AnswerStage.model
+        ? _answerModelProgress ?? _answerStage?.label
+        : _answerStage?.label;
     final questionTools = [
       if (courseId != null)
         IconButton(
@@ -4094,7 +4376,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             if (loading || signingIn || _answerStage != null)
               LinearProgressIndicator(
                 minHeight: 2,
-                semanticsLabel: _answerStage?.label,
+                semanticsLabel: answerStageLabel,
               ),
             if (_answerStage case final stage?)
               Padding(
@@ -4104,7 +4386,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                     Expanded(
                       child: Semantics(
                         liveRegion: true,
-                        child: Text(stage.label),
+                        child: Text(answerStageLabel ?? stage.label),
                       ),
                     ),
                     if (stage != _AnswerStage.writeWorksheet)
@@ -4225,6 +4507,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                           allowContentAccess: false,
                           saveFormData: false,
                           supportMultipleWindows: true,
+                          mediaPlaybackRequiresUserGesture:
+                              widget.site != Site.unipus,
                           mixedContentMode:
                               MixedContentMode.MIXED_CONTENT_NEVER_ALLOW,
                         ),
@@ -4572,7 +4856,10 @@ class _AnswerReview extends StatelessWidget {
             for (final entry in skipped.entries)
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
-                title: Text('${entry.key}（${entry.value.length} 个空）'),
+                title: Text(
+                  '${entry.key}（${entry.value.length} '
+                  '${entry.value.any((blank) => blank.isChoice) ? '项' : '个空'}）',
+                ),
                 children: [
                   for (final blank in entry.value)
                     ListTile(title: Text(blank.label), dense: true),

@@ -1,0 +1,76 @@
+name: Verify StudyAlarm
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.6'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: dart format --output=none --set-exit-if-changed lib test integration_test
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub
+      - run: npm test
+      - run: flutter test --no-pub integration_test/app_update_native_test.dart -d windows
+      - name: Check synchronization can restart after a timeout
+        run: flutter test --no-pub integration_test/study_app_test.dart -d windows --plain-name '平台同步总超时保留快照，可重试且拒绝迟到结果'
+      - run: flutter build windows --release --no-pub
+      - name: Verify Windows release layout and version
+        shell: pwsh
+        run: |
+          $dir = 'build/windows/x64/runner/Release'
+          $version = (Select-String '^version:\s+(\S+)$' pubspec.yaml).Matches[0].Groups[1].Value
+          if ((Get-Item "$dir/study_alarm.exe").VersionInfo.ProductVersion -ne $version) {
+            throw 'Unexpected Windows release version.'
+          }
+          foreach ($path in 'flutter_windows.dll','data/app.so','data/flutter_assets/assets/install_update.ps1') {
+            if (-not (Test-Path -LiteralPath "$dir/$path" -PathType Leaf)) { throw "Missing $path" }
+          }
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.6'
+          cache: true
+      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build apk --release --no-pub
+      - name: Verify Android release version, ABIs and test signature
+        shell: bash
+        run: |
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          version=$(sed -n 's/^version: //p' pubspec.yaml)
+          badging=$("$tools/aapt2" dump badging "$apk")
+          grep -F "name='cn.studyhub.study_alarm' versionCode='${version#*+}' versionName='${version%+*}'" <<< "$badging"
+          native=$(grep '^native-code:' <<< "$badging")
+          for abi in arm64-v8a armeabi-v7a x86_64; do grep -F "'$abi'" <<< "$native"; done
+          if grep -q '^application-debuggable' <<< "$badging"; then exit 1; fi
+          "$tools/apksigner" verify "$apk"

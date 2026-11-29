@@ -26,6 +26,82 @@ const _unipusTitle = '英语第一单元 · 必修 1/3';
 const _unipusNotice = '$_unipusTitle即将截止';
 
 void registerStartupTests() {
+  testWidgets('平台同步总超时保留快照，可重试且拒绝迟到结果', (tester) async {
+    final profile = await Directory.systemTemp.createTemp(
+      'study-sync-timeout-',
+    );
+    final seed = StudyStore(supportDirectory: profile);
+    final existing = await seed.open();
+    final now = DateTime.now();
+    Work item(String title) => Work(
+      id: 'unit-1',
+      site: Site.unipus,
+      title: title,
+      course: '测试课程',
+      state: WorkState.pending,
+      due: now.add(const Duration(hours: 8)),
+    );
+    existing.updateWork(Site.unipus, [item('既有快照')], complete: true);
+    await seed.save(existing);
+    final late = Completer<SiteSync>();
+    final retry = Completer<SiteSync>();
+    var attempts = 0;
+    final fixture = _StartupFixture(
+      now,
+      '',
+      onUnipusRefresh: (_) => ++attempts == 1 ? late.future : retry.future,
+    );
+    await tester.pumpWidget(
+      StudyApp(
+        home: StudyHome(
+          store: StudyStore(supportDirectory: profile),
+          siteClient: fixture.connect,
+          unipusReader: fixture.unipus,
+          syncTimeout: const Duration(seconds: 4),
+        ),
+      ),
+    );
+    final platforms = find.descendant(
+      of: find.byType(NavigationBar).evaluate().isEmpty
+          ? find.byType(ListTile)
+          : find.byType(NavigationBar),
+      matching: find.text(Shelf.platforms.label),
+    );
+    await tester.tap(platforms);
+    final card = find.ancestor(
+      of: find.text(Site.unipus.title),
+      matching: find.byType(Panel),
+    );
+    final sync = find.descendant(of: card, matching: find.text('同步'));
+    await _waitFor(
+      tester,
+      () => find.textContaining('读取原站数据超时').evaluate().isNotEmpty,
+      '总超时提示',
+      settle: false,
+    );
+    expect(attempts, 1);
+    expect(
+      (await StudyStore(
+        supportDirectory: profile,
+      ).open()).work.values.any((work) => work.title == '既有快照'),
+      isTrue,
+    );
+    await tester.ensureVisible(sync);
+    await tester.tap(sync);
+    await _waitFor(tester, () => attempts == 2, '可立即再次刷新', settle: false);
+    retry.complete(SiteSync(work: [item('重试成功')], workCount: 1));
+    await _waitFor(
+      tester,
+      () => find.text('已同步 1 个必修单元').evaluate().isNotEmpty,
+      '重试成功',
+    );
+    late.complete(SiteSync(work: [item('过期响应')], workCount: 1));
+    await tester.pumpAndSettle();
+    final snapshot = await StudyStore(supportDirectory: profile).open();
+    expect(snapshot.work[item('').key]?.title, '重试成功');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('后台同步中立即打开原站，返回后恢复同步', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-open-direct-');
     final gate = Completer<void>();

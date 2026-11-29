@@ -12,6 +12,8 @@ import 'package:xml/xml.dart';
 const materialFileLimit = 32 * 1024 * 1024;
 const _textLimit = 1500000;
 const _excerptSize = 1050;
+const _shortSectionLimit = 6500;
+const _shortSectionExcerpts = 24;
 final _courseId = RegExp(r'^\d{1,18}$');
 
 String? validCourseId(String? value) =>
@@ -61,11 +63,27 @@ class CourseMaterial {
     ],
   };
 
-  factory CourseMaterial.fromJson(String id, Map<String, dynamic> json) =>
-      CourseMaterial(id, json['title'] as String, json['chapter'] as String, [
-        for (final row in json['excerpts'] as List)
-          MaterialExcerpt(row[0] as String, row[1] as String),
-      ]);
+  factory CourseMaterial.fromJson(String id, Object? json) {
+    const invalid = FormatException('课程资料格式无效。');
+    if (json
+        case {
+          'title': final String title,
+          'chapter': final String chapter,
+          'excerpts': final List rows,
+        }
+        when title.trim().isNotEmpty && rows.isNotEmpty) {
+      final excerpts = <MaterialExcerpt>[];
+      for (final row in rows) {
+        if (row case [final String location, final String text]) {
+          excerpts.add(MaterialExcerpt(location, text));
+        } else {
+          throw invalid;
+        }
+      }
+      return CourseMaterial(id, title, chapter, excerpts);
+    }
+    throw invalid;
+  }
 }
 
 class MaterialReference {
@@ -114,7 +132,10 @@ class MaterialLibrary {
     return Directory('${directory.path}/materials/$courseId');
   }
 
-  Future<List<CourseMaterial>> load(String courseId) async {
+  Future<List<CourseMaterial>> load(
+    String courseId, {
+    void Function()? onSkipped,
+  }) async {
     final folder = _folder(courseId);
     if (!await folder.exists()) return [];
     final result = <CourseMaterial>[];
@@ -123,12 +144,18 @@ class MaterialLibrary {
       if (item is! File || !RegExp(r'^\d+-\d+\.json$').hasMatch(name)) {
         continue;
       }
-      result.add(
-        CourseMaterial.fromJson(
-          name.substring(0, name.length - 5),
-          jsonDecode(await item.readAsString()) as Map<String, dynamic>,
-        ),
-      );
+      try {
+        result.add(
+          CourseMaterial.fromJson(
+            name.substring(0, name.length - 5),
+            jsonDecode(await item.readAsString()),
+          ),
+        );
+      } on FormatException {
+        onSkipped?.call();
+      } on FileSystemException {
+        onSkipped?.call();
+      }
     }
     return result..sort((left, right) => right.id.compareTo(left.id));
   }
@@ -483,7 +510,11 @@ Iterable<MaterialExcerpt> _splitExcerpt(String location, String text) sync* {
 }
 
 final _unit = RegExp(
-  r'(?:\b(?:b\d+)?u(?:nit)?[\s._-]*([0-9]+)\b)|第\s*([零一二三四五六七八九十0-9]+)\s*单元',
+  r'\b(?:b\d+)?u(?:nit)?[\s._-]*([0-9]+)(?=\b|t[ab]\b)|第\s*([零一二三四五六七八九十0-9]+)\s*单元',
+  caseSensitive: false,
+);
+final _textSection = RegExp(
+  r'\b(?:text\s+|\w*u\d+\s*t)([ab])\b',
   caseSensitive: false,
 );
 const _chineseUnits = {
@@ -501,6 +532,9 @@ const _chineseUnits = {
 Set<String> _units(String text) => {
   for (final match in _unit.allMatches(text))
     match[1] ?? _chineseUnits[match[2]] ?? match[2]!,
+};
+Set<String> _textSections(String text) => {
+  for (final match in _textSection.allMatches(text.toLowerCase())) match[1]!,
 };
 
 final _words = RegExp(r'[a-z]{3,}|[\u3400-\u9fff]+');
@@ -573,14 +607,30 @@ List<MaterialReference> findMaterialReferences(
   final questionTerms = _terms(question);
   final chapterTerms = _terms(chapter);
   final currentUnits = _units(chapter);
+  final currentSections = _textSections(chapter);
   final scored = <({int score, MaterialReference reference})>[];
+  CourseMaterial? bestSection;
+  var bestSectionScore = -1;
   for (final material in materials) {
-    final taggedUnits = _units('${material.chapter} ${material.title}');
+    final materialHeading = '${material.chapter} ${material.title}';
+    final taggedUnits = _units(materialHeading);
     final matchedUnit = currentUnits.intersection(taggedUnits).isNotEmpty;
     if (currentUnits.isNotEmpty && taggedUnits.isNotEmpty && !matchedUnit) {
       continue;
     }
-    final titleMatches = _terms('${material.chapter} ${material.title}')
+    final taggedSections = _textSections(materialHeading);
+    if (currentSections.isNotEmpty &&
+        taggedSections.isNotEmpty &&
+        currentSections.intersection(taggedSections).isEmpty) {
+      continue;
+    }
+    final exactSection =
+        matchedUnit &&
+        currentUnits.length == 1 &&
+        taggedUnits.length == 1 &&
+        currentSections.length == 1 &&
+        taggedSections.length == 1;
+    final titleMatches = _terms(materialHeading)
         .intersection(chapterTerms)
         .length;
     for (final excerpt in material.excerpts) {
@@ -593,14 +643,31 @@ List<MaterialReference> findMaterialReferences(
           chapterMatches * 2 +
           titleMatches +
           (matchedUnit ? 6 : 0);
+      if (exactSection && score > bestSectionScore) {
+        bestSection = material;
+        bestSectionScore = score;
+      }
       scored.add((
         score: score,
         reference: MaterialReference(material.title, excerpt),
       ));
     }
   }
-  scored.sort((left, right) => right.score.compareTo(left.score));
   final present = <String>{};
+  if (bestSection != null &&
+      bestSection.excerpts.length <= _shortSectionExcerpts &&
+      bestSection.excerpts.fold(
+            0,
+            (sum, excerpt) => sum + excerpt.text.length,
+          ) <=
+          _shortSectionLimit) {
+    return [
+      for (final excerpt in bestSection.excerpts)
+        if (present.add(excerpt.text))
+          MaterialReference(bestSection.title, excerpt),
+    ];
+  }
+  scored.sort((left, right) => right.score.compareTo(left.score));
   return [
     for (final item in scored)
       if (present.add(item.reference.excerpt.text)) item.reference,

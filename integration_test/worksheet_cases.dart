@@ -16,14 +16,15 @@ import 'answer_webview_cases.dart' show PreviewStore, classvivaPage, localPage;
 Future<void> _until(
   WidgetTester tester,
   FutureOr<bool> Function() ready,
-  String description,
-) async {
+  String description, {
+  Duration timeout = const Duration(seconds: 15),
+}) async {
   final watch = Stopwatch()..start();
   do {
     await tester.pump(const Duration(milliseconds: 40));
     if (await ready()) return;
     await Future<void>.delayed(const Duration(milliseconds: 30));
-  } while (watch.elapsed < const Duration(seconds: 15));
+  } while (watch.elapsed < timeout);
   fail('等待 $description 超时');
 }
 
@@ -63,19 +64,48 @@ Future<InAppWebViewController> _open(
       ),
     ),
   );
-  await _until(tester, () => browser.isCompleted, 'WebView 初始化');
+  await _until(
+    tester,
+    () => browser.isCompleted,
+    'WebView 初始化',
+    timeout: Duration(seconds: Platform.isAndroid ? 60 : 15),
+  );
   return browser.future;
 }
 
 Future<Object?> _read(InAppWebViewController browser, String source) async =>
     parseWebValue(await browser.evaluateJavascript(source: source));
 
+Future<void> _tapWorksheetAi(WidgetTester tester) async {
+  final compact = find
+      .byWidgetPredicate(
+        (widget) => widget is IconButton && widget.tooltip == 'AI 填答',
+      )
+      .hitTestable();
+  final wide = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
+  Finder button() => compact.evaluate().isNotEmpty ? compact : wide;
+  await _until(tester, () {
+    final control = button().evaluate().firstOrNull?.widget;
+    return switch (control) {
+      FilledButton() => control.enabled,
+      IconButton() => control.onPressed != null,
+      _ => false,
+    };
+  }, '统一页 AI 填答入口');
+  await tester.tap(button());
+}
+
 Future<void> _startWorksheet(WidgetTester tester) async {
   final entry = find.widgetWithText(TextButton, '统一作答');
-  await _until(tester, () {
-    final button = entry.evaluate().firstOrNull?.widget;
-    return button is TextButton && button.onPressed != null;
-  }, '统一作答入口');
+  await _until(
+    tester,
+    () {
+      final button = entry.evaluate().firstOrNull?.widget;
+      return button is TextButton && button.onPressed != null;
+    },
+    '统一作答入口',
+    timeout: Duration(seconds: Platform.isAndroid ? 60 : 15),
+  );
   await tester.tap(entry);
   await _until(
     tester,
@@ -287,11 +317,7 @@ void registerWorksheetTests() {
           );
           expect(summaryRequests.last, 'GET');
         } else {
-          await _until(
-            tester,
-            () => requests.length == 3,
-            '平台收到最终交卷 POST',
-          );
+          await _until(tester, () => requests.length == 3, '平台收到最终交卷 POST');
           await _until(
             tester,
             () async => await _read(browser, 'location.href') == '$review',
@@ -740,8 +766,9 @@ void registerWorksheetTests() {
     expect(fields, findsNWidgets(2));
     expect(tester.widget<TextFormField>(fields.first).initialValue, '2');
     await tester.enterText(fields.first, '3');
-    final aiIcon = find.byTooltip('AI 填答');
-    await tester.tap(aiIcon.evaluate().isEmpty ? find.text('AI 填答') : aiIcon);
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await _tapWorksheetAi(tester);
     await _until(
       tester,
       () => find.text('添加到草稿').evaluate().isNotEmpty,
@@ -833,6 +860,70 @@ void registerWorksheetTests() {
       '旧测验草稿拒写',
     );
     expect(await _read(browser, picked), ['a']);
+  });
+
+  testWidgets('超星统一作答和 AI 核对不重复显示选项编号', (tester) async {
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => api.close(force: true));
+    Map? requestBody;
+    api.listen((request) async {
+      requestBody = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      request.response.write(
+        '{"choices":[{"message":{"content":"[{\\"id\\":1,\\"optionIds\\":[1]}]"}}]}',
+      );
+      await request.response.close();
+    });
+    final entry = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/doHomeWorkNew',
+    );
+    final browser = await _open(tester, Site.chaoxing, entry, {
+      entry: '''
+        <div id="RightCon"><form id="form1">
+          <div class="TiMu"><div class="Zy_TItle">The sun rises in the east.</div>
+            <ul class="Zy_ulTop">
+              <li><i>A</i> <input type="radio" name="truth" value="T">T</li>
+              <li><label><input type="radio" name="truth" value="F">B F</label></li>
+              <li><label><input type="radio" name="truth" value="N">C. N</label></li>
+            </ul>
+          </div>
+        </form></div>
+      ''',
+    }, aiPort: api.port);
+    await _startWorksheet(tester);
+    const displays = ['A. T', 'B. F', 'C. N'];
+    for (final display in displays) {
+      expect(find.text(display), findsOneWidget);
+    }
+    expect(find.text('B. B F'), findsNothing);
+
+    await _tapWorksheetAi(tester);
+    await _until(
+      tester,
+      () => find.text('核对 1 项答案').evaluate().isNotEmpty,
+      'AI 选项核对',
+    );
+    final dialog = find.byType(AlertDialog);
+    expect(
+      find.descendant(of: dialog, matching: find.text('A. T')),
+      findsOneWidget,
+    );
+    final messages = requestBody!['messages'] as List;
+    final question =
+        (jsonDecode(messages.last['content'] as String) as List).single as Map;
+    final options = question['options'] as List;
+    expect(options.map((option) => (option as Map)['text']), displays);
+
+    await _press(tester, '添加到草稿');
+    expect(
+      await _read(browser, 'document.querySelector("input:checked")?.value'),
+      isNull,
+    );
+    await _write(tester, 1);
+    expect(
+      await _read(browser, 'document.querySelector("input:checked").value'),
+      'T',
+    );
   });
 
   testWidgets('超星公布字母的多选答案可在原站和统一作答中核对填入', (tester) async {
@@ -1189,6 +1280,7 @@ void registerWorksheetTests() {
       '/_explorationpc_default/pc.html',
     );
     const clip = 'https://ucontent.cdn.unipus.cn/worksheet-listening.mp3';
+    const video = 'https://ucontent.cdn.unipus.cn/worksheet-viewing.mp4';
     const fixture =
         '''
       <div class="pc-header-task-activity">必修练习</div>
@@ -1198,6 +1290,14 @@ void registerWorksheetTests() {
         <div class="layoutBody-container has-material has-reply">
           <div class="question-common-abs-material">
             <div class="u-ls-audio-bar">00:00 / 02:02</div>
+            <div class="audio-control-bar">
+              <span class="startTime">00:00</span><span class="endTime">01:44</span><span class="playSpeed">1.0x</span>
+            </div>
+            <p>Argentinian means a person from Argentina.</p>
+            <div class="video-js">
+              <video src="$video" preload="none" width="160" height="90"></video>
+              <div class="vjs-control-bar">Video Player is loading. Current Time 0:00.</div>
+            </div>
           </div>
           <div class="question-common-abs-reply">
             <div class="question-common-abs-scoop comp-scoop-reply fill-blank-reply">
@@ -1218,8 +1318,18 @@ void registerWorksheetTests() {
         </section>
       </main>
       <script>
-        document.querySelector(".u-ls-audio-bar")["__reactFiber\$fixture"] =
-          {return: {memoizedProps: {src: "$clip"}}};
+        const audio = document.querySelector(".u-ls-audio-bar");
+        audio["__reactFiber\$fixture"] = {return: {memoizedProps: {src: "$clip"}}};
+        for (const input of document.querySelectorAll(".comp-abs-input input")) {
+          const mirror = document.createElement("div");
+          mirror.className = "placeholder";
+          mirror.textContent = input.value;
+          input.before(mirror);
+          input.addEventListener("input", () => {
+            mirror.textContent = input.value;
+            audio.textContent = "00:01 / 02:02";
+          });
+        }
       </script>
     ''';
     final browser = await _open(tester, Site.unipus, page, {page: fixture});
@@ -1230,7 +1340,13 @@ void registerWorksheetTests() {
     expect(find.byType(TextFormField), findsNWidgets(6));
     final worksheet = tester.widget<WorksheetView>(find.byType(WorksheetView));
     for (final draft in worksheet.drafts) {
-      expect(draft.blank.clips.single.sources, contains(clip));
+      expect(draft.blank.clips.expand((clip) => clip.sources), [video, clip]);
+      expect(draft.blank.prompt, contains('[视频题干]'));
+      expect(draft.blank.prompt, isNot(contains('Video Player is loading')));
+      expect(draft.blank.prompt, contains('a person from Argentina'));
+      expect(draft.blank.prompt, isNot(contains('00:00')));
+      expect(draft.blank.prompt, isNot(contains('01:44')));
+      expect(draft.blank.prompt, isNot(contains('1.0x')));
     }
     final secondMarker = find.byTooltip('定位第 2 空');
     expect(secondMarker, findsOneWidget);
@@ -1241,20 +1357,29 @@ void registerWorksheetTests() {
       tester.widget<EditableText>(secondEditor).focusNode.hasFocus,
       isTrue,
     );
-    await tester.enterText(find.byType(TextFormField).first, 'example');
-    final lastBlank = find.byType(TextFormField).last;
-    await tester.ensureVisible(lastBlank);
-    await tester.enterText(lastBlank, 'ending');
-    await _write(tester, 2);
+    const answers = ['example', 'second', 'third', 'fourth', 'fifth', 'ending'];
+    for (final (index, value) in answers.indexed) {
+      final field = find.byType(TextFormField).at(index);
+      await tester.ensureVisible(field);
+      await tester.enterText(field, value);
+    }
+    await _write(tester, answers.length);
     expect(
-      await _read(browser, 'document.querySelector("#answer").value'),
-      'example',
-    );
-    expect(
-      await _read(browser, 'document.querySelector("#last-answer").value'),
-      'ending',
+      await _read(
+        browser,
+        '[...document.querySelectorAll(".comp-abs-input input")].map(input => input.value)',
+      ),
+      [...answers, 'reviewed'],
     );
 
+    await tester.tap(find.byTooltip('返回原站'));
+    await tester.pumpAndSettle();
+    await _startWorksheet(tester);
+    expect(find.text('已答 6 / 6 项'), findsOneWidget);
+    final reopened = tester.widget<WorksheetView>(find.byType(WorksheetView));
+    expect(reopened.drafts.map((draft) => draft.blank.prompt), [
+      for (final draft in worksheet.drafts) draft.blank.prompt,
+    ]);
     await tester.tap(find.byTooltip('返回原站'));
     await tester.pumpAndSettle();
     await _read(
@@ -1322,6 +1447,110 @@ void registerWorksheetTests() {
     expect(find.byType(TextFormField), findsOneWidget);
     expect(find.text('正在打开统一作答…'), findsNothing);
     expect((await browser.getUrl())?.uriValue, exercise);
+  });
+
+  testWidgets('U校园题组重排后统一作答按题干重新绑定 AI 草稿', (tester) async {
+    final exercise = Uri.https(
+      'ucontent.unipus.cn',
+      '/fixture/rotated-groups/pc.html',
+    );
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => api.close(force: true));
+    final batches = <int>[];
+    api.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final groups =
+          jsonDecode(payload['messages'].last['content'] as String) as List;
+      batches.add(
+        groups.fold<int>(
+          0,
+          (sum, group) => sum + (group['fields'] as List).length,
+        ),
+      );
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': jsonEncode([
+                  for (final group in groups.cast<Map>())
+                    for (final field in (group['fields'] as List).cast<Map>())
+                      if ((group['options'] as List?)?.isNotEmpty == true)
+                        {
+                          'id': field['id'],
+                          'optionIds': [1],
+                        }
+                      else
+                        {'id': field['id'], 'answer': 'draft ${field['id']}'},
+                ]),
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final browser = await _open(
+      tester,
+      Site.unipus,
+      exercise,
+      {
+        exercise: '''
+        <div class="pc-header-task-activity">Viewing Task 1</div>
+        <main class="question-abs-question">
+          <section class="question-common-abs-choice multipleChoice">
+            <p>Choose the correct answer.</p>
+            <div class="option-wrap">
+              <div class="option isNotReview"><span class="caption">A</span><span class="content">First</span></div>
+              <div class="option isNotReview"><span class="caption">B</span><span class="content">Second</span></div>
+            </div>
+          </section>
+          <div class="question-common-abs-fill-blank">
+            Complete the sentence. <input class="input-user-answer" maxlength="20">
+          </div>
+          <button id="submit" type="button">提交</button>
+        </main>
+      ''',
+      },
+      preferWorksheet: true,
+      aiPort: api.port,
+    );
+    await _until(
+      tester,
+      () => find.byType(WorksheetView).evaluate().isNotEmpty,
+      '统一作答读取题组',
+    );
+    expect(
+      tester.widget<WorksheetView>(find.byType(WorksheetView)).drafts,
+      hasLength(2),
+    );
+
+    await _read(browser, '''
+      delete document.studyAlarmUnipusGroups;
+      document.querySelector('main').insertAdjacentHTML('afterbegin', `
+        <section class="question-common-abs-choice">
+          <p>Choose the newly loaded item.</p>
+          <div class="option-wrap">
+            <div class="option isNotReview"><span class="caption">A</span><span class="content">One</span></div>
+            <div class="option isNotReview"><span class="caption">B</span><span class="content">Two</span></div>
+          </div>
+        </section>`);
+    ''');
+    await _tapWorksheetAi(tester);
+    await _until(
+      tester,
+      () => find.text('核对 3 项答案').evaluate().isNotEmpty,
+      '重排后重新生成完整草稿',
+    );
+    expect(batches, [3]);
+    await tester.tap(find.text('添加到草稿'));
+    await _until(
+      tester,
+      () => find.textContaining('已添加 3 项 AI 草稿').evaluate().isNotEmpty,
+      '重排后的草稿写回统一页',
+    );
+    expect(await _read(browser, 'window.submissions ?? 0'), 0);
   });
 
   testWidgets('U校园目录读取失败后可在同一题页重试', (tester) async {
@@ -1495,10 +1724,7 @@ WEBVTT
 
     expect(await _read(browser, 'window.rotateWorksheetBinding()'), 1);
 
-    Future<void> askAi() async {
-      final icon = find.byTooltip('AI 填答');
-      await tester.tap(icon.evaluate().isEmpty ? find.text('AI 填答') : icon);
-    }
+    Future<void> askAi() => _tapWorksheetAi(tester);
 
     for (final length in [1, 2]) {
       await askAi();
@@ -1593,14 +1819,15 @@ WEBVTT
         .first;
     await tester.ensureVisible(station);
     await tester.tap(station);
+    await _read(browser, 'window.nativeSort({oldIndex: 2, newIndex: 0})');
     await _tapWrite(tester);
     await _until(
       tester,
       () => find.textContaining('2 项待核对').evaluate().isNotEmpty,
       '原站排列变化后拒绝旧草稿',
     );
-    expect(await _read(browser, 'window.nativeOrder()'), ['A.', 'C.', 'B.']);
-    expect(await _read(browser, 'window.moves'), 5);
+    expect(await _read(browser, 'window.nativeOrder()'), ['B.', 'A.', 'C.']);
+    expect(await _read(browser, 'window.moves'), 6);
     expect(await _read(browser, 'window.submissions'), 0);
   });
 }

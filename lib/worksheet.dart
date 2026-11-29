@@ -47,8 +47,7 @@ class WorksheetDraft {
   bool get canClearSingle => _originalSelection?.isEmpty == true;
   bool get valid => blank.isChoice || text.length <= blank.maxLength;
 
-  bool matches(Blank other) =>
-      blank.id == other.id &&
+  bool sameShape(Blank other) =>
       blank.prompt == other.prompt &&
       blank.mediaKey == other.mediaKey &&
       blank.kind == other.kind &&
@@ -60,8 +59,24 @@ class WorksheetDraft {
         other.options.map((option) => option.key).toSet(),
       );
 
+  bool matches(Blank other) => blank.id == other.id && sameShape(other);
+
   bool sameQuestion(WorksheetDraft other) =>
       matches(other.blank) && blank.maxLength == other.blank.maxLength;
+
+  bool sameStructure(WorksheetDraft other) =>
+      blank.questionKey == other.blank.questionKey &&
+      blank.prompt == other.blank.prompt &&
+      blank.mediaKey == other.blank.mediaKey &&
+      blank.kind == other.blank.kind &&
+      blank.number == other.blank.number &&
+      blank.total == other.blank.total &&
+      sequence == other.sequence &&
+      blank.maxLength == other.blank.maxLength &&
+      setEquals(
+        blank.options.map((option) => option.key).toSet(),
+        other.blank.options.map((option) => option.key).toSet(),
+      );
 
   bool sameSource(WorksheetDraft other) =>
       instance == other.instance &&
@@ -193,11 +208,34 @@ class _WorksheetViewState extends State<WorksheetView> {
     r'\n(?:[ \t]*【第\s*\d+\s*空】)+[ \t]*$',
   );
 
-  late final _questions = _groupQuestions();
+  late var _questions = _groupQuestions();
   final _images = <int, Future<Map<String, Uint8List>>>{};
   final _blankAnchors = <WorksheetDraft, GlobalKey>{};
   final _blankFocus = <WorksheetDraft, FocusNode>{};
   int _index = 0;
+
+  @override
+  void didUpdateWidget(WorksheetView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(widget.drafts, oldWidget.drafts)) return;
+    final selected = _questions[_index].first.blank.questionKey;
+    _questions = _groupQuestions();
+    final matching = _questions.indexWhere(
+      (group) => group.first.blank.questionKey == selected,
+    );
+    _index = matching >= 0 ? matching : min(_index, _questions.length - 1);
+    _images.clear();
+    final current = widget.drafts.toSet();
+    _blankAnchors.removeWhere((draft, _) => !current.contains(draft));
+    final removed = [
+      for (final draft in _blankFocus.keys)
+        if (!current.contains(draft)) draft,
+    ];
+    for (final draft in removed) {
+      final focus = _blankFocus.remove(draft)!;
+      WidgetsBinding.instance.addPostFrameCallback((_) => focus.dispose());
+    }
+  }
 
   @override
   void dispose() {
@@ -625,7 +663,7 @@ class _WorksheetViewState extends State<WorksheetView> {
       return Semantics(
         label: blank.isEssay ? blank.label : '第 ${blank.number} 空',
         child: TextFormField(
-          key: ValueKey((blank.id, draft.textRevision)),
+          key: ValueKey((draft, draft.textRevision)),
           focusNode: _blankFocus.putIfAbsent(draft, FocusNode.new),
           initialValue: draft.text,
           enabled: enabled,

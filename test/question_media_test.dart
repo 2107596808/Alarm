@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/answer.dart';
 import 'package:study_alarm/materials.dart';
 import 'package:study_alarm/question_media.dart';
+import 'package:study_alarm/question_media_processing.dart';
 import 'package:study_alarm/study.dart';
 
 void main() {
@@ -15,6 +16,83 @@ void main() {
     [],
     'https://mooc1.chaoxing.com',
   );
+
+  test('同一视频的小题共享画面和转写，漏答时只重试缺项', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <List<dynamic>>[];
+    server.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final content = payload['messages'][1]['content'] as List;
+      requests.add(content);
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': jsonEncode([
+                  {'id': 1, 'answer': requests.length == 1 ? 'salt' : 'raised'},
+                ]),
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    const video = QuestionMedia(
+      '视频',
+      ['https://ucontent.cdn.unipus.cn/lesson.mp4'],
+      [],
+      'https://ucontent.unipus.cn',
+    );
+    const first = Blank('one', '第 1 题', 'What changed?', 1, 1, clips: [video]);
+    const second = Blank(
+      'two',
+      '第 2 题',
+      'How did they adapt?',
+      1,
+      1,
+      clips: [video],
+    );
+    final result = await draftAnswers(
+      AiSettings(
+        'http://127.0.0.1:${server.port}',
+        'test-model',
+        '',
+        vision: true,
+      ),
+      Site.unipus,
+      [first, second],
+      transcripts: {
+        video.key: const MediaTranscript(
+          'The town built raised roads.',
+          fromCaptions: false,
+        ),
+      },
+      videoFrames: {
+        video.key: const [
+          QuestionVideoFrame(
+            Duration(seconds: 8),
+            'data:image/png;base64,aW1hZ2U=',
+          ),
+        ],
+      },
+    );
+    expect(requests, hasLength(2));
+    expect(requests.map((request) => request.length), [2, 2]);
+    final combined = jsonDecode(requests.first.first['text'] as String) as List;
+    expect(combined, hasLength(2));
+    expect(combined.first['transcripts'], hasLength(1));
+    expect(combined.last['transcripts'], isNull);
+    expect(combined.last['transcriptFromField'], 1);
+    final retried = jsonDecode(requests.last.first['text'] as String) as List;
+    expect(retried.single['question'], second.prompt);
+    expect(retried.single['transcripts'], hasLength(1));
+    expect(result.answers.map((answer) => answer.value), ['salt', 'raised']);
+    expect(result.skipped, isEmpty);
+  });
 
   test('字幕到达后会生成新的转写缓存键', () {
     final captioned = QuestionMedia(
@@ -485,6 +563,189 @@ void main() {
     expect(requests.last.single['transcriptSegments'], [
       {'id': 1, 'clip': 1, 'line': transcript.text},
     ]);
+  });
+
+  test('共享听力合批并只重试无效小题', () async {
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => api.close(force: true));
+    final requests = <List<dynamic>>[];
+    var omitAnswer = false;
+    api.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final questions = jsonDecode(
+        (payload['messages'] as List).last['content'] as String,
+      ) as List;
+      requests.add(questions);
+      final output = [
+        for (final question in questions)
+          for (final field in question['fields'] as List)
+            if (!omitAnswer || questions.length == 1 || field['id'] != 2)
+              {
+                'id': field['id'],
+                'optionIds': [1],
+                'transcriptIds': [1],
+              },
+      ];
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': jsonEncode(output)},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final blanks = [
+      for (var number = 1; number <= 3; number++)
+        Blank(
+          'choice-$number',
+          '第 $number 题',
+          'Question $number?',
+          1,
+          1,
+          kind: 'single',
+          options: [
+            ChoiceOption('correct-$number', 'Right $number'),
+            ChoiceOption('wrong-$number', 'Wrong $number'),
+          ],
+          clips: const [clip],
+        ),
+    ];
+    const transcript = MediaTranscript(
+      'Group dialogue.',
+      fromCaptions: false,
+      segments: [TranscriptSegment('Group dialogue.')],
+    );
+    Future<AnswerPreview> generate() => draftAnswers(
+      AiSettings('http://127.0.0.1:${api.port}', 'chat', ''),
+      Site.unipus,
+      blanks,
+      transcripts: {clip.key: transcript},
+    );
+    final first = await generate();
+    expect(first.answers.map((draft) => draft.chosenOptions.single.key), [
+      'correct-1',
+      'correct-2',
+      'correct-3',
+    ]);
+    expect(first.skipped, isEmpty);
+    expect(requests.single.length, 3);
+    expect(requests.single.first['transcripts'], hasLength(1));
+    for (final question in requests.single.skip(1)) {
+      expect(question['transcriptFromField'], 1);
+      expect(question['transcripts'], isNull);
+    }
+
+    requests.clear();
+    omitAnswer = true;
+    final retried = await generate();
+    expect(retried.answers.map((draft) => draft.blank), blanks);
+    expect(retried.skipped, isEmpty);
+    expect(requests, hasLength(2));
+    expect(requests.last.single['question'], 'Question 2?');
+    expect(requests.last.single['transcripts'], hasLength(1));
+  });
+
+  test('同一道听力题多个空漏答时重试缺失的空', () async {
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => api.close(force: true));
+    var requests = 0;
+    final batches = <List<dynamic>>[];
+    api.listen((request) async {
+      requests++;
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final questions = jsonDecode(
+        (payload['messages'] as List).last['content'] as String,
+      ) as List;
+      final fields = questions.single['fields'] as List;
+      batches.add(fields);
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': jsonEncode([
+                  for (final field in fields)
+                    if (requests > 1 || field['id'] != 2)
+                      {'id': field['id'], 'answer': 'answer ${field['blank']}'},
+                ]),
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    const transcript = MediaTranscript(
+      'One dialogue for all three blanks.',
+      fromCaptions: false,
+      segments: [TranscriptSegment('One dialogue for all three blanks.')],
+    );
+    final blanks = [
+      for (var number = 1; number <= 3; number++)
+        Blank(
+          'blank-$number',
+          '第 $number 空',
+          'Complete all three blanks.',
+          number,
+          3,
+          clips: const [clip],
+        ),
+    ];
+    final result = await draftAnswers(
+      AiSettings('http://127.0.0.1:${api.port}', 'chat', ''),
+      Site.unipus,
+      blanks,
+      transcripts: {clip.key: transcript},
+    );
+    expect(requests, 2);
+    expect(batches.first, hasLength(3));
+    expect(batches.last, hasLength(1));
+    expect(result.answers.map((draft) => draft.value), [
+      'answer 1',
+      'answer 2',
+      'answer 3',
+    ]);
+    expect(result.skipped, isEmpty);
+  });
+
+  test('只复用身份一致的远程音频转写', () {
+    final cache = AudioTranscriptCache();
+    const settings = AiSettings(
+      'https://test.example/',
+      'chat',
+      '',
+      transcription: TranscriptionSettings('asr'),
+    );
+    const transcript = MediaTranscript('Dialogue', fromCaptions: false);
+    const blob = QuestionMedia(
+      '音频',
+      [],
+      [],
+      'https://example.test/',
+      blob: 'blob:https://example.test/audio',
+    );
+    cache.remember(clip, settings, transcript);
+    cache.remember(blob, settings, transcript);
+    expect(cache.read(clip, settings), same(transcript));
+    expect(cache.read(blob, settings), isNull);
+    expect(cache.read(clip, null), isNull);
+    expect(
+      cache.read(
+        QuestionMedia(
+          clip.kind,
+          clip.sources,
+          clip.captions,
+          'https://another.example/',
+        ),
+        settings,
+      ),
+      isNull,
+    );
   });
 
   test('转写失败时只跳过依赖该媒体的题目，其他题照常填答', () async {

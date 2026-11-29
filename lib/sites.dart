@@ -37,16 +37,31 @@ typedef ReadCookies = Future<List<Cookie>> Function(Uri url);
 typedef WriteCookies = Future<void> Function(Uri url, List<Cookie> cookies);
 
 class SiteHttp {
-  SiteHttp(this.site, this.readCookies, this.writeCookies);
+  SiteHttp(
+    this.site,
+    this.readCookies,
+    this.writeCookies, {
+    this.responseTimeout = const Duration(seconds: 30),
+  });
   final Site site;
   final ReadCookies readCookies;
   final WriteCookies writeCookies;
+  final Duration responseTimeout;
   final _http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 10)
     ..userAgent = schoolUserAgent;
   static const _timeout = Duration(seconds: 14);
+  bool _closed = false;
 
-  void close() => _http.close(force: true);
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _http.close(force: true);
+  }
+
+  void _checkOpen() {
+    if (_closed) throw const SiteProblem('原站同步已取消。');
+  }
 
   Future<SitePage> fetch(
     Uri url, {
@@ -55,12 +70,15 @@ class SiteHttp {
     Object? readQuery,
   }) async {
     for (var redirect = 0; redirect < 7; redirect++) {
+      _checkOpen();
       if (!site.permits(url)) {
-        throw const SiteProblem('原站跳转到其他登录服务，请在应用里登录后重试。', login: true);
+        throw const SiteProblem('原站跳转到不受支持的地址，请在应用内核对。');
       }
       if (isLoginUrl(site, url)) {
         throw const SiteProblem('请登录原站后同步。', login: true);
       }
+      final cookies = await readCookies(url).timeout(_timeout);
+      _checkOpen();
       final request = await _http
           .openUrl(form == null && readQuery == null ? 'GET' : 'POST', url)
           .timeout(_timeout);
@@ -76,7 +94,7 @@ class SiteHttp {
         }
       }
       // The WebView cookie store applies domain, path, expiry and deletions.
-      request.cookies.addAll(await readCookies(url).timeout(_timeout));
+      request.cookies.addAll(cookies);
       if (form != null) {
         request.headers.contentType = ContentType(
           'application',
@@ -89,43 +107,73 @@ class SiteHttp {
         request.headers.set('X-Requested-With', 'XMLHttpRequest');
         request.write(jsonEncode(readQuery));
       }
-      final response = await request.close().timeout(_timeout);
-      if (response.cookies.isNotEmpty) {
-        await writeCookies(url, response.cookies);
-      }
-      final location = response.headers.value(HttpHeaders.locationHeader);
-      if (response.statusCode >= 300 &&
-          response.statusCode < 400 &&
-          location != null) {
-        await response.drain<void>().timeout(_timeout);
-        if ((form != null || readQuery != null) &&
-            [307, 308].contains(response.statusCode)) {
-          throw const SiteProblem('原站要求重新验证登录。', login: true);
+      final response = await request.close().timeout(
+        _timeout,
+        onTimeout: () {
+          final error = TimeoutException('原站响应超时。', _timeout);
+          request.abort(error);
+          throw error;
+        },
+      );
+      final chunks = StreamIterator(response);
+      var reading = false;
+      try {
+        _checkOpen();
+        if (response.cookies.isNotEmpty) {
+          await writeCookies(url, response.cookies).timeout(_timeout);
         }
-        form = null;
-        readQuery = null;
-        from = url;
-        url = url.resolve(location);
-        continue;
-      }
-      if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>().timeout(_timeout);
-        final needsLogin = [401, 403].contains(response.statusCode);
-        throw SiteProblem(
-          needsLogin ? '原站需要登录或验证。' : '原站返回 HTTP ${response.statusCode}。',
-          login: needsLogin,
-        );
-      }
-      final body = BytesBuilder(copy: false);
-      await for (final chunk in response.timeout(_timeout)) {
-        body.add(chunk);
-        if (body.length > 10 * 1024 * 1024) {
-          throw const SiteProblem('原站响应超过可读取大小。');
+        _checkOpen();
+        final status = response.statusCode;
+        final location = response.headers.value(HttpHeaders.locationHeader);
+        if (status >= 300 && status < 400 && location != null) {
+          final next = url.resolve(location);
+          if (site.permits(next) && isLoginUrl(site, next)) {
+            throw const SiteProblem('请登录原站后同步。', login: true);
+          }
+          if ((form != null || readQuery != null) &&
+              [307, 308].contains(status)) {
+            throw SiteProblem('原站返回 HTTP $status，同步未重发查询。');
+          }
+          form = null;
+          readQuery = null;
+          from = url;
+          url = next;
+          continue;
         }
+        if (status != HttpStatus.ok) {
+          throw switch (status) {
+            HttpStatus.unauthorized => const SiteProblem(
+              '原站需要登录或验证。',
+              login: true,
+            ),
+            HttpStatus.forbidden => const SiteProblem(
+              '原站拒绝访问（HTTP 403），请核对权限或稍后重试。',
+            ),
+            _ => SiteProblem('原站返回 HTTP $status。'),
+          };
+        }
+        reading = true;
+        return SitePage(url, await _readBody(chunks).timeout(responseTimeout));
+      } finally {
+        final cleanup = reading
+            ? chunks.cancel()
+            : response.listen(null).cancel();
+        unawaited(cleanup.catchError((Object _) {}));
       }
-      return SitePage(url, utf8.decode(body.takeBytes(), allowMalformed: true));
     }
-    throw const SiteProblem('原站跳转次数过多，请重新登录。', login: true);
+    throw const SiteProblem('原站跳转次数过多，请稍后重试。');
+  }
+
+  Future<String> _readBody(StreamIterator<List<int>> chunks) async {
+    final body = BytesBuilder(copy: false);
+    while (await chunks.moveNext().timeout(_timeout)) {
+      _checkOpen();
+      body.add(chunks.current);
+      if (body.length > 10 * 1024 * 1024) {
+        throw const SiteProblem('原站响应超过可读取大小。');
+      }
+    }
+    return utf8.decode(body.takeBytes(), allowMalformed: true);
   }
 }
 
@@ -237,7 +285,10 @@ Future<SiteSync> syncGdut(SiteHttp http) async {
 
 WeekSchedule parseGdutWeek(String text) {
   if (text.trimLeft().startsWith('<')) {
-    throw const SiteProblem('教务课表会话已失效，请重新登录。', login: true);
+    if (html.parse(text).querySelector('input[type=password]') != null) {
+      throw const SiteProblem('教务课表会话已失效，请重新登录。', login: true);
+    }
+    throw const SiteProblem('教务系统未返回可读取的课表。');
   }
   final payload = jsonDecode(
     text.replaceAllMapped(
@@ -434,7 +485,7 @@ Work parseClassvivaQuiz(Document document, Work item) {
   )) {
     final value = elementText(heading);
     if (!RegExp(
-      r'^(最高分|最终成绩|综合成绩|成绩|评分|您的成绩|your (?:final )?grade|highest grade|final grade|overall grade)\s*[:：]',
+      r'^(?:(?:最高分|最终成绩|综合成绩|成绩|评分|您的成绩|your (?:final )?grade|highest grade|final grade|overall grade)\s*[:：]|您(?:这次|本次)测验的最终成绩\s*(?:是|为|[:：])|your final grade for this quiz\s+(?:is\b|[:：]))',
       caseSensitive: false,
     ).hasMatch(value)) {
       continue;

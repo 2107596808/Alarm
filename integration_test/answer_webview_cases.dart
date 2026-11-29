@@ -847,10 +847,12 @@ void registerAnswerWebViewTests() {
     );
     await _waitUntil(tester, () async => found.isCompleted, '超星 WebView 初始化');
     final browser = await found.future;
-    final compact = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == 'AI 填答',
-    );
-    final wide = find.widgetWithText(FilledButton, 'AI 填答');
+    final compact = find
+        .byWidgetPredicate(
+          (widget) => widget is IconButton && widget.tooltip == 'AI 填答',
+        )
+        .hitTestable();
+    final wide = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
     Finder button() => compact.evaluate().isNotEmpty ? compact : wide;
     Future<void> waitForAnswerButton() => _waitUntil(
       tester,
@@ -867,13 +869,25 @@ void registerAnswerWebViewTests() {
       ),
     );
 
+    await _waitUntil(
+      tester,
+      () async => (await fieldValues() as List?)?.length == 2,
+      '超星题页的两个输入框',
+    );
     await waitForAnswerButton();
     await tester.tap(button());
-    await _waitUntil(tester, () async => firstConnection != null, '待取消的 AI 请求');
+    await _waitUntil(
+      tester,
+      () async => firstConnection != null,
+      '待取消的 AI 请求',
+      diagnostic: () async =>
+          '请求数 $requests，页面文字 ${tester.widgetList<Text>(find.byType(Text)).map((label) => label.data).nonNulls.join(' · ')}',
+    );
     expect(find.text('正在等待 AI 回复'), findsOneWidget);
     await tester.tap(find.text('取消填答'));
     await waitForAnswerButton();
     expect(find.text('正在等待 AI 回复'), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
     expect(await fieldValues(), ['原答案', '']);
 
     await tester.tap(button());
@@ -963,6 +977,9 @@ void registerAnswerWebViewTests() {
     final rasterPage = raster.Image(width: 290, height: 210);
     raster.fill(rasterPage, color: raster.ColorRgb8(29, 84, 152));
     final pagePng = raster.encodePng(rasterPage);
+    final vocabularyImage = raster.Image(width: 320, height: 180);
+    raster.fill(vocabularyImage, color: raster.ColorRgb8(52, 119, 72));
+    final vocabularyPng = raster.encodePng(vocabularyImage);
     final stemPng = _questionPng();
     final wav = _silentWav();
     final pages = {
@@ -1040,6 +1057,8 @@ void registerAnswerWebViewTests() {
                       )
                     : uri == documentPage || uri == document2
                     ? pagePng
+                    : uri == vocabulary
+                    ? vocabularyPng
                     : stemPng,
               );
             }
@@ -1117,7 +1136,12 @@ void registerAnswerWebViewTests() {
       expect(question['question'], contains('Vocabulary for the chorus'));
       expect(question['sources'].single['excerpt'], contains('The handout'));
       expect(question['fields'], hasLength(7));
-      expect(content, hasLength(5));
+      expect(question['imageInputs'], [
+        '题图 1（题图）',
+        '题图 2（题组图片）',
+        '题图 3（配套文档）、题图 4（配套文档）',
+      ]);
+      expect(content, hasLength(4));
       final docUrl = content[3]['image_url']['url'] as String;
       final sentPage = raster.decodeImage(
         base64Decode(docUrl.split(',').last),
@@ -1505,21 +1529,31 @@ chunk.m4s
           '转写请求 ${uploads.length}，答题请求 ${prompts.length}，'
           '页面反馈 ${tester.widgetList<SnackBar>(find.byType(SnackBar)).map((bar) => (bar.content as Text).data).toList()}。',
     );
-    expect(prompts, hasLength(3));
+    final batches = [
+      for (final prompt in prompts)
+        (jsonDecode(
+          (jsonDecode(prompt) as Map)['messages'].last['content'],
+        ) as List).cast<Map>(),
+    ];
+    expect(batches, hasLength(3));
+    expect(batches[0].single['question'], 'Which word is a verb?');
+    expect(batches[0].single.containsKey('transcripts'), isFalse);
+    expect(batches[1].map((row) => row['question']), [
+      'What did the man say?',
+      'How did the woman respond?',
+    ]);
+    final shared = batches[1].first;
     expect(
-      prompts.singleWhere((prompt) => prompt.contains('What did the man say?')),
+      shared['transcripts'].single['text'],
       contains('说话人 2： By the river.'),
     );
     expect(
-      prompts.singleWhere(
-        (prompt) => prompt.contains('How did the woman respond?'),
-      ),
-      contains('说话人 2： By the river.'),
+      batches[1].last['transcriptFromField'],
+      shared['fields'].first['id'],
     );
-    expect(
-      prompts.singleWhere((prompt) => prompt.contains('Which word is a verb?')),
-      isNot(contains('By the river.')),
-    );
+    expect(batches[1].last.containsKey('transcripts'), isFalse);
+    expect(batches[2].single['question'], 'How did the woman respond?');
+    expect(batches[2].single['transcripts'], shared['transcripts']);
     expect(prompts, everyElement(isNot(contains('See you later.'))));
     expect(uploads, hasLength(1));
     expect(find.text('B. By the river.'), findsOneWidget);
@@ -2248,8 +2282,8 @@ chunk.m4s
           </ul>
         </div>
         <div class="TiMu"><div class="Zy_TItle">选择颜色。</div>
-          <label><input id="red" type="radio" name="color" value="red">红色</label>
-          <label><input id="blue" type="radio" name="color" value="blue">蓝色</label>
+          <label><input id="red" type="radio" name="color" value="red">A good idea</label>
+          <label><input id="blue" type="radio" name="color" value="blue"><span class="answerLabel">B</span> <span class="font-cxsecret">蓝色</span></label>
         </div>
       </form></div><script>window.submissions=0;</script>
     ''';
@@ -2406,6 +2440,8 @@ chunk.m4s
       'boolean',
       'single',
     ]);
+    expect(questions[2].options.first.display, 'A. A good idea');
+    expect(questions[2].options.last.display, 'B. [题图 1：原站显示的文字]');
     DraftAnswer select(Blank question, List<int> picks) => DraftAnswer(
       question,
       '',
@@ -3302,6 +3338,55 @@ chunk.m4s
     final unready = (await operate('status') as List).single as Map;
     expect(unready['editable'], 0);
     expect(unready['essay'], isTrue);
+
+    fixture = chaoxingEssayPage.replaceFirst(
+      '<p>清明节',
+      '<style>@font-face {font-family: Unavailable; '
+          'src: url(data:font/woff2;base64,AAAA)} '
+          '.font-cxsecret { font-family: Unavailable, sans-serif }</style>'
+          '<p class="font-cxsecret">清明节',
+    );
+    await browser.loadUrl(urlRequest: URLRequest(url: WebUri(work.toString())));
+    Map? renderedRow;
+    await _waitUntil(tester, () async {
+      final values = await operate('collect');
+      if (values is List && values.length == 1) {
+        final candidate = values.single as Map;
+        if (candidate['prompt'].toString().contains('原站显示的文字')) {
+          renderedRow = candidate;
+        }
+      }
+      return renderedRow != null;
+    }, '翻译题原站字形');
+    final rendered = Blank.fromJson(Map<String, dynamic>.from(renderedRow!));
+    expect(
+      (await browser.callAsyncJavaScript(
+        functionBody:
+            'try { await document.fonts.load("34px Unavailable"); '
+            'return false; } catch (_) { return true; }',
+      ))?.value,
+      true,
+    );
+    expect(rendered.prompt, contains('Translate the passage into English.'));
+    expect(rendered.prompt, isNot(contains('清明')));
+    expect(rendered.images.single.ready, isTrue);
+    final image = parseWebValue(
+      (await browser.callAsyncJavaScript(
+        functionBody:
+            'return await ($answerScript)(${jsonEncode({'site': 'chaoxing', 'operation': 'image', 'imageKey': rendered.images.single.key})});',
+      ))?.value,
+    );
+    final data = (image as Map)['data'] as String;
+    final pixels = raster.decodePng(base64Decode(data.split(',').last))!;
+    expect(pixels.any((pixel) => pixel.r < 100), isTrue);
+    expect(
+      await operate(
+        'fill',
+        answers: [DraftAnswer(rendered, translation).toJson()],
+      ),
+      1,
+    );
+    expect(await browser.evaluateJavascript(source: 'window.submitted'), 0);
 
     fixture = chaoxingEssayReviewPage;
     await browser.loadUrl(

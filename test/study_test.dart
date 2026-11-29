@@ -82,7 +82,7 @@ void main() {
     expect(result.skipped.values.single, contains('课文'));
   });
 
-  test('AI 缓慢分段回包达到整批时限后关闭连接，后续批次仍可生成', () async {
+  test('AI 缓慢分段回包超时后改用流式请求并全部生成', () async {
     final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final closed = Completer<void>();
     Socket? slow;
@@ -93,20 +93,36 @@ void main() {
       slow?.destroy();
       await api.close(force: true);
     });
-    final reply = jsonEncode({
-      'choices': [
-        {
-          'message': {'content': '[{"id":1,"answer":"ready"}]'},
-        },
-      ],
-    });
     api.listen((request) async {
-      await request.drain<void>();
+      final body = await utf8.decoder.bind(request).join();
       if (++requests > 1) {
-        request.response.write(reply);
+        final payload = jsonDecode(body) as Map;
+        final groups = jsonDecode(payload['messages'][1]['content'] as String);
+        request.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': jsonEncode([
+                    for (final group in groups as List)
+                      for (final field in (group['fields'] as List))
+                        {'id': field['id'], 'answer': 'ready'},
+                  ]),
+                },
+              },
+            ],
+          }),
+        );
         await request.response.close();
         return;
       }
+      final reply = jsonEncode({
+        'choices': [
+          {
+            'message': {'content': '[{"id":1,"answer":"ready"}]'},
+          },
+        ],
+      });
       const chunks = 20;
       final socket = await request.response.detachSocket(writeHeaders: false);
       slow = socket;
@@ -149,10 +165,13 @@ void main() {
       ),
     );
     await closed.future.timeout(const Duration(seconds: 2));
-    expect(preview.skipped, hasLength(10));
-    expect(preview.skipped.values, everyElement('等待 AI 服务响应超时。'));
-    expect(preview.answers.single.blank.id, '11');
-    expect(preview.answers.single.value, 'ready');
+    expect(requests, 3);
+    expect(preview.skipped, isEmpty);
+    expect(preview.answers, hasLength(11));
+    expect(
+      preview.answers.map((answer) => answer.value),
+      everyElement('ready'),
+    );
   });
 
   test('首次同步建立基准，失败时保留旧周，只提醒实际的教室变化', () {
@@ -346,6 +365,26 @@ void main() {
     expect(interpret('现在试答测验').state, WorkState.pending);
     expect(interpret('继续试答').state, WorkState.inProgress);
     expect(interpret('再次尝试测验').state, WorkState.submitted);
+  });
+
+  test('Classviva 从最终成绩整句读取总分，不采用最后一次试答成绩', () {
+    for (final title in [
+      '您这次测验的最终成绩是9.00/9.00。',
+      'Your final grade for this quiz is 9.00/9.00.',
+    ]) {
+      final result = parseClassvivaQuiz(
+        parse('''
+          <body id="page-mod-quiz-view"><main role="main">
+          <h3>$title</h3>
+          <table class="quizattemptsummary"><tr><td>Grade</td><td>0.00/9.00</td></tr></table>
+          </main></body>
+        '''),
+        math,
+      );
+      expect(result.score, 9);
+      expect(result.maximum, 9);
+      expect(result.full, isTrue);
+    }
   });
 
   test('Classviva 按原站参数查询已选课程，跳过推荐题库', () async {
@@ -550,6 +589,29 @@ void main() {
     expect(data.notices.single.workKey, scheduled.key);
   });
 
+  test('超星区分截止锁定、待批阅及已完成但未显示总分', () {
+    Work read(String status, String extra) => parseChaoxingWork(
+      parse('''
+        <div id="RightCon"><div class="testTit_status">$status</div>
+        <div class="ceyan_name"><h3>练习</h3><span>满分: 14.0</span>$extra</div>
+        <div class="TiMu"><div class="answerScore"><span class="scoreNum">3</span></div></div></div>
+      '''),
+      chapter,
+    );
+    final closed = read('', '截止时间: 2026-10-15 23:55:00（已截止，不能作答）');
+    expect(closed.status, '已截止 · 无法作答');
+    expect(closed.due, DateTime.utc(2026, 10, 15, 15, 55));
+    expect(closed.needsStatusCheck, isFalse);
+    final awaiting = read('待批阅', '');
+    expect(awaiting.status, '已提交 · 待批阅');
+    final noGrade = read('已完成', '');
+    expect(noGrade.status, '已完成 · 原站未显示成绩');
+    expect(noGrade.maximum, 14);
+    expect(noGrade.score, isNull);
+    expect(Work.fromJson(noGrade.markStale().toJson()).status, noGrade.status);
+    expect(read('', '').state, WorkState.unknown);
+  });
+
   test('AI 配置可连接 Chat Completions 并过滤无效答案', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
@@ -591,6 +653,221 @@ void main() {
     expect(answers.answers.single.blank, first);
     expect(answers.answers.single.value, '4');
     expect(answers.skipped.keys, [second]);
+  });
+
+  test('AI 分批请求遇到网关超时后自动拆分重试', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final batches = <int>[];
+    final streams = <bool>[];
+    final progress = <(int, int)>[];
+    server.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      streams.add(payload['stream'] == true);
+      final groups = jsonDecode(payload['messages'][1]['content'] as String);
+      final count = (groups as List).single['fields'] as List;
+      batches.add(count.length);
+      request.response.headers.contentType = ContentType.json;
+      if (batches.length <= 2) {
+        request.response.statusCode = 504;
+      } else {
+        request.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': jsonEncode([
+                    for (var index = 1; index <= count.length; index++)
+                      {'id': index, 'answer': 'answer $batches-$index'},
+                  ]),
+                },
+              },
+            ],
+          }),
+        );
+      }
+      await request.response.close();
+    });
+    const blanks = [
+      Blank('one', '第 1 空', 'Complete the notes.', 1, 3),
+      Blank('two', '第 2 空', 'Complete the notes.', 2, 3),
+      Blank('three', '第 3 空', 'Complete the notes.', 3, 3),
+    ];
+    final result = await draftAnswers(
+      AiSettings('http://127.0.0.1:${server.port}', 'test-model', ''),
+      Site.chaoxing,
+      blanks,
+      onBatch: (current, total) => progress.add((current, total)),
+    );
+    expect(batches, [3, 3, 2, 1]);
+    expect(streams, [false, true, false, false]);
+    expect(progress, [(1, 1), (2, 2), (3, 4), (4, 4)]);
+    expect(result.answers, hasLength(3));
+    expect(result.skipped, isEmpty);
+  });
+
+  test('AI 网关超时后改用 SSE 流式回退并解析增量答案', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var requests = 0;
+    var streamed = false;
+    server.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      requests++;
+      if (requests == 1) {
+        request.response.statusCode = 504;
+        await request.response.close();
+        return;
+      }
+      streamed = payload['stream'] == true;
+      request.response.headers.contentType = ContentType(
+        'text',
+        'event-stream',
+        charset: 'utf-8',
+      );
+      for (final chunk in ['[{"id":1,"answer":"stream', 'ed"}]']) {
+        request.response.write(
+          'data: ${jsonEncode({
+            'choices': [
+              {
+                'delta': {'content': chunk},
+              },
+            ],
+          })}\n\n',
+        );
+      }
+      request.response.write('data: [DONE]\n\n');
+      await request.response.close();
+    });
+    final result = await draftAnswers(
+      AiSettings('http://127.0.0.1:${server.port}', 'test-model', ''),
+      Site.chaoxing,
+      const [Blank('one', '第 1 空', 'Complete the sentence.', 1, 1)],
+    );
+    expect(requests, 2);
+    expect(streamed, isTrue);
+    expect(result.answers.single.value, 'streamed');
+    expect(result.skipped, isEmpty);
+  });
+
+  test('配对题遇到网关错误时整组重试，保持答案一一对应', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final counts = <int>[];
+    server.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final groups =
+          jsonDecode(payload['messages'][1]['content'] as String) as List;
+      final count = (groups.single['fields'] as List).length;
+      counts.add(count);
+      if (counts.length == 1) {
+        request.response.statusCode = 503;
+      } else {
+        request.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': jsonEncode([
+                    for (var index = 1; index <= count; index++)
+                      {
+                        'id': index,
+                        'optionIds': [index],
+                      },
+                  ]),
+                },
+              },
+            ],
+          }),
+        );
+      }
+      await request.response.close();
+    });
+    const options = [
+      ChoiceOption('one', 'First item'),
+      ChoiceOption('two', 'Second item'),
+      ChoiceOption('three', 'Third item'),
+    ];
+    final result = await draftAnswers(
+      AiSettings('http://127.0.0.1:${server.port}', 'test-model', ''),
+      Site.unipus,
+      [
+        for (var index = 1; index <= options.length; index++)
+          Blank(
+            'pair-$index',
+            '第 $index 项',
+            'Match the lines.',
+            index,
+            options.length,
+            group: 'pair',
+            kind: 'single',
+            options: options,
+            sequence: true,
+          ),
+      ],
+    );
+    expect(counts, [3, 3]);
+    expect(
+      result.answers.map((draft) => draft.chosenOptions.single.key),
+      options.map((option) => option.key),
+    );
+    expect(result.skipped, isEmpty);
+  });
+
+  test('流式回退被网关拒绝后仍按原超时拆分整批', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final statuses = <int>[];
+    final batches = <int>[];
+    server.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final groups =
+          jsonDecode(payload['messages'][1]['content'] as String) as List;
+      final fields = groups.single['fields'] as List;
+      batches.add(fields.length);
+      if (statuses.isEmpty) {
+        statuses.add(504);
+        request.response.statusCode = 504;
+      } else if (payload['stream'] == true) {
+        statuses.add(400);
+        request.response.statusCode = 400;
+      } else {
+        statuses.add(200);
+        request.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': jsonEncode([
+                    for (var index = 1; index <= fields.length; index++)
+                      {'id': index, 'answer': 'answer $index'},
+                  ]),
+                },
+              },
+            ],
+          }),
+        );
+      }
+      await request.response.close();
+    });
+    const blanks = [
+      Blank('one', '第 1 空', 'Complete the notes.', 1, 3),
+      Blank('two', '第 2 空', 'Complete the notes.', 2, 3),
+      Blank('three', '第 3 空', 'Complete the notes.', 3, 3),
+    ];
+    final result = await draftAnswers(
+      AiSettings('http://127.0.0.1:${server.port}', 'test-model', ''),
+      Site.chaoxing,
+      blanks,
+    );
+    expect(statuses, [504, 400, 200, 200]);
+    expect(batches, [3, 3, 2, 1]);
+    expect(result.answers, hasLength(3));
+    expect(result.skipped, isEmpty);
   });
 
   test('Classviva 的 AI 草稿用 e 的幂保留指数值和运算顺序', () async {
@@ -955,6 +1232,125 @@ void main() {
     expect(content.last['image_url']['url'], startsWith('data:image/png'));
   });
 
+  test('引用课文段落的短题干在缺少资料时提示补充，不调用模型', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var requests = 0;
+    server.listen((request) async {
+      requests++;
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': '[{"id":1,"answer":"from passage"}]'},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    const prompt =
+        'Exposition (Paras. 1-4): Prissy happened to know 1) ________.';
+    const missing = Blank('passage', '第 1 空', prompt, 1, 1);
+    final settings = AiSettings(
+      'http://127.0.0.1:${server.port}',
+      'test-model',
+      '',
+    );
+    final skipped = await draftAnswers(settings, Site.chaoxing, [missing]);
+    expect(requests, 0);
+    expect(skipped.answers, isEmpty);
+    expect(skipped.skipped[missing], contains('课文依据'));
+
+    final embedded = Blank(
+      'embedded',
+      '第 1 空',
+      '$prompt\n${'The passage text explains what happened. ' * 30}',
+      1,
+      1,
+    );
+    final answered = await draftAnswers(settings, Site.chaoxing, [embedded]);
+    expect(requests, 1);
+    expect(answered.answers.single.value, 'from passage');
+  });
+
+  test('题组材料很长也不能替代短题干引用的课文', () async {
+    var requests = 0;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      requests++;
+      await request.drain<void>();
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': '[{"id":1,"answer":"guessed"}]'},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final blank = Blank(
+      'passage',
+      '第 1 空',
+      'Read Paras. 1-4 and complete the chart.\n'
+          '题组配套材料：${'This is general grammar guidance. ' * 70}',
+      1,
+      1,
+    );
+    final result = await draftAnswers(
+      AiSettings('http://127.0.0.1:${server.port}', 'test-model', ''),
+      Site.chaoxing,
+      [blank],
+    );
+    expect(requests, 0);
+    expect(result.answers, isEmpty);
+    expect(result.skipped[blank], contains('课文'));
+  });
+
+  test('题图题没有返回答案时提示补充课文或表格', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      await request.drain<void>();
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': '[]'},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    const image = QuestionImage('chart', true);
+    const blank = Blank(
+      'image-question',
+      '第 1 空',
+      'Complete the chart from the picture.',
+      1,
+      1,
+      images: [image],
+    );
+    final result = await draftAnswers(
+      AiSettings(
+        'http://127.0.0.1:${server.port}',
+        'test-model',
+        '',
+        vision: true,
+      ),
+      Site.chaoxing,
+      const [blank],
+      images: {'chart': 'data:image/png;base64,dGVzdA=='},
+    );
+    expect(result.answers, isEmpty);
+    expect(result.skipped[blank], contains('题图'));
+    expect(result.skipped[blank], contains('资料'));
+  });
+
   test('教材检索识别单元别名并保留相关片段的原段落位置', () {
     final sources = findMaterialReferences(
       [
@@ -975,8 +1371,113 @@ void main() {
       chapter: 'B1U3 Text B',
     );
     expect(sources.first.title, '第三单元笔记');
+    final imageSources = findMaterialReferences(
+      const [
+        CourseMaterial('story', 'Unit 3 novel synopsis', 'Unit 3 · Text A', [
+          MaterialExcerpt('第 2 段', 'Prissy overhears her uncle in the store.'),
+        ]),
+        CourseMaterial('notes', 'Unit 3 reading notes', 'U3TB', [
+          MaterialExcerpt('第 1 段', 'Complete the chart for a different text.'),
+        ]),
+        CourseMaterial('other', 'Unit 4 novel synopsis', 'Unit 4 · Text A', [
+          MaterialExcerpt('第 1 段', 'Complete the chart for a different unit.'),
+        ]),
+      ],
+      question: 'Complete the chart. [题图 1]',
+      chapter: 'U3TA comprehension 1',
+    );
+    expect(imageSources.single.title, 'Unit 3 novel synopsis');
     expect(sources.first.excerpt.location, '第 2 段');
     expect(sources.every((source) => source.title == '第三单元笔记'), isTrue);
+  });
+
+  test('读取整篇简短课文资料时保留低词频的结尾和原顺序', () {
+    final story = [
+      for (var paragraph = 1; paragraph <= 7; paragraph++)
+        MaterialExcerpt('第 $paragraph 段', 'Story plot setup $paragraph.'),
+      const MaterialExcerpt('第 8 段', 'They reconciled at dinner.'),
+    ];
+    final materials = [
+      CourseMaterial('story', 'Unit 3 Text A story notes', '', story),
+      const CourseMaterial('other', 'U3TB story notes', '', [
+        MaterialExcerpt('第 1 段', 'Story plot setup for another passage.'),
+      ]),
+    ];
+    final sources = findMaterialReferences(
+      materials,
+      question: 'Complete the story plot chart.',
+      chapter: 'U3TA comprehension 1',
+    );
+    expect(sources.map((source) => source.excerpt), orderedEquals(story));
+
+    final longSources = findMaterialReferences(
+      [
+        CourseMaterial('long', 'U3TA story', '', [
+          ...story,
+          MaterialExcerpt('附件', 'Supplementary reading. ' * 320),
+        ]),
+      ],
+      question: 'Complete the story plot chart.',
+      chapter: 'U3TA comprehension 1',
+    );
+    expect(longSources, hasLength(5));
+    expect(
+      longSources.every((source) => source.excerpt.text.contains('plot setup')),
+      isTrue,
+    );
+  });
+
+  test('区分阅读选择题的漏答、无效编号和缺少资料引用', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      await request.drain<void>();
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': '[{"id":1,"answer":"T"},{"id":2,"optionIds":[2]}]',
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final blanks = [
+      for (var index = 1; index <= 3; index++)
+        Blank(
+          'reading-$index',
+          '第 $index 题',
+          'Which statement about the story is true?',
+          1,
+          1,
+          courseId: '11',
+          workTitle: 'U4 Text B',
+          kind: 'single',
+          options: const [
+            ChoiceOption('true', 'T'),
+            ChoiceOption('false', 'F'),
+          ],
+        ),
+    ];
+    final result = await draftAnswers(
+      AiSettings('http://127.0.0.1:${server.port}', 'test-model', ''),
+      Site.chaoxing,
+      blanks,
+      materials: const {
+        '11': [
+          CourseMaterial('reading', 'Unit 4 Text B', '', [
+            MaterialExcerpt('第 1 段', 'The story begins on the train.'),
+          ]),
+        ],
+      },
+    );
+    expect(result.answers, isEmpty);
+    expect(result.skipped[blanks[0]], contains('有效的选项编号'));
+    expect(result.skipped[blanks[1]], contains('课程资料支持'));
+    expect(result.skipped[blanks[2]], contains('未返回'));
   });
 
   final harDirectory = Platform.environment['ALARM_HAR_DIR'];
