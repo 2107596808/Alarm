@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="timetable_widget_surface">#193831</color>
+    <color name="timetable_widget_primary">#E7FAF3</color>
+    <color name="timetable_widget_secondary">#A4D3C3</color>
+</resources>

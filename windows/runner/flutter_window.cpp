@@ -16,6 +16,22 @@ constexpr UINT kTrayId = 1;
 constexpr UINT kTrayOpen = 1;
 constexpr UINT kTrayQuit = 2;
 const UINT kTaskbarCreated = ::RegisterWindowMessageW(L"TaskbarCreated");
+
+std::wstring WideText(const std::string& text) {
+  const int length = ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+  if (length <= 0 || length > 8192) return {};
+  std::wstring wide(length, L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wide.data(), length);
+  wide.pop_back();
+  return wide;
+}
+
+std::wstring WidgetText(const flutter::EncodableMap& map, const char* key) {
+  const auto entry = map.find(flutter::EncodableValue(key));
+  if (entry == map.end()) return {};
+  const auto* text = std::get_if<std::string>(&entry->second);
+  return text ? WideText(*text) : std::wstring{};
+}
 }
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -54,10 +70,14 @@ bool FlutterWindow::OnCreate() {
         {flutter::EncodableValue("arch"), flutter::EncodableValue("x86_64")},
     }));
   });
-  flutter::MethodChannel<flutter::EncodableValue> reminders_channel(
+  reminders_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "study_alarm/reminders",
       &flutter::StandardMethodCodec::GetInstance());
-  reminders_channel.SetMethodCallHandler([this](const auto& call, auto result) {
+  timetable_widget_ = std::make_unique<TimetableWidget>([this] {
+    RestoreFromTray();
+    reminders_channel_->InvokeMethod("openTimetable", nullptr);
+  });
+  reminders_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
     if (call.method_name() == "tray") {
       if (ShowTray()) {
         ::ShowWindow(GetHandle(), SW_HIDE);
@@ -67,9 +87,21 @@ bool FlutterWindow::OnCreate() {
       }
       return;
     }
-    const auto* text = call.arguments() == nullptr ? nullptr :
-        std::get_if<std::string>(call.arguments());
-    if (call.method_name() != "notify" || text == nullptr) {
+    if (call.method_name() == "showWidget") {
+      if (timetable_widget_->Open()) result->Success();
+      else result->Error("WIDGET", "Could not open the timetable widget");
+      return;
+    }
+    const auto* args = call.arguments() == nullptr ? nullptr :
+        std::get_if<flutter::EncodableMap>(call.arguments());
+    if (call.method_name() == "widgetData" && args != nullptr) {
+      timetable_widget_->Update(WidgetText(*args, "heading"),
+                                WidgetText(*args, "focus"),
+                                WidgetText(*args, "lessons"));
+      result->Success();
+      return;
+    }
+    if (call.method_name() != "notify" || args == nullptr) {
       result->NotImplemented();
       return;
     }
@@ -84,14 +116,17 @@ bool FlutterWindow::OnCreate() {
     icon.uFlags = NIF_INFO;
     icon.dwInfoFlags = NIIF_INFO;
     ::lstrcpynW(icon.szInfoTitle, L"\u5B66\u4E60\u53F0", ARRAYSIZE(icon.szInfoTitle));
-    const int length = ::MultiByteToWideChar(CP_UTF8, 0, text->c_str(), -1, nullptr, 0);
-    if (length > 0 && length <= 2048) {
-      std::wstring wide(length, L'\0');
-      ::MultiByteToWideChar(CP_UTF8, 0, text->c_str(), -1, wide.data(), length);
-      ::lstrcpynW(icon.szInfo, wide.c_str(), ARRAYSIZE(icon.szInfo));
+    const auto text = WidgetText(*args, "text");
+    ::lstrcpynW(icon.szInfo, text.c_str(), ARRAYSIZE(icon.szInfo));
+    if (::Shell_NotifyIconW(NIM_MODIFY, &icon)) {
+      const auto course = args->find(flutter::EncodableValue("course"));
+      reminder_opens_timetable_ =
+          course != args->end() && std::get_if<bool>(&course->second) &&
+          std::get<bool>(course->second);
+      result->Success();
+    } else {
+      result->Error("TRAY", "Could not show the reminder");
     }
-    if (::Shell_NotifyIconW(NIM_MODIFY, &icon)) result->Success();
-    else result->Error("TRAY", "Could not show the reminder");
   });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
@@ -127,6 +162,9 @@ void FlutterWindow::RestoreFromTray() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (timetable_widget_) timetable_widget_->Destroy();
+  timetable_widget_.reset();
+  reminders_channel_.reset();
   if (tray_visible_) {
     NOTIFYICONDATAW icon{};
     icon.cbSize = sizeof(icon);
@@ -154,6 +192,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == kTrayMessage) {
     if (lparam == WM_LBUTTONDBLCLK || lparam == NIN_BALLOONUSERCLICK) {
       RestoreFromTray();
+      if (lparam == NIN_BALLOONUSERCLICK && reminder_opens_timetable_ &&
+          reminders_channel_) {
+        reminders_channel_->InvokeMethod("openTimetable", nullptr);
+      }
     } else if (lparam == WM_RBUTTONUP) {
       HMENU menu = ::CreatePopupMenu();
       if (menu != nullptr) {

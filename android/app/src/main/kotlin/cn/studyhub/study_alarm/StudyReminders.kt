@@ -6,21 +6,17 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.appwidget.AppWidgetManager
-import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.widget.RemoteViews
 import org.json.JSONObject
 import java.util.Calendar
 import java.util.TimeZone
 
 internal object StudyReminderSchedule {
-    private const val channel = "study-deadlines"
+    const val timetableAction = "cn.studyhub.study_alarm.OPEN_TIMETABLE"
     private fun prefs(context: Context) = context.getSharedPreferences("study-reminders", Context.MODE_PRIVATE)
     private fun profile(context: Context) = (context.applicationContext as StudyProfileApplication).activeProfile
 
@@ -28,27 +24,30 @@ internal object StudyReminderSchedule {
         (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
             context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
 
-    private fun alarm(context: Context) = PendingIntent.getBroadcast(
-        context, 27320, Intent(context, StudyReminderReceiver::class.java),
+    private fun alarm(context: Context, id: Int) = PendingIntent.getBroadcast(
+        context, id, Intent(context, StudyReminderReceiver::class.java),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    fun openApp(context: Context) = PendingIntent.getActivity(
-        context, 27321, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+    fun openApp(context: Context, timetable: Boolean = false) = PendingIntent.getActivity(
+        context, 27321, Intent(context, MainActivity::class.java).apply {
+            if (timetable) action = timetableAction
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     fun save(context: Context, payload: String) {
-        require(payload.length <= 200000)
+        require(payload.length <= 800000)
         val snapshot = JSONObject(payload)
-        require(snapshot.getJSONArray("events").length() <= 300)
+        require(snapshot.getJSONArray("events").length() <= 1100)
         snapshot.put("profile", profile(context))
         prefs(context).edit().putString("plan", snapshot.toString()).apply()
         reschedule(context)
-        StudyWidget.update(context)
+        TimetableWidgets.update(context)
     }
 
-    private fun snapshot(context: Context): JSONObject = try {
+    fun snapshot(context: Context): JSONObject = try {
         JSONObject(prefs(context).getString("plan", "{}") ?: "{}").let {
             if (it.optString("profile") == profile(context)) it else JSONObject()
         }
@@ -56,12 +55,15 @@ internal object StudyReminderSchedule {
         JSONObject()
     }
 
-    fun summary(context: Context) = snapshot(context).optString("summary", "打开学习台，加载今日课表和临期作业。")
+    fun exactAllowed(context: Context): Boolean =
+        Build.VERSION.SDK_INT < 31 || context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
     fun reschedule(context: Context) {
         val alarms = context.getSystemService(AlarmManager::class.java)
-        val pending = alarm(context)
-        alarms.cancel(pending)
+        val deadlines = alarm(context, 27320)
+        val courses = alarm(context, 27324)
+        alarms.cancel(deadlines)
+        alarms.cancel(courses)
         if (!allowed(context)) return
         val snapshot = snapshot(context)
         val rows = snapshot.optJSONArray("events") ?: return
@@ -71,42 +73,66 @@ internal object StudyReminderSchedule {
         val sentKey = "sent-${profile(context)}"
         val sent = try { JSONObject(preferences.getString(sentKey, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
         sent.keys().asSequence().filter { sent.optLong(it) <= now }.toList().forEach { sent.remove(it) }
-        var next = Long.MAX_VALUE
-        val titles = mutableListOf<String>()
-        val completed = mutableListOf<Pair<String, Long>>()
-        for (index in 0 until rows.length()) {
-            val row = rows.optJSONObject(index) ?: continue
-            val id = row.optString("id")
-            val expiry = row.optLong("expires")
-            val whenAt = row.optLong("when")
-            if (id.length != 64 || whenAt <= 0 || expiry <= now || whenAt >= expiry || sent.has(id)) continue
-            val deliverAt = if (whenAt <= now) allowedNow else whenAt
-            if (deliverAt >= expiry) continue
-            if (deliverAt <= now) {
-                titles.add(row.optString("title").take(150))
-                completed.add(id to expiry)
-            } else {
-                next = minOf(next, deliverAt)
+        for ((course, pending) in listOf(false to deadlines, true to courses)) {
+            var next = Long.MAX_VALUE
+            val titles = mutableListOf<String>()
+            val completed = mutableMapOf<String, Long>()
+            for (index in 0 until rows.length()) {
+                val row = rows.optJSONObject(index) ?: continue
+                if (row.optBoolean("course") != course) continue
+                val id = row.optString("id")
+                val expiry = row.optLong("expires")
+                val whenAt = row.optLong("when")
+                if (id.length != 64 || whenAt <= 0 || expiry <= now || whenAt >= expiry || sent.has(id) || id in completed) continue
+                val deliverAt = if (whenAt <= now) allowedNow else whenAt
+                if (deliverAt >= expiry) continue
+                if (deliverAt <= now) {
+                    titles.add(row.optString("title"))
+                    completed[id] = expiry
+                } else {
+                    next = minOf(next, deliverAt)
+                }
             }
-        }
-        if (completed.isNotEmpty()) {
-            val manager = context.getSystemService(NotificationManager::class.java)
-            if (Build.VERSION.SDK_INT >= 26) {
-                manager.createNotificationChannel(NotificationChannel(channel, "作业截止提醒", NotificationManager.IMPORTANCE_DEFAULT))
-            }
-            val message = if (titles.size == 1) titles.single() else "${titles.size} 项作业临期，打开学习台查看。"
-            @Suppress("DEPRECATION")
-            val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel) else Notification.Builder(context)
-            try {
-                manager.notify(27320, builder.setSmallIcon(android.R.drawable.ic_dialog_info)
-                    .setContentTitle("学习台 · 截止提醒").setContentText(message)
-                    .setStyle(Notification.BigTextStyle().bigText(message))
-                    .setContentIntent(openApp(context)).setAutoCancel(true).build())
+            if (completed.isNotEmpty() && notify(context, course, titles)) {
                 completed.forEach { (id, expiry) -> sent.put(id, expiry) }
-            } catch (_: SecurityException) { return }
+            }
+            if (next != Long.MAX_VALUE) {
+                if (course && exactAllowed(context)) {
+                    try {
+                        alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pending)
+                        continue
+                    } catch (_: SecurityException) {}
+                }
+                alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pending)
+            }
         }
         preferences.edit().putString(sentKey, sent.toString()).apply()
-        if (next != Long.MAX_VALUE) alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pending)
+    }
+
+    private fun notify(context: Context, course: Boolean, titles: List<String>): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val channel = if (course) "study-classes" else "study-deadlines"
+        val title = if (course) "上课提醒" else "截止提醒"
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(NotificationChannel(
+                channel, if (course) title else "作业截止提醒",
+                if (course) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT,
+            ))
+        }
+        val message = if (titles.size == 1) titles.single() else if (course) {
+            "${titles.size} 门次即将开课\n" + titles.take(4).joinToString("\n")
+        } else {
+            "${titles.size} 项作业临期，打开学习台查看。"
+        }
+        @Suppress("DEPRECATION")
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel) else Notification.Builder(context)
+        return try {
+            manager.notify(if (course) 27324 else 27320, builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("学习台 · $title").setContentText(titles.singleOrNull() ?: message.substringBefore('\n'))
+                .setStyle(Notification.BigTextStyle().bigText(message))
+                .setContentIntent(openApp(context, course)).setAutoCancel(true).build())
+            true
+        } catch (_: SecurityException) { false }
     }
 
     private fun afterQuiet(now: Long, start: Int, end: Int): Long {
@@ -129,25 +155,9 @@ internal object StudyReminderSchedule {
 
 class StudyReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        StudyReminderSchedule.reschedule(context)
-        StudyWidget.update(context)
-    }
-}
-
-class StudyWidget : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        update(context)
-    }
-
-    companion object {
-        fun update(context: Context) {
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(ComponentName(context, StudyWidget::class.java))
-            if (ids.isEmpty()) return
-            val views = RemoteViews(context.packageName, R.layout.study_widget)
-            views.setTextViewText(R.id.study_widget_summary, StudyReminderSchedule.summary(context))
-            views.setOnClickPendingIntent(R.id.study_widget_root, StudyReminderSchedule.openApp(context))
-            manager.updateAppWidget(ids, views)
+        if (intent.action != TimetableWidgets.refreshAction) {
+            StudyReminderSchedule.reschedule(context)
         }
+        TimetableWidgets.update(context)
     }
 }

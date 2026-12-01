@@ -6,8 +6,11 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'lesson_agenda.dart';
 import 'study.dart';
 import 'study_ui.dart';
+
+const classLeadOptions = [0, 5, 10, 15, 20, 30, 45, 60];
 
 class ReminderPreferences {
   const ReminderPreferences({
@@ -18,10 +21,12 @@ class ReminderPreferences {
     this.quietStart = 22,
     this.quietEnd = 8,
     this.backgroundSync = false,
+    this.classLeadMinutes = 0,
   });
 
   final bool enabled, repeat, quiet, backgroundSync;
-  final int leadHours, quietStart, quietEnd;
+  final int leadHours, quietStart, quietEnd, classLeadMinutes;
+  bool get sendsNotifications => enabled || classLeadMinutes > 0;
 
   factory ReminderPreferences.fromJson(Object? value) {
     if (value is! Map) return const ReminderPreferences();
@@ -40,6 +45,10 @@ class ReminderPreferences {
       quietStart: hour('quietStart', 22),
       quietEnd: hour('quietEnd', 8),
       backgroundSync: value['backgroundSync'] == true,
+      classLeadMinutes: switch (value['classLeadMinutes']) {
+        final int lead when classLeadOptions.contains(lead) => lead,
+        _ => 0,
+      },
     );
   }
 
@@ -51,6 +60,7 @@ class ReminderPreferences {
     'quietStart': quietStart,
     'quietEnd': quietEnd,
     'backgroundSync': backgroundSync,
+    'classLeadMinutes': classLeadMinutes,
   };
 
   DateTime afterQuiet(DateTime when) {
@@ -71,16 +81,21 @@ class ReminderPreferences {
   }
 }
 
-typedef ReminderEvent = ({String id, String title, int when, int expires});
+typedef ReminderEvent = ({
+  String id,
+  String title,
+  int when,
+  int expires,
+  bool course,
+});
 
 List<ReminderEvent> planReminders(
   StudyData data,
   ReminderPreferences preferences,
   DateTime now,
 ) {
-  if (!preferences.enabled) return [];
   final events = <ReminderEvent>[];
-  for (final work in data.work.values) {
+  for (final work in preferences.enabled ? data.work.values : const <Work>[]) {
     if (work.full || !(work.needsAttention || work.needsStatusCheck)) continue;
     final due = data.reminderDeadline(work, now);
     if (due == null || !due.isAfter(now)) continue;
@@ -121,65 +136,113 @@ List<ReminderEvent> planReminders(
         title: '$title · ${work.needsStatusCheck ? '状态待确认' : work.status}',
         when: adjusted.millisecondsSinceEpoch,
         expires: due.millisecondsSinceEpoch,
+        course: false,
       ));
     }
   }
   events.sort((left, right) => left.when.compareTo(right.when));
-  return events.take(300).toList();
-}
-
-String widgetStudySummary(StudyData data, DateTime now) {
-  final day = chinaTime(now).toIso8601String().substring(0, 10);
-  final lessons =
-      (data.timetable?.weeks.values.expand((week) => week.lessons) ??
-              const <Lesson>[])
-          .where((lesson) => lesson.date == day)
-          .toList()
-        ..sort(
-          (left, right) => (left.periods.firstOrNull ?? 0).compareTo(
-            right.periods.firstOrNull ?? 0,
-          ),
-        );
-  final upcoming = data.work.values
-      .where((work) => data.isDueSoon(work, now))
-      .length;
-  final last = data.synced.values.fold<DateTime?>(
-    null,
-    (current, value) =>
-        current == null || value.isAfter(current) ? value : current,
-  );
-  return [
-    '$day · ${lessons.length} 节课 · $upcoming 项临期',
-    ...lessons
-        .take(2)
-        .map(
-          (lesson) =>
-              '${lesson.periods.join('、')}节 ${lesson.title.characters.take(24)}',
-        ),
-    last == null ? '尚未同步' : '快照更新：${formatChina(last)}',
-  ].join('\n');
+  final courses = <ReminderEvent>[];
+  if (preferences.classLeadMinutes > 0) {
+    final agenda = LessonAgenda(data.timetable, now);
+    final lead = Duration(minutes: preferences.classLeadMinutes);
+    for (final item in agenda.occurrences) {
+      final trigger = item.start.subtract(lead);
+      if (!item.start.isAfter(now)) continue;
+      final adjusted = preferences.afterQuiet(
+        trigger.isAfter(now) ? trigger : now,
+      );
+      if (!adjusted.isBefore(item.start)) continue;
+      final lesson = item.lesson;
+      final id = sha256
+          .convert(
+            utf8.encode(
+              jsonEncode([
+                'course',
+                data.timetable?.term,
+                lesson.courseId,
+                lesson.title,
+                lesson.room,
+                item.start.millisecondsSinceEpoch,
+              ]),
+            ),
+          )
+          .toString();
+      final title = lesson.title.characters.take(80);
+      final room = lesson.room.characters.take(60);
+      courses.add((
+        id: id,
+        title:
+            '$title · ${item.timeLabel.split('–').first}${room.isEmpty ? '' : ' · $room'}',
+        when: adjusted.millisecondsSinceEpoch,
+        expires: item.start.millisecondsSinceEpoch,
+        course: true,
+      ));
+    }
+  }
+  return [...events.take(300), ...courses.take(800)]
+    ..sort((left, right) => left.when.compareTo(right.when));
 }
 
 String androidReminderPayload(
   StudyData data,
   ReminderPreferences preferences,
   DateTime now,
-) => jsonEncode({
-  'summary': widgetStudySummary(data, now),
-  'quietStart': preferences.quiet
-      ? preferences.quietStart
-      : preferences.quietEnd,
-  'quietEnd': preferences.quietEnd,
-  'events': [
-    for (final event in planReminders(data, preferences, now))
-      {
-        'id': event.id,
-        'title': event.title,
-        'when': event.when,
-        'expires': event.expires,
-      },
-  ],
-});
+) {
+  final agenda = LessonAgenda(data.timetable, now);
+  return jsonEncode({
+    'days': agenda.days.toList()..sort(),
+    'lessons': [
+      for (final item in agenda.occurrences.take(800))
+        {
+          'date': item.lesson.date,
+          'start': item.start.millisecondsSinceEpoch,
+          'end': item.end.millisecondsSinceEpoch,
+          'time': item.timeLabel,
+          'title': item.lesson.title.characters.take(80).toString(),
+          'room': item.lesson.room.characters.take(60).toString(),
+        },
+    ],
+    'quietStart': preferences.quiet
+        ? preferences.quietStart
+        : preferences.quietEnd,
+    'quietEnd': preferences.quietEnd,
+    'events': [
+      for (final event in planReminders(data, preferences, now))
+        {
+          'id': event.id,
+          'title': event.title,
+          'when': event.when,
+          'expires': event.expires,
+          if (event.course) 'course': true,
+        },
+    ],
+  });
+}
+
+String _displayLesson(LessonOccurrence item) => [
+  item.lesson.title,
+  if (item.lesson.room.isNotEmpty) item.lesson.room,
+].join(' · ');
+
+Map<String, String> windowsTimetableWidget(LessonAgenda agenda, DateTime now) {
+  final today = agenda.today(now).toList();
+  final focus = agenda.currentOrNext(now);
+  final date = chinaTime(now);
+  return {
+    'heading': '${date.month}月${date.day}日 · ${today.length} 门次',
+    'focus': focus == null
+        ? '暂无后续已同步课程'
+        : '${focus.start.isAfter(now) ? '下一节' : '上课中'} · '
+              '${formatChina(focus.start)}\n${_displayLesson(focus)}',
+    'lessons': today.isEmpty
+        ? (agenda.days.contains(chinaDateKey(now)) ? '今天没有课程' : '今日课表尚未同步')
+        : [
+            for (final item in today.take(5))
+              '${item.timeLabel}  ${_displayLesson(item)}',
+            if (today.length > 5) '还有 ${today.length - 5} 门次，打开课表查看',
+          ].join('\n'),
+  };
+}
 
 class SystemReminders {
   SystemReminders(this.store);
@@ -190,6 +253,7 @@ class SystemReminders {
   bool _disposed = false;
   final _sent = <String, int>{};
   Future<void> _pending = Future.value();
+  bool _listening = false;
 
   Future<ReminderPreferences> load() async =>
       ReminderPreferences.fromJson(await store.readLocalSettings('reminders'));
@@ -199,6 +263,37 @@ class SystemReminders {
       await _channel.invokeMethod<bool>('requestPermission') == true;
 
   Future<void> tray() => _channel.invokeMethod<void>('tray');
+
+  Future<bool> addAndroidWidget(String type) async =>
+      await _channel.invokeMethod<bool>('pinWidget', type) == true;
+
+  Future<void> showWindowsWidget() => _channel.invokeMethod<void>('showWidget');
+
+  Future<bool> exactAlarmAllowed() async =>
+      await _channel.invokeMethod<bool>('exactAlarmAllowed') == true;
+
+  Future<void> openExactAlarmSettings() =>
+      _channel.invokeMethod<void>('openExactAlarmSettings');
+
+  void listenForTimetable(VoidCallback open) {
+    _listening = true;
+    Future<void> takeLaunch() async {
+      if (await _channel.invokeMethod<bool>('takeTimetableLaunch') == true &&
+          !_disposed) {
+        open();
+      }
+    }
+
+    _channel.setMethodCallHandler((call) async {
+      if (_disposed || call.method != 'openTimetable') return;
+      if (Platform.isAndroid) {
+        await takeLaunch();
+      } else {
+        open();
+      }
+    });
+    if (Platform.isAndroid) unawaited(takeLaunch().catchError((Object _) {}));
+  }
 
   Future<void> refresh(StudyData data) {
     final next = _pending.then((_) async {
@@ -212,6 +307,11 @@ class SystemReminders {
           androidReminderPayload(data, preferences, now),
         );
       } else if (Platform.isWindows) {
+        final agenda = LessonAgenda(data.timetable, now);
+        await _channel.invokeMethod<void>(
+          'widgetData',
+          windowsTimetableWidget(agenda, now),
+        );
         final events = planReminders(data, preferences, now);
         _timer?.cancel();
         final epoch = now.millisecondsSinceEpoch;
@@ -221,30 +321,40 @@ class SystemReminders {
             .toList();
         final due = waiting.where((event) => event.when <= epoch).toList();
         if (due.isNotEmpty) {
-          await _channel.invokeMethod<void>(
-            'notify',
-            due.length == 1 ? due.single.title : '${due.length} 项作业临期，打开学习台查看。',
-          );
-          for (final event in due) {
-            _sent[event.id] = event.expires;
+          final courses = due.where((event) => event.course).length;
+          final tasks = due.length - courses;
+          final text = due.length == 1
+              ? '${due.single.course ? '上课提醒' : '截止提醒'}：${due.single.title}'
+              : [
+                  if (courses > 0) '$courses 门次即将上课',
+                  if (tasks > 0) '$tasks 项作业临期',
+                ].join(' · ');
+          try {
+            await _channel.invokeMethod<void>('notify', {
+              'text': text,
+              'course': courses > 0,
+            });
+            for (final event in due) {
+              _sent[event.id] = event.expires;
+            }
+          } on PlatformException {
+            if (!_disposed) {
+              _timer = Timer(
+                const Duration(minutes: 1),
+                () => unawaited(refresh(data)),
+              );
+            }
+            return;
           }
         }
         final nextEvent = waiting
             .where((event) => event.when > epoch)
             .firstOrNull;
-        final midnight = DateTime.fromMillisecondsSinceEpoch(epoch)
-            .toUtc()
-            .add(const Duration(hours: 8));
-        final nextDay = DateTime.utc(
-          midnight.year,
-          midnight.month,
-          midnight.day + 1,
-          -8,
-        );
+        final nextChange = agenda.nextChange(now);
         final nextTime = nextEvent == null
-            ? nextDay
+            ? nextChange
             : DateTime.fromMillisecondsSinceEpoch(nextEvent.when);
-        final duration = (nextTime.isBefore(nextDay) ? nextTime : nextDay)
+        final duration = (nextTime.isBefore(nextChange) ? nextTime : nextChange)
             .difference(now);
         if (!_disposed) {
           _timer = Timer(duration, () => unawaited(refresh(data)));
@@ -258,6 +368,9 @@ class SystemReminders {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
+    if (_listening) {
+      _channel.setMethodCallHandler(null);
+    }
   }
 }
 
@@ -273,6 +386,7 @@ Future<void> editSystemReminders(
   var quiet = previous.quiet;
   var background = previous.backgroundSync;
   var lead = previous.leadHours;
+  var classLead = previous.classLeadMinutes;
   var start = previous.quietStart;
   var end = previous.quietEnd;
   final selected = await showDialog<ReminderPreferences>(
@@ -286,6 +400,39 @@ Future<void> editSystemReminders(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              DropdownButtonFormField<int>(
+                initialValue: classLead,
+                decoration: const InputDecoration(labelText: '上课通知'),
+                items: [
+                  for (final minutes in classLeadOptions)
+                    DropdownMenuItem(
+                      value: minutes,
+                      child: Text(minutes == 0 ? '不提醒' : '提前 $minutes 分钟'),
+                    ),
+                ],
+                onChanged: (value) => setState(() => classLead = value ?? 0),
+              ),
+              if (Platform.isAndroid && classLead > 0)
+                TextButton(
+                  onPressed: () async {
+                    try {
+                      if (!await reminders.exactAlarmAllowed()) {
+                        await reminders.openExactAlarmSettings();
+                      } else if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('系统已允许准时提醒。')),
+                        );
+                      }
+                    } on PlatformException {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('请在系统设置中检查「闹钟和提醒」权限。')),
+                        );
+                      }
+                    }
+                  },
+                  child: const Text('检查准时提醒权限'),
+                ),
               SwitchListTile(
                 title: const Text('截止时间系统通知'),
                 value: enabled,
@@ -340,7 +487,7 @@ Future<void> editSystemReminders(
               ),
               InlineStatus(
                 Platform.isAndroid
-                    ? '退出后由系统择机用现有会话刷新。原站需要重新验证时，在应用中处理；省电策略可能延后同步和提醒。'
+                    ? '允许「闹钟和提醒」可提高上课通知的准时性。无权限时仍会尝试提醒，但可能受系统省电影响。'
                     : '退出应用会停止通知和同步。可从数据与工具收起到托盘。',
               ),
             ],
@@ -365,6 +512,7 @@ Future<void> editSystemReminders(
                   quietStart: start,
                   quietEnd: end,
                   backgroundSync: background,
+                  classLeadMinutes: classLead,
                 ),
               );
             },
@@ -375,7 +523,7 @@ Future<void> editSystemReminders(
     ),
   );
   if (selected == null || !context.mounted) return;
-  if (selected.enabled && !await reminders.requestPermission()) {
+  if (selected.sendsNotifications && !await reminders.requestPermission()) {
     if (context.mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('未获得系统通知权限，原设置未改变。')));

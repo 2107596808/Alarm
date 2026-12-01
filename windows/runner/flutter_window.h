@@ -3,11 +3,13 @@
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
 #include "win32_window.h"
 #include "question_media.h"
+#include "timetable_widget.h"
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -30,7 +32,10 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<QuestionMediaJobs> question_media_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> reminders_channel_;
+  std::unique_ptr<TimetableWidget> timetable_widget_;
   bool tray_visible_ = false;
+  bool reminder_opens_timetable_ = false;
   bool ShowTray();
   void RestoreFromTray();
 };

@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show SocketException;
+import 'dart:io' show Platform, SocketException;
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
@@ -251,6 +251,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.systemServices) {
+      _reminders.listenForTimetable(_openCurrentTimetable);
+    }
     unawaited(start());
     if (widget.updater != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -278,7 +281,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         state == AppLifecycleState.hidden) {
       unawaited(session?.checkpoint().catchError((Object _) {}));
     }
-    if (state == AppLifecycleState.resumed && ready) unawaited(_refreshDue());
+    if (state == AppLifecycleState.resumed && ready) {
+      if (widget.systemServices) unawaited(_reminders.refresh(data));
+      unawaited(_refreshDue());
+    }
   }
 
   @override
@@ -396,6 +402,65 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         });
       }
     } catch (_) {}
+  }
+
+  void _openCurrentTimetable() {
+    if (!mounted) return;
+    setState(() {
+      shelf = Shelf.timetable;
+      selectedWeek = data.timetable?.weekOn(DateTime.now());
+    });
+  }
+
+  Future<void> _editTimetableNotifications() async {
+    await editSystemReminders(context, _reminders);
+    if (mounted) await _refreshSystemReminders();
+  }
+
+  Future<void> _showTimetableWidget() async {
+    String? type;
+    if (Platform.isAndroid) {
+      type = await showDialog<String>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: const Text('添加到主屏幕'),
+          children: [
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, 'today'),
+              child: const ListTile(
+                leading: Icon(Icons.today_outlined),
+                title: Text('今日课表'),
+                subtitle: Text('按时间查看今天的课程和教室'),
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, 'next'),
+              child: const ListTile(
+                leading: Icon(Icons.schedule_outlined),
+                title: Text('下一节课'),
+                subtitle: Text('显示上课中或下一节的时间和教室'),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (type == null || !mounted) return;
+    }
+    String? message;
+    try {
+      await _reminders.refresh(data);
+      if (type == null) {
+        await _reminders.showWindowsWidget();
+      } else if (!await _reminders.addAndroidWidget(type)) {
+        message = '请长按主屏幕，在小组件列表里找到「学习台」。';
+      }
+    } on PlatformException {
+      message = '无法打开桌面小组件，请稍后重试。';
+    }
+    if (mounted && message != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
   }
 
   Future<void> sync([Site? only, Work? target]) async {
@@ -1068,6 +1133,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                   setState(() => selectedWeek = week),
                               now: DateTime.now(),
                               desktop: desktop,
+                              onNotifications: widget.systemServices
+                                  ? _editTimetableNotifications
+                                  : null,
+                              onDesktopWidget: widget.systemServices
+                                  ? _showTimetableWidget
+                                  : null,
                             );
                           }
                           final wideContent =

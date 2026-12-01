@@ -269,7 +269,7 @@ class _StudyToolsPageState extends State<StudyToolsPage> {
                 ListTile(
                   leading: const Icon(Icons.notifications_outlined),
                   title: const Text('系统提醒'),
-                  subtitle: const Text('设置提前量、重复提醒和免打扰。'),
+                  subtitle: const Text('设置上课通知、作业截止提醒和免打扰。'),
                   enabled: !_busy,
                   onTap: () => _run(() async {
                     await editSystemReminders(context, widget.reminders);

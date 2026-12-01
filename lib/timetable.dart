@@ -26,6 +26,8 @@ class TimetablePage extends StatelessWidget {
     required this.onWeekChanged,
     required this.now,
     required this.desktop,
+    this.onNotifications,
+    this.onDesktopWidget,
   });
 
   final Timetable timetable;
@@ -33,6 +35,7 @@ class TimetablePage extends StatelessWidget {
   final ValueChanged<int> onWeekChanged;
   final DateTime now;
   final bool desktop;
+  final VoidCallback? onNotifications, onDesktopWidget;
 
   @override
   Widget build(BuildContext context) {
@@ -139,6 +142,23 @@ class TimetablePage extends StatelessWidget {
                           : null,
                       icon: const Icon(Icons.chevron_right_rounded),
                     ),
+                    if (onNotifications != null || onDesktopWidget != null)
+                      PopupMenuButton<VoidCallback>(
+                        tooltip: '课表工具',
+                        onSelected: (action) => action(),
+                        itemBuilder: (_) => [
+                          if (onNotifications case final action?)
+                            PopupMenuItem(
+                              value: action,
+                              child: const Text('上课通知'),
+                            ),
+                          if (onDesktopWidget case final action?)
+                            PopupMenuItem(
+                              value: action,
+                              child: const Text('桌面小组件'),
+                            ),
+                        ],
+                      ),
                   ],
                 ),
               ),

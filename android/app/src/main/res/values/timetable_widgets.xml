@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="study_widget_today">今日课表</string>
+    <string name="study_widget_next">下一节课</string>
+    <color name="timetable_widget_surface">#E1F1EB</color>
+    <color name="timetable_widget_primary">#152B25</color>
+    <color name="timetable_widget_secondary">#345E51</color>
+</resources>

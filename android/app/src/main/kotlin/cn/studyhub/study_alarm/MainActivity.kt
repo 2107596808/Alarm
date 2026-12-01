@@ -2,7 +2,9 @@ package cn.studyhub.study_alarm
 
 import android.Manifest
 import android.app.Activity
+import android.appwidget.AppWidgetManager
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -13,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
@@ -37,6 +40,8 @@ class MainActivity : FlutterActivity() {
     private val backupInputLimit = 32 * 1024 * 1024
     private var pendingDocument: DocumentRequest? = null
     @Volatile private var pickedDocuments = emptyMap<String, Uri>()
+    private var remindersChannel: MethodChannel? = null
+    private var openTimetable = false
 
     private class DocumentRequest(
         val result: MethodChannel.Result,
@@ -46,7 +51,17 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         StudyBackgroundSync.appOpened()
+        openTimetable = intent?.action == StudyReminderSchedule.timetableAction
         super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == StudyReminderSchedule.timetableAction) {
+            openTimetable = true
+            remindersChannel?.invokeMethod("openTimetable", null)
+        }
     }
 
     override fun onPause() {
@@ -95,6 +110,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "study_alarm/reminders")
+            .also { remindersChannel = it }
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "schedule" -> try {
@@ -111,6 +127,31 @@ class MainActivity : FlutterActivity() {
                             notificationResult = result
                             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationRequestCode)
                         }
+                    }
+                    "takeTimetableLaunch" -> {
+                        result.success(openTimetable)
+                        openTimetable = false
+                    }
+                    "exactAlarmAllowed" -> result.success(StudyReminderSchedule.exactAllowed(this))
+                    "openExactAlarmSettings" -> try {
+                        if (Build.VERSION.SDK_INT >= 31 && !StudyReminderSchedule.exactAllowed(this)) {
+                            startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+                        }
+                        result.success(null)
+                    } catch (_: ActivityNotFoundException) {
+                        result.error("REMINDERS", "Alarm permission settings unavailable", null)
+                    }
+                    "pinWidget" -> {
+                        val widgets = AppWidgetManager.getInstance(this)
+                        val provider = when (call.arguments) {
+                            "today" -> StudyWidget::class.java
+                            "next" -> NextClassWidget::class.java
+                            else -> null
+                        }
+                        result.success(
+                            provider != null && Build.VERSION.SDK_INT >= 26 && widgets.isRequestPinAppWidgetSupported &&
+                                widgets.requestPinAppWidget(ComponentName(this, provider), null, null),
+                        )
                     }
                     else -> result.notImplemented()
                 }
@@ -362,6 +403,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         StudyBackgroundSync.appClosed()
+        remindersChannel = null
         notificationResult?.success(false)
         notificationResult = null
         microphoneResult?.success(false)

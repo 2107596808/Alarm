@@ -10,6 +10,7 @@ import 'package:study_alarm/android_background_sync.dart';
 import 'package:study_alarm/answer.dart';
 import 'package:study_alarm/full_backup.dart';
 import 'package:study_alarm/materials.dart';
+import 'package:study_alarm/lesson_agenda.dart';
 import 'package:study_alarm/math_text.dart';
 import 'package:study_alarm/study.dart';
 import 'package:study_alarm/study_exports.dart';
@@ -211,6 +212,142 @@ void main() {
     );
     expect(withoutQuiet, hasLength(2));
     expect(planReminders(snapshot, const ReminderPreferences(), now), isEmpty);
+  });
+
+  test('上课通知按北京时间排程，独立开关且调课后换标识', () {
+    const lesson = Lesson(
+      sourceId: 'old',
+      courseId: 'math',
+      title: '高等数学',
+      date: '2026-12-01',
+      periods: [1, 2],
+      room: '教4-203',
+      teacher: '',
+    );
+    final data = StudyData()
+      ..timetable = const Timetable('2026-2027-1', '第一学期', 1, {
+        1: WeekSchedule(['2026-12-01'], [lesson]),
+      });
+    final events = planReminders(
+      data,
+      const ReminderPreferences(classLeadMinutes: 10, quiet: false),
+      now,
+    );
+    expect(events.single.course, isTrue);
+    expect(
+      DateTime.fromMillisecondsSinceEpoch(events.single.when, isUtc: true),
+      DateTime.utc(2026, 12, 1, 0, 20),
+    );
+    expect(events.single.title, '高等数学 · 08:30 · 教4-203');
+    expect(planReminders(data, const ReminderPreferences(), now), isEmpty);
+
+    final moved = planReminders(
+      StudyData()
+        ..timetable = const Timetable('2026-2027-1', '第一学期', 1, {
+          1: WeekSchedule(
+            ['2026-12-01'],
+            [
+              Lesson(
+                sourceId: 'new',
+                courseId: 'math',
+                title: '高等数学',
+                date: '2026-12-01',
+                periods: [3],
+                room: '教4-203',
+                teacher: '',
+              ),
+            ],
+          ),
+        }),
+      const ReminderPreferences(classLeadMinutes: 10, quiet: false),
+      now,
+    );
+    expect(moved.single.id, isNot(events.single.id));
+    expect(
+      moved.single.when,
+      DateTime.utc(2026, 12, 1, 2, 15).millisecondsSinceEpoch,
+    );
+    final payload = jsonDecode(
+      androidReminderPayload(
+        data,
+        const ReminderPreferences(classLeadMinutes: 10, quiet: false),
+        now,
+      ),
+    ) as Map<String, dynamic>;
+    expect(payload['days'], ['2026-12-01']);
+    expect(payload['lessons'], hasLength(1));
+    expect(payload['events'].single['course'], isTrue);
+  });
+
+  test('课表小组件区分上课中、下一节、无课与尚未同步', () {
+    const lesson = Lesson(
+      sourceId: 'english',
+      courseId: 'english',
+      title: '大学英语',
+      date: '2026-12-01',
+      periods: [3],
+      room: '教2-214',
+      teacher: '',
+    );
+    final agenda = LessonAgenda(
+      const Timetable('2026-2027-1', '第一学期', 1, {
+        1: WeekSchedule(['2026-12-01'], [lesson, lesson]),
+      }),
+      now,
+    );
+    expect(agenda.occurrences, hasLength(1));
+    expect(windowsTimetableWidget(agenda, now)['focus'], contains('下一节'));
+    final classDay = DateTime.utc(2026, 12, 1, 2);
+    final sameDay = LessonAgenda(
+      const Timetable('2026-2027-1', '第一学期', 1, {
+        1: WeekSchedule(['2026-12-01'], [lesson]),
+      }),
+      classDay,
+    );
+    expect(sameDay.today(classDay), hasLength(1));
+    expect(sameDay.nextChange(classDay), DateTime.utc(2026, 12, 1, 2, 25));
+    expect(
+      windowsTimetableWidget(sameDay, classDay)['lessons'],
+      contains('教2-214'),
+    );
+    expect(
+      windowsTimetableWidget(agenda, DateTime.utc(2026, 12, 1, 2, 40))['focus'],
+      contains('上课中'),
+    );
+    final later = DateTime.utc(2026, 12, 2, 16);
+    expect(
+      windowsTimetableWidget(
+        LessonAgenda(
+          const Timetable('2026-2027-1', '第一学期', 1, {
+            1: WeekSchedule(['2026-12-01', '2026-12-03'], []),
+          }),
+          later,
+        ),
+        later,
+      )['lessons'],
+      '今天没有课程',
+    );
+    expect(
+      windowsTimetableWidget(LessonAgenda(null, now), now)['lessons'],
+      '今日课表尚未同步',
+    );
+    expect(
+      nextChinaDay(DateTime.utc(2026, 12, 1, 18)),
+      DateTime.utc(2026, 12, 2, 16),
+    );
+  });
+
+  test('旧提醒配置保留默认值并序列化新的上课提前量', () {
+    final old = ReminderPreferences.fromJson(const {
+      'enabled': true,
+      'leadHours': 10,
+    });
+    expect(old.classLeadMinutes, 0);
+    expect(old.sendsNotifications, isTrue);
+    const saved = ReminderPreferences(classLeadMinutes: 15);
+    final restored = ReminderPreferences.fromJson(saved.toJson());
+    expect(restored.classLeadMinutes, 15);
+    expect(restored.sendsNotifications, isTrue);
   });
 
   test('AI 用量隔离未知 token，暂停超过上限后的新请求并路由模型', () async {
