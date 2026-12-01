@@ -130,31 +130,24 @@ internal object TimetableWidgets {
     ): RemoteViews = RemoteViews(context.packageName, R.layout.study_widget).apply {
         val fontScale = context.resources.configuration.fontScale.coerceAtLeast(1f)
         val compact = height < 155f * fontScale
-        val remaining = today.count { it.optLong("end") > now }
+        val remaining = today.filter { it.optLong("end") > now }
         setTextViewText(R.id.study_widget_date, format(now, "dd"))
         setTextViewText(R.id.study_widget_weekday, format(now, "M月 · EEE"))
         setTextViewText(R.id.study_widget_status, when {
             today.isEmpty() -> ""
-            remaining == 0 -> "今日已上完"
-            else -> "剩余 $remaining 门课"
+            remaining.isEmpty() -> "今日已上完"
+            else -> "剩余 ${remaining.size} 门课"
         })
         if (compact) setTextViewTextSize(R.id.study_widget_date, TypedValue.COMPLEX_UNIT_SP, 26f)
 
         val headerHeight = (if (compact) 29 else 37) * fontScale + 19
         val rowHeight = (if (compact) 28 else 44) * fontScale + 13
-        val roomCount = ((height - headerHeight) / rowHeight).toInt().coerceIn(1, 6)
-        val limit = if (today.size > roomCount) {
-            ((height - headerHeight - 15 * fontScale) / rowHeight).toInt().coerceIn(1, 6)
-        } else {
-            roomCount
-        }
-        val offset = if (remaining > 0 && today.size > limit) {
-            today.indexOfFirst { it.optLong("end") > now }.coerceAtMost(today.size - limit)
-        } else {
-            0
-        }
+        val roomCount = ((height - headerHeight) / rowHeight).toInt().coerceIn(1, 2)
+        val limit = if (remaining.size > roomCount) {
+            ((height - headerHeight - 15 * fontScale) / rowHeight).toInt().coerceIn(1, 2)
+        } else roomCount
         removeAllViews(R.id.study_widget_rows)
-        today.drop(offset).take(limit).forEach { item ->
+        remaining.take(limit).forEach { item ->
             val time = item.optString("time")
             val label = if (item.optLong("start") <= now && item.optLong("end") > now) {
                 "${time.substringBefore('–')}\n上课中"
@@ -167,7 +160,8 @@ internal object TimetableWidgets {
         }
         val footer = when {
             today.isEmpty() -> if (knownToday) "今天没有课程" else "同步课表后显示课程"
-            today.size > limit -> "另有 ${today.size - limit} 门课 · 点按查看"
+            remaining.isEmpty() -> "今天的课程已全部结束"
+            remaining.size > limit -> "另有 ${remaining.size - limit} 门课 · 点按查看"
             else -> ""
         }
         setTextViewText(R.id.study_widget_footer, footer)
