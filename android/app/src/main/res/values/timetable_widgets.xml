@@ -2,7 +2,16 @@
 <resources>
     <string name="study_widget_today">今日课表</string>
     <string name="study_widget_next">下一节课</string>
-    <color name="timetable_widget_surface">#E1F1EB</color>
-    <color name="timetable_widget_primary">#152B25</color>
-    <color name="timetable_widget_secondary">#345E51</color>
+    <color name="timetable_widget_surface">#FAFCFB</color>
+    <color name="timetable_widget_primary">#182421</color>
+    <color name="timetable_widget_secondary">#50635D</color>
+    <color name="timetable_widget_mint">#E5F1EA</color>
+    <color name="timetable_widget_on_mint">#216D54</color>
+    <color name="timetable_widget_lilac">#EFEDF8</color>
+    <color name="timetable_widget_on_lilac">#584BA2</color>
+    <color name="timetable_widget_apricot">#F8EFE3</color>
+    <color name="timetable_widget_on_apricot">#8F4C1F</color>
+    <color name="timetable_widget_blue">#E8F0FA</color>
+    <color name="timetable_widget_on_blue">#365D91</color>
+    <dimen name="timetable_widget_corner">24dp</dimen>
 </resources>

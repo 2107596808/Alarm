@@ -148,10 +148,17 @@ class MainActivity : FlutterActivity() {
                             "next" -> NextClassWidget::class.java
                             else -> null
                         }
-                        result.success(
-                            provider != null && Build.VERSION.SDK_INT >= 26 && widgets.isRequestPinAppWidgetSupported &&
-                                widgets.requestPinAppWidget(ComponentName(this, provider), null, null),
-                        )
+                        val pinned = if (provider != null && Build.VERSION.SDK_INT >= 26 && widgets.isRequestPinAppWidgetSupported) {
+                            val preview = Bundle().apply {
+                                putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, TimetableWidgets.preview(
+                                    this@MainActivity, provider == NextClassWidget::class.java,
+                                ))
+                            }
+                            try {
+                                widgets.requestPinAppWidget(ComponentName(this, provider), preview, null)
+                            } catch (_: IllegalStateException) { false }
+                        } else { false }
+                        result.success(pinned)
                     }
                     else -> result.notImplemented()
                 }

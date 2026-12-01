@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="timetable_widget_surface">#193831</color>
-    <color name="timetable_widget_primary">#E7FAF3</color>
-    <color name="timetable_widget_secondary">#A4D3C3</color>
+    <color name="timetable_widget_surface">#17211F</color>
+    <color name="timetable_widget_primary">#E8F2ED</color>
+    <color name="timetable_widget_secondary">#B3C6BE</color>
+    <color name="timetable_widget_mint">#223C33</color>
+    <color name="timetable_widget_on_mint">#9AD6BB</color>
+    <color name="timetable_widget_lilac">#333049</color>
+    <color name="timetable_widget_on_lilac">#CCBFFF</color>
+    <color name="timetable_widget_apricot">#402E22</color>
+    <color name="timetable_widget_on_apricot">#F1BC92</color>
+    <color name="timetable_widget_blue">#27374D</color>
+    <color name="timetable_widget_on_blue">#A9C9F5</color>
 </resources>
