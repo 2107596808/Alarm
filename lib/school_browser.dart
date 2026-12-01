@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:html/parser.dart' as html;
 import 'package:path_provider/path_provider.dart';
 
 import 'ai_governance.dart';
@@ -52,6 +53,7 @@ class SchoolBrowser extends StatefulWidget {
     this.courseTitle,
     this.chapterTitle,
     this.targetQuizKey,
+    this.knownChaoxingQuizKeys = const {},
     this.readPublishedAnswers = false,
     this.preferWorksheet = false,
     this.onBrowserCreated,
@@ -68,6 +70,7 @@ class SchoolBrowser extends StatefulWidget {
   final String? courseTitle;
   final String? chapterTitle;
   final String? targetQuizKey;
+  final Set<String> knownChaoxingQuizKeys;
   final bool readPublishedAnswers;
   final bool preferWorksheet;
   final ValueChanged<InAppWebViewController>? onBrowserCreated;
@@ -178,6 +181,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   static const _classvivaAttempt = '/mod/quiz/attempt.php';
   static const _classvivaSummary = '/mod/quiz/summary.php';
   static const _classvivaProcess = '/mod/quiz/processattempt.php';
+  static const _classvivaQuotaPages = {
+    '/mod/quiz/view.php',
+    _classvivaAttempt,
+    _classvivaSummary,
+    '/mod/quiz/review.php',
+  };
   static const _questionReadTimeout = Duration(seconds: 10);
   static const _unipusWorksheetTimeout = Duration(seconds: 35);
   late final _unipusUnit = widget.site == Site.unipus
@@ -218,6 +227,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   Uri? classvivaDraftPage;
   final classvivaDrafts = <String, DraftAnswer>{};
   List<_ClassvivaEdit> classvivaEdits = [];
+  QuizAttempts? _classvivaAttempts;
   bool loading = true;
   bool busy = false;
   bool selectedCard = false;
@@ -1134,7 +1144,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     }
     if (arguments['operation'] == 'image' ||
         arguments['operation'] == 'inspectAssignmentImage' ||
-        arguments['operation'] == 'mediaBlob') {
+        arguments['operation'] == 'mediaBlob' ||
+        arguments['operation'] == 'quizAttempts') {
       return parseWebValue(
         (await browser.callAsyncJavaScript(
           functionBody: 'return await ($script)($payload);',
@@ -1660,6 +1671,30 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     }
   }
 
+  bool _showsClassvivaAttempts(Uri? page) =>
+      _isClassvivaPage(page) && _classvivaQuotaPages.contains(page?.path);
+
+  Future<void> _readClassvivaAttempts(
+    InAppWebViewController browser,
+    Uri? page,
+  ) async {
+    if (page != currentPage || !_showsClassvivaAttempts(page)) return;
+    final generation = pageGeneration;
+    try {
+      final markup = await _operate(browser, {
+        'operation': 'quizAttempts',
+      }).timeout(_questionReadTimeout);
+      if (!mounted || generation != pageGeneration || page != currentPage) {
+        return;
+      }
+      if (markup is! String) return;
+      if (html.parseFragment(markup).querySelector('[role=main]')
+          case final main?) {
+        setState(() => _classvivaAttempts = parseClassvivaAttempts(main));
+      }
+    } catch (_) {}
+  }
+
   Future<void> _startClassvivaQuiz() async {
     final browser = controller;
     if (browser == null || busy || _classvivaLanding == null) return;
@@ -1971,11 +2006,90 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   Future<void> _showWorksheetResult(_WorksheetSubmission flow) async {
     if (!mounted) return;
     setState(() => _worksheetSubmission = flow);
-    if (flow.page?.published case final published?) {
+    final page = flow.page;
+    if (page == null) return;
+    if (page.published case final published?) {
       try {
         await _rememberPublishedReview(published);
+        if (controller case final browser?
+            when page.phase == WorksheetPhase.review &&
+                published.questions.isEmpty) {
+          unawaited(_waitForPublishedWorksheetReview(browser, flow, page));
+        }
       } catch (_) {
         feedback('已读取批阅结果。公布答案暂未缓存。');
+      }
+    }
+  }
+
+  Future<void> _waitForPublishedWorksheetReview(
+    InAppWebViewController browser,
+    _WorksheetSubmission flow,
+    WorksheetFlowPage page,
+  ) async {
+    for (final delay in [350, 700, 1400, 2800]) {
+      await Future<void>.delayed(Duration(milliseconds: delay));
+      if (!mounted ||
+          _worksheetSubmission != flow ||
+          !identical(flow.page, page) ||
+          flow.waiting ||
+          loading) {
+        return;
+      }
+      try {
+        final published = await _saveLiveWorksheetReview(browser, page);
+        if (published == null || published.questions.isNotEmpty) return;
+      } catch (_) {
+        return;
+      }
+    }
+  }
+
+  Future<PublishedReview?> _saveLiveWorksheetReview(
+    InAppWebViewController browser,
+    WorksheetFlowPage page,
+  ) async {
+    final quiz = page.quiz;
+    if (quiz == null ||
+        (page.phase != WorksheetPhase.review &&
+            page.phase != WorksheetPhase.redoConfirm)) {
+      return null;
+    }
+    final generation = pageGeneration;
+    final live = WorksheetFlowPage.fromWeb(
+      await _worksheetFlow(browser, page: page, quizKey: quiz.key),
+    );
+    if (!mounted ||
+        generation != pageGeneration ||
+        live?.quiz != quiz ||
+        live?.phase != page.phase) {
+      return null;
+    }
+    final published = live?.published;
+    await _rememberPublishedReview(published);
+    return published;
+  }
+
+  Future<void> _saveDisplayedReview(_WorksheetSubmission flow) async {
+    final browser = controller;
+    final page = flow.page;
+    if (browser == null || page == null || flow.waiting) return;
+    setState(() => flow.waitingMessage = '正在读取原站公布答案…');
+    try {
+      final published = await _saveLiveWorksheetReview(browser, page);
+      if (!mounted || _worksheetSubmission != flow) return;
+      final count =
+          (published?.blankCount ?? 0) + (published?.choiceCount ?? 0);
+      feedback(
+        count > 0
+            ? '已在本机保存 $count 项原站公布答案。'
+            : '当前批阅页暂未读取到可匹配的公布答案。可打开原站的作答记录核对。',
+      );
+    } catch (_) {
+      if (mounted) feedback('暂时无法读取或保存批阅答案，请重试。');
+    } finally {
+      if (mounted && _worksheetSubmission == flow) {
+        setState(() => flow.waitingMessage = null);
       }
     }
   }
@@ -2144,6 +2258,16 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         }
       }
       if (action != null) {
+        if (chaoxing &&
+            (action == WorksheetAction.redo ||
+                action == WorksheetAction.confirm && redoConfirmation)) {
+          try {
+            await _saveLiveWorksheetReview(browser, before);
+          } catch (_) {
+            if (active()) feedback('暂未保存公布答案，可返回批阅后再点「获取答案」。');
+          }
+          if (!active()) return;
+        }
         if (before.quiz case final quiz?
             when action == WorksheetAction.confirm && redoConfirmation) {
           flow.redo = _ChaoxingRedo(quiz.key, quiz.slot, quiz.instance);
@@ -2806,13 +2930,35 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 page.path == '/ananas/modules/work/index.html'));
   }
 
+  bool _isChaoxingHistory(Uri? page) =>
+      widget.site == Site.chaoxing &&
+      page != null &&
+      Site.chaoxing.permits(page) &&
+      page.path == '/mooc-ans/work/record-list';
+
+  Future<String?> _historyQuizKey() async {
+    final page = currentPage;
+    if (page == null || !_isChaoxingHistory(page)) return null;
+    final known = await _publishedReviews.load();
+    if (!mounted || currentPage != page) return null;
+    return chaoxingHistoryQuizKey(page, [
+      ?widget.targetQuizKey,
+      ...known.keys,
+      ...widget.knownChaoxingQuizKeys,
+    ]);
+  }
+
   Future<void> _watchChaoxingReviews(InAppWebViewController browser) async {
     if (!mounted || !_watchesChaoxingReviews) return;
     try {
+      final generation = pageGeneration;
+      final historyKey = await _historyQuizKey();
+      if (!mounted || generation != pageGeneration) return;
       await _operate(browser, {
         'operation': 'watchReview',
         'reviewToken': _reviewToken,
         'targetQuizKey': ?widget.targetQuizKey,
+        'historyQuizKey': ?historyKey,
       }, currentPage: true);
     } catch (_) {}
   }
@@ -2976,7 +3122,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       allowLetterMatch: true,
     );
     if (preview.answers.isEmpty) {
-      feedback('本机还没有与当前未答题匹配的公布答案，请先查看超星批阅结果。');
+      feedback(
+        saved[sheet.quizKey]?.questions.isNotEmpty == true
+            ? '本机已保存这份测验的公布答案，当前空白题没有匹配项。'
+            : '本机尚未保存这份测验的公布答案。请从超星「查看作答记录」打开已出正确答案的那次批阅，再点「获取答案」。',
+      );
       return;
     }
     await _applyPreview(
@@ -3014,8 +3164,16 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         await _publishedWorksheetAnswers(browser, sheet);
         return;
       }
+      final historyKey = await _historyQuizKey();
+      if (!mounted || generation != pageGeneration) return;
+      final historical = _isChaoxingHistory(this.currentPage);
+      if (historical && historyKey == null) {
+        feedback('暂无法确认这份历史批阅对应的测验。请同步超星课程目录后重试。');
+        return;
+      }
       final result = await _operate(browser, {
         'operation': 'review',
+        'historyQuizKey': ?historyKey,
       }, currentPage: currentPage);
       final reviews = [
         if (result is List)
@@ -3024,7 +3182,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               review,
       ];
       if (reviews.isEmpty) {
-        feedback('尚未读到对应的章节测验。请打开该测验所在的章节标签，等待题目或批阅结果加载后重试。');
+        feedback(
+          historical
+              ? '这次作答暂未读到公布答案。请等批阅结果加载后再试。'
+              : '尚未读到对应的章节测验。请打开该测验所在的章节标签，等待题目或批阅结果加载后重试。',
+        );
         return;
       }
       final graded = reviews.where(
@@ -4294,6 +4456,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             onPressed: run(secondary.$1),
             child: Text(secondary.$2),
           ),
+        if (widget.site == Site.chaoxing &&
+            page?.phase == WorksheetPhase.review &&
+            page?.quiz != null)
+          OutlinedButton(
+            onPressed: ready ? () => _saveDisplayedReview(flow) : null,
+            child: const Text('获取答案'),
+          ),
         if (classvivaForbidden) ...[
           TextButton(
             onPressed: classvivaReturnPage == null
@@ -4848,6 +5017,16 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
                 child: _chapterVideoPanel(overview: false),
               ),
+            if (_showsClassvivaAttempts(currentPage) &&
+                !loading &&
+                !classvivaSaveForbidden)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                  child: StudyTag(_classvivaAttempts?.label ?? '剩余作答次数待确认'),
+                ),
+              ),
             if (_chapterTasks case final tasks?
                 when !_chapterVideoOverview && !_viewingChapterVideo)
               Align(
@@ -5004,6 +5183,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                               }
                               chapterStatus = null;
                               _classvivaLanding = null;
+                              _classvivaAttempts = null;
                             });
                             if (_worksheetSubmission == null) {
                               unawaited(_openUnipusTask(browser, url));
@@ -5040,6 +5220,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                             });
                           }
                           if (classvivaSaveForbidden) return;
+                          unawaited(
+                            _readClassvivaAttempts(browser, url?.uriValue),
+                          );
                           await _watchChaoxingReviews(browser);
                           if (url != null && widget.site.permits(url)) {
                             unawaited(

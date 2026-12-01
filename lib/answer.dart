@@ -80,6 +80,7 @@ class Blank {
     this.quizKey = '',
     this.questionId = '',
     this.questionSignature = '',
+    this.questionStemSignature = '',
     this.existing = '',
     this.kind = 'blank',
     this.options = const [],
@@ -105,6 +106,7 @@ class Blank {
   final String quizKey;
   final String questionId;
   final String questionSignature;
+  final String questionStemSignature;
   final String existing;
   final String kind;
   final List<ChoiceOption> options;
@@ -148,6 +150,7 @@ class Blank {
         quizKey: data['quizKey'] as String? ?? '',
         questionId: data['questionId'] as String? ?? '',
         questionSignature: data['questionSignature'] as String? ?? '',
+        questionStemSignature: data['questionStemSignature'] as String? ?? '',
         existing: data['existing'] as String? ?? '',
         kind: switch (data['kind']) {
           'essay' => 'essay',

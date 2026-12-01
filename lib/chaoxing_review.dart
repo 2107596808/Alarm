@@ -4,22 +4,58 @@ import 'dart:math';
 
 import 'answer.dart';
 import 'chapter_progress.dart';
+import 'study.dart';
 
 bool _validQuizKey(String value) =>
     RegExp(r'^\d{1,20}(?::\d{1,20}){2}:(?:\d{1,20}|[0-9a-f]{32})$')
         .hasMatch(value);
 
+String? chaoxingWorkQuizKey(Work work) {
+  final course = work.url?.queryParameters['courseId'];
+  final ids = work.id.split(':');
+  if (work.site != Site.chaoxing || course == null || ids.length < 3) {
+    return null;
+  }
+  final key = '$course:${ids.take(3).join(':')}';
+  return _validQuizKey(key) ? key : null;
+}
+
+String? chaoxingHistoryQuizKey(Uri page, Iterable<String> knownKeys) {
+  if (!Site.chaoxing.permits(page) ||
+      page.path != '/mooc-ans/work/record-list') {
+    return null;
+  }
+  final params = page.queryParametersAll;
+  final course = params['courseId']?.singleOrNull;
+  final clazz = params['classId']?.singleOrNull;
+  final work = params['workId']?.singleOrNull;
+  final matching = knownKeys.toSet().where((key) {
+    if (!_validQuizKey(key)) return false;
+    final ids = key.split(':');
+    return ids[0] == course && ids[1] == clazz && ids[3] == work;
+  });
+  return matching.singleOrNull;
+}
+
 class PublishedQuestion {
-  const PublishedQuestion(this.id, this.signature, this.answers, {this.choice});
+  const PublishedQuestion(
+    this.id,
+    this.signature,
+    this.answers, {
+    this.choice,
+    this.stemSignature = '',
+  });
 
   final String id;
   final String signature;
+  final String stemSignature;
   final Map<int, List<String>> answers;
   final PublishedChoice? choice;
 
   Map<String, Object?> toJson() => {
     'questionId': id,
     'questionSignature': signature,
+    if (stemSignature.isNotEmpty) 'questionStemSignature': stemSignature,
     'answers': [
       for (final entry in answers.entries)
         {'number': entry.key, 'values': entry.value},
@@ -30,6 +66,7 @@ class PublishedQuestion {
   static PublishedQuestion? fromJson(Map data) {
     final id = data['questionId'];
     final signature = data['questionSignature'];
+    final stemSignature = data['questionStemSignature'];
     final rows = data['answers'];
     if (id is! String ||
         !RegExp(r'^\d{1,20}$').hasMatch(id) ||
@@ -64,8 +101,23 @@ class PublishedQuestion {
         : null;
     return answers.isEmpty && choice == null
         ? null
-        : PublishedQuestion(id, signature, answers, choice: choice);
+        : PublishedQuestion(
+            id,
+            signature,
+            answers,
+            choice: choice,
+            stemSignature:
+                stemSignature is String &&
+                    RegExp(r'^[0-9a-f]{8}$').hasMatch(stemSignature)
+                ? stemSignature
+                : '',
+          );
   }
+
+  bool matchesStem(String raw, String normalized) =>
+      stemSignature.isNotEmpty && normalized.isNotEmpty
+      ? stemSignature == normalized
+      : signature == raw;
 }
 
 class PublishedChoice {
@@ -201,11 +253,17 @@ class PublishedReviewLibrary {
         for (final question in review.questions) {
           final older = questions[question.id];
           questions[question.id] =
-              older != null && older.signature == question.signature
-              ? PublishedQuestion(question.id, question.signature, {
-                  ...older.answers,
-                  ...question.answers,
-                }, choice: question.choice ?? older.choice)
+              older != null &&
+                  older.matchesStem(question.signature, question.stemSignature)
+              ? PublishedQuestion(
+                  question.id,
+                  question.signature,
+                  {...older.answers, ...question.answers},
+                  choice: question.choice ?? older.choice,
+                  stemSignature: question.stemSignature.isEmpty
+                      ? older.stemSignature
+                      : question.stemSignature,
+                )
               : question;
         }
         final attempts = [
@@ -262,13 +320,33 @@ AnswerPreview publishedAnswers(
   final drafts = <DraftAnswer>[];
   final skipped = <Blank, String>{};
   for (final blank in blanks) {
-    final question = reviews[blank.quizKey]?.questions
+    final questions = reviews[blank.quizKey]?.questions ?? const [];
+    var question = questions
         .where(
           (question) =>
               question.id == blank.questionId &&
-              question.signature == blank.questionSignature,
+              question.matchesStem(
+                blank.questionSignature,
+                blank.questionStemSignature,
+              ),
         )
         .firstOrNull;
+    if (question == null &&
+        blank.questionStemSignature.isNotEmpty &&
+        !blanks.any(
+          (other) =>
+              other.quizKey == blank.quizKey &&
+              other.questionStemSignature == blank.questionStemSignature &&
+              other.questionKey != blank.questionKey,
+        )) {
+      final matches = questions
+          .where(
+            (question) => question.stemSignature == blank.questionStemSignature,
+          )
+          .take(2)
+          .toList();
+      if (matches.length == 1) question = matches.single;
+    }
     if (blank.isChoice) {
       final choice = question?.choice;
       if (choice == null) continue;

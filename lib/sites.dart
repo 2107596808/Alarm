@@ -471,6 +471,89 @@ Grade? _inlineGrade(String text) {
       : null;
 }
 
+final _classvivaAttemptNumber = RegExp(
+  r'^(?:(?:试答|作答|尝试|attempt)\s*#?\s*|第\s*)?(\d+)(?:\s*次(?:作答|试答|尝试)?)?$',
+  caseSensitive: false,
+);
+
+QuizAttempts? parseClassvivaAttempts(Element main) {
+  final info = main.querySelectorAll('.quizinfo').map(elementText).join(' ');
+  final messages = main
+      .querySelectorAll('.quizattempt, .quizinfo')
+      .map(elementText)
+      .join(' ');
+  if (RegExp(
+    r'no more attempts are allowed\b|不(?:再)?允许(?:更多|再次)(?:试答|作答|尝试)|(?:试答|作答|尝试)次数已用完',
+    caseSensitive: false,
+  ).hasMatch(messages)) {
+    return const QuizAttempts(0);
+  }
+  final remaining = RegExp(
+    r'(?:剩余(?:可)?(?:试答|作答|答题|尝试)?次数\s*[:：]?|remaining attempts\s*[:：]|attempts remaining\s*[:：])\s*(?:(\d+)|(不限(?:制)?|unlimited\b))',
+    caseSensitive: false,
+  ).firstMatch(messages);
+  if (remaining != null) {
+    if (remaining[2] != null) return const QuizAttempts.unlimited();
+    return QuizAttempts.fromJson(int.tryParse(remaining[1]!));
+  }
+  final allowed = RegExp(
+    r'(?:允许(?:的)?(?:试答|作答|答题|尝试)次数|attempts allowed)\s*[:：]\s*(?:(\d+)|(不限(?:制)?|unlimited\b))',
+    caseSensitive: false,
+  ).firstMatch(info);
+  if (allowed == null) return null;
+  if (allowed[2] != null) return const QuizAttempts.unlimited();
+  final limit = int.tryParse(allowed[1]!);
+  if (limit == null || limit == 0) return null;
+
+  final table = main.querySelector('table.quizattemptsummary');
+  final cards = main.querySelectorAll('ul.list-unstyled > li > .card');
+  final numbers = <int>{};
+  for (final card in cards) {
+    final number = _classvivaAttemptNumber.firstMatch(
+      elementText(card.querySelector('.card-header .card-title')),
+    )?[1];
+    if (int.tryParse(number ?? '') case final value? when value > 0) {
+      numbers.add(value);
+    }
+  }
+  for (final row in table?.querySelectorAll('tbody > tr') ?? <Element>[]) {
+    final cells = row.children.where((cell) => cell.localName == 'td');
+    final number = _classvivaAttemptNumber.firstMatch(
+      elementText(cells.firstOrNull),
+    )?[1];
+    if (int.tryParse(number ?? '') case final value? when value > 0) {
+      numbers.add(value);
+    } else if (limit == 1 &&
+        RegExp(
+          r'^(?:finished|in progress|never submitted|overdue|完成|已完成|进行中|从未提交|逾期)(?:\b|\s|$)',
+          caseSensitive: false,
+        ).hasMatch(elementText(cells.firstOrNull))) {
+      return const QuizAttempts(0);
+    }
+  }
+  if (numbers.isNotEmpty) {
+    return QuizAttempts((limit - numbers.length).clamp(0, limit));
+  }
+  final start = main.querySelector(
+    'form[action*="/mod/quiz/startattempt.php"]',
+  );
+  final button = start?.querySelector('button, input[type=submit]');
+  final label = button?.localName == 'input'
+      ? clean(button?.attributes['value'])
+      : elementText(button);
+  final initial = RegExp(
+    r'^(?:attempt quiz(?: now)?|start attempt|开始(?:测验|作答|试答|答题)|试答测验|现在试答测验)$',
+    caseSensitive: false,
+  ).hasMatch(label);
+  return initial &&
+          main.querySelector(
+                'a[href*="/mod/quiz/review.php"], .quizgradefeedback',
+              ) ==
+              null
+      ? QuizAttempts(limit)
+      : null;
+}
+
 Work parseClassvivaQuiz(Document document, Work item) {
   if (document.body?.id == 'page-login-index') {
     throw const SiteProblem('请登录 Classviva 后同步。', login: true);
@@ -525,6 +608,7 @@ Work parseClassvivaQuiz(Document document, Work item) {
     due: deadlineFrom(document.body) ?? item.due,
     score: grade?.score,
     maximum: grade?.maximum,
+    quizAttempts: parseClassvivaAttempts(main),
     state: submitted
         ? WorkState.submitted
         : resume

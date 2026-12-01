@@ -64,6 +64,23 @@ enum WorkGradeStatus {
   final String label;
 }
 
+class QuizAttempts {
+  const QuizAttempts(int count) : remaining = count;
+  const QuizAttempts.unlimited() : remaining = null;
+
+  final int? remaining;
+
+  String get label => remaining == null ? '作答次数不限' : '剩余作答次数：$remaining 次';
+
+  Object toJson() => remaining ?? 'unlimited';
+
+  static QuizAttempts? fromJson(Object? value) => switch (value) {
+    int remaining when remaining >= 0 => QuizAttempts(remaining),
+    'unlimited' => const QuizAttempts.unlimited(),
+    _ => null,
+  };
+}
+
 class Work {
   const Work({
     required this.id,
@@ -80,6 +97,7 @@ class Work {
     this.stale = false,
     this.progress,
     this.chapterTasks,
+    this.quizAttempts,
   });
 
   final String id;
@@ -96,6 +114,7 @@ class Work {
   final bool stale;
   final ChapterProgress? progress;
   final ChaoxingChapterTasks? chapterTasks;
+  final QuizAttempts? quizAttempts;
 
   String get key => '${site.name}:$id';
   bool get incomplete =>
@@ -128,6 +147,7 @@ class Work {
     stale: true,
     progress: progress,
     chapterTasks: listing?.chapterTasks ?? chapterTasks,
+    quizAttempts: quizAttempts,
   );
 
   Map<String, dynamic> toJson() => {
@@ -144,6 +164,7 @@ class Work {
     'stale': stale,
     if (progress != null) 'progress': progress!.toJson(),
     if (chapterTasks != null) 'chapterTasks': chapterTasks!.toJson(),
+    if (quizAttempts != null) 'quizAttempts': quizAttempts!.toJson(),
     if (site == Site.classviva || site == Site.unipus) 'url': url?.toString(),
   };
 
@@ -172,6 +193,7 @@ class Work {
     chapterTasks: data['chapterTasks'] is Map
         ? ChaoxingChapterTasks.fromJson(data['chapterTasks'] as Map)
         : null,
+    quizAttempts: QuizAttempts.fromJson(data['quizAttempts']),
   );
 }
 

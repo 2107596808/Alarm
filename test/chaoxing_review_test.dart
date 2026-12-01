@@ -160,6 +160,41 @@ void main() {
     expect(preview.skipped, hasLength(5));
   });
 
+  test('原站批阅和重做使用不同题号时按题干指纹匹配', () {
+    const stemSignature = '8765dcba';
+    final review = PublishedReview(
+      quizKey: '11:22:33:44',
+      title: '课前预习',
+      captured: DateTime.utc(2026, 11, 19),
+      questions: [
+        const PublishedQuestion('99', '1234abcd', {
+          1: ['historic'],
+        }, stemSignature: stemSignature),
+      ],
+    );
+    Blank current(String id) => Blank(
+      'current-blank-$id',
+      '第 1 空',
+      '原题题干',
+      1,
+      1,
+      group: 'current-question-$id',
+      quizKey: review.quizKey,
+      questionId: id,
+      questionSignature: 'abcdef01',
+      questionStemSignature: stemSignature,
+    );
+    final saved = {review.quizKey: review};
+    expect(
+      publishedAnswers([current('100')], saved).answers.single.value,
+      'historic',
+    );
+    expect(
+      publishedAnswers([current('100'), current('101')], saved).answers,
+      isEmpty,
+    );
+  });
+
   test('保留已经正确的可接受词形，修改旧答案前携带原值供写入时核对', () {
     final review = recordedReview();
     final preview = publishedAnswers(

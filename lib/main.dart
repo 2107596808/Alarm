@@ -9,6 +9,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'android_background_sync.dart';
 import 'app_update.dart';
 import 'chaoxing.dart';
+import 'chaoxing_review.dart';
 import 'school_browser.dart';
 import 'school_session.dart';
 import 'school_login.dart';
@@ -762,6 +763,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             courseTitle: courseTitle,
             chapterTitle: chapterTitle,
             targetQuizKey: targetQuizKey,
+            knownChaoxingQuizKeys: site == Site.chaoxing
+                ? data.work.values.map(chaoxingWorkQuizKey).nonNulls.toSet()
+                : const {},
             readPublishedAnswers: readPublishedAnswers,
             preferWorksheet: preferWorksheet,
           ),
@@ -815,17 +819,14 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       }
     }
     final titles = work.course.split(' · ');
-    final identity = work.id.split(':');
-    final courseId = resolved?.queryParameters['courseId'];
     await openSite(
       work.site,
       page: resolved,
       courseTitle: titles.first,
       chapterTitle: titles.skip(1).join(' · '),
       targetQuizKey:
-          work.site == Site.chaoxing && identity.length >= 3 && courseId != null
-          ? '$courseId:${identity[0]}:${identity[1]}:${identity[2]}'
-          : null,
+          chaoxingWorkQuizKey(data.work[work.key] ?? work) ??
+          chaoxingWorkQuizKey(work),
       readPublishedAnswers: readPublishedAnswers && resolved != null,
       preferWorksheet: !readPublishedAnswers && resolved != null,
       refreshTarget: resolved == null ? null : data.work[work.key] ?? work,
@@ -1763,6 +1764,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           Text(data.deadlineLabel(work, now)),
           if (work.score != null && work.maximum != null)
             Text('${work.score}/${work.maximum} 分'),
+          if (work.quizAttempts case final attempts?) StudyTag(attempts.label),
           if (work.stale) const StudyTag('待刷新'),
           if (workSyncExplanation(data, work, now) case final reason?)
             Tooltip(

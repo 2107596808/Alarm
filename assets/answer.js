@@ -1,9 +1,29 @@
-({ operation, site, answers, imageKey, marker, includeFilled = false, targetQuizKey, quizInstance, reviewToken, preferResource = false, skipImageOverlay = false, reportFilled = false, playback, blobRead, fieldIds, flow, videoTask, videoView }, playClip, worksheetFlow) => {
+({ operation, site, answers, imageKey, marker, includeFilled = false, targetQuizKey, historyQuizKey, quizInstance, reviewToken, preferResource = false, skipImageOverlay = false, reportFilled = false, playback, blobRead, fieldIds, flow, videoTask, videoView }, playClip, worksheetFlow) => {
   const schoolHost = document.location.hostname;
   if (document.location.protocol !== "https:") return [];
   if (site === "classviva" && schoolHost !== "classviva.hkust-gz.edu.cn") return [];
   if (site === "chaoxing" && !schoolHost.endsWith(".chaoxing.com")) return [];
   if (site === "unipus" && schoolHost !== "ucontent.unipus.cn") return [];
+
+  if (site === 'classviva' && operation === 'quizAttempts') {
+    const view = '/mod/quiz/view.php';
+    const read = doc => doc.body?.id === 'page-mod-quiz-view'
+      ? doc.querySelector('[role=main]')?.outerHTML ?? null : null;
+    if (location.pathname === view) return read(document);
+    if (!['/mod/quiz/attempt.php', '/mod/quiz/summary.php', '/mod/quiz/review.php']
+      .includes(location.pathname)) return null;
+    const bodyModule = [...(document.body?.classList ?? [])]
+      .find(name => /^cmid-\d+$/.test(name))?.slice(5);
+    const module = new URL(location.href).searchParams.get('cmid') || bodyModule;
+    if (!/^\d{1,20}$/.test(module ?? '') || (bodyModule && bodyModule !== module)) return null;
+    return (async () => {
+      const response = await fetch(`${view}?id=${module}`, {
+        credentials: 'same-origin', cache: 'no-store', redirect: 'error'
+      });
+      if (!response.ok) return null;
+      return read(new DOMParser().parseFromString(await response.text(), 'text/html'));
+    })();
+  }
 
   if (site === 'classviva' && ['quizLanding', 'beginQuiz'].includes(operation)) {
     if (location.pathname !== '/mod/quiz/view.php' ||
@@ -201,12 +221,12 @@
       text || (hasClips ? "[音视频题干]" : "");
   }
 
-  function fingerprint(source) {
+  function fingerprint(source, radix = 36) {
     let hash = 2166136261;
     for (let index = 0; index < source.length; index++) {
       hash = Math.imul(hash ^ source.charCodeAt(index), 16777619);
     }
-    return (hash >>> 0).toString(36);
+    return (hash >>> 0).toString(radix);
   }
 
   function stableImageUrl(image, doc = image.ownerDocument) {
@@ -646,26 +666,36 @@
       question.closest('[id^="question"]')?.id.match(/^question(\d+)$/)?.[1] ||
       question.querySelector('input[name^="answertype"]')?.name.match(/^answertype(\d+)$/)?.[1] ||
       question.getAttribute('data-questionid') ||
+      question.getAttribute('data-question-id') ||
       question.getAttribute("data") || "";
     const titled = question.querySelector('.Zy_TItle');
     const stems = titled ? [titled] : [...question.querySelectorAll(':scope > p')]
       .filter(node => !node.matches('.correctAnswer, .rightAnswer, .standardAnswer, .myAnswer, .analysis'));
     if (!/^\d+$/.test(questionId) || !stems.length) return {};
-    const text = stems.map(stem => {
+    const copies = stems.map(stem => {
       const clone = stem.cloneNode(true);
       clone.querySelectorAll('i.fl, .newZy_TItle, script, style').forEach(node => node.remove());
-      return clone.textContent;
-    }).join(' ').replace(/[（(]\s*\d+(?:\.\d+)?\s*分\s*[）)]/g, "")
-      .replace(/\s+/g, " ").trim();
+      return clone;
+    });
+    const stemText = () => copies.map(clone => clone.textContent).join(' ')
+      .replace(/[（(]\s*\d+(?:\.\d+)?\s*分\s*[）)]/g, '')
+      .replace(/\s+/g, ' ').trim();
+    const text = stemText();
+    for (const copy of copies) {
+      for (const block of copy.querySelectorAll('br, p, div, li, td, th')) {
+        block.before(' ');
+        block.after(' ');
+      }
+    }
     const images = stems.flatMap(stem => [...stem.querySelectorAll('img')])
       .map(image => stableImageUrl(image, question.ownerDocument)).filter(Boolean);
     if (!text && !images.length) return {};
-    let hash = 2166136261;
-    const identity = JSON.stringify([text, images]);
-    for (let index = 0; index < identity.length; index++) {
-      hash = Math.imul(hash ^ identity.charCodeAt(index), 16777619);
-    }
-    return { questionId, questionSignature: (hash >>> 0).toString(16).padStart(8, "0") };
+    const signature = value => fingerprint(JSON.stringify([value, images]), 16).padStart(8, '0');
+    return {
+      questionId,
+      questionSignature: signature(text),
+      questionStemSignature: signature(stemText().normalize('NFC'))
+    };
   }
 
   function blankNumber(number) {
@@ -682,7 +712,7 @@
 
   const correctNodes = '.correctAnswer, .rightAnswer, .standardAnswer';
   const publishedLabel = /^(?:正确答案|参考答案|correct answer)\s*[:：]?\s*/i;
-  const numberedBlank = /^(?:第\s*([一二三四五六七八九十\d]+)\s*空|[（(]\s*(\d{1,3})\s*[)）])\s*[:：]?\s*/;
+  const numberedBlank = /(?:^|[\r\n]+)[^\S\r\n]*(?:第\s*([一二三四五六七八九十\d]+)\s*空\s*[:：]?|[（(]\s*(\d{1,3})\s*[)）]\s*[:：]?)[^\S\r\n]*/g;
 
   function publishedText(node) {
     return (node.innerText || '').replace(/\s+/g, ' ').trim();
@@ -695,17 +725,24 @@
   }
 
   function publishedFill(question, nodes, single) {
-    const rows = nodes.flatMap(node => {
-      const text = publishedText(node).replace(publishedLabel, '');
-      const match = text.match(numberedBlank);
-      if (!match) return [];
-      const number = blankNumber(match[1] || match[2]);
-      const value = text.slice(match[0].length).trim();
-      return number >= 1 && number <= 100 && value ? [{number, value}] : [];
+    const wrappers = [...question.querySelectorAll('.correctAnswerBx')].filter(node =>
+      visible(node) && !node.closest('.myAnswer, .myAnswerBx, .analysis, .analysisBx, [hidden], [aria-hidden=true]') &&
+      !node.querySelector(`${correctNodes}, [hidden], [aria-hidden=true]`));
+    const sources = [...nodes, ...wrappers];
+    const rows = sources.flatMap(node => {
+      const text = (node.innerText || '').trim().replace(publishedLabel, '');
+      const matches = [...text.matchAll(numberedBlank)];
+      if (matches[0]?.index !== 0) return [];
+      return matches.flatMap((match, index) => {
+        const number = blankNumber(match[1] || match[2]);
+        const end = matches[index + 1]?.index ?? text.length;
+        const value = text.slice(match.index + match[0].length, end).replace(/\s+/g, ' ').trim();
+        return number >= 1 && number <= 100 && value ? [{number, value}] : [];
+      });
     });
     if (!rows.length && single) {
       const counts = [...question.querySelectorAll('.myAllAnswerBx .myAnswerBx, .myAnswerBx .myAnswer')].filter(visible);
-      const values = [...new Set(nodes.map(publishedText).filter(text => publishedLabel.test(text))
+      const values = [...new Set(sources.map(publishedText).filter(text => publishedLabel.test(text))
         .map(text => text.replace(publishedLabel, '')).filter(Boolean))];
       if (counts.length <= 1 && values.length === 1) rows.push({number: 1, value: values[0]});
     }
@@ -765,6 +802,7 @@
   }
 
   const reviewPath = '/mooc-ans/work/selectWorkQuestionYiPiYue';
+  const historyPath = '/mooc-ans/work/record-list';
   const editPath = '/mooc-ans/work/doHomeWorkNew';
   const retryControls = 'a, button, input[type=button], [role=button], [onclick]';
   function retryControl(node) {
@@ -773,6 +811,39 @@
       !/(?:disabled|disable)/i.test(node.className) &&
       (/^(?:重做|重新作答|重新答题|再做一次)$/.test(label) ||
         /^(?:return\s+)?redoTest\s*\(/.test(node.getAttribute('onclick')?.trim() || ''));
+  }
+
+  function publishedQuestions(panel) {
+    return [...panel.querySelectorAll(".TiMu")].filter(visible).flatMap(question => {
+      const identity = questionIdentity(question);
+      if (!identity.questionId) return [];
+      const {type, label} = chaoxingQuestionType(question);
+      const fill = type === 2 || /填空/.test(label);
+      const kind = fill ? null : /判断/.test(label) || type === 3 ? 'boolean'
+        : /多选/.test(label) || type === 1 ? 'multiple'
+        : /单选/.test(label) || type === 0 ? 'single' : null;
+      const choice = kind ? publishedChoice(question, kind) : null;
+      const fields = kind ? [] : publishedFill(question, visibleAnswerNodes(question), fill);
+      return fields.length || choice ? [{ ...identity, answers: fields, choice }] : [];
+    });
+  }
+
+  function readHistoryReview(doc) {
+    if (doc.location.pathname !== historyPath || !historyQuizKey) return null;
+    if (!/^\d{1,20}:\d{1,20}:\d{1,20}:(?:\d{1,20}|[0-9a-f]{32})$/.test(historyQuizKey)) return null;
+    const [course, clazz, , work] = historyQuizKey.split(':');
+    const params = new URLSearchParams(doc.location.search);
+    if (params.get('courseId') !== course || params.get('classId') !== clazz ||
+        params.get('workId') !== work) return null;
+    const panel = doc.querySelector('#recordDetail');
+    if (!visible(panel)) return null;
+    const questions = publishedQuestions(panel);
+    if (!questions.length) return null;
+    return {
+      quizKey: historyQuizKey,
+      title: doc.querySelector('.viewHead .headName')?.textContent.trim().slice(0, 180) || "",
+      questions
+    };
   }
 
   function readPublishedReview(doc) {
@@ -785,19 +856,7 @@
     const text = panel.innerText || "";
     const remaining = text.match(/(?:剩余|还可)(?:作答|重做)?(?:次数)?\s*[:：]?\s*(\d+)\s*次/);
     const retryAvailable = [...panel.querySelectorAll(retryControls)].some(retryControl);
-    const questions = doc.location.pathname === reviewPath
-      ? [...panel.querySelectorAll(".TiMu")].filter(visible).flatMap(question => {
-        const identity = questionIdentity(question);
-        if (!identity.questionId) return [];
-        const {type, label} = chaoxingQuestionType(question);
-        const kind = /判断/.test(label) || type === 3 ? 'boolean'
-          : /多选/.test(label) || type === 1 ? 'multiple'
-          : /单选/.test(label) || type === 0 ? 'single' : null;
-        const choice = kind ? publishedChoice(question, kind) : null;
-        const fields = kind ? [] : publishedFill(question, visibleAnswerNodes(question),
-          type === 2 || /填空/.test(label));
-        return fields.length || choice ? [{ ...identity, answers: fields, choice }] : [];
-      }) : [];
+    const questions = doc.location.pathname === reviewPath ? publishedQuestions(panel) : [];
     return {
       quizKey: key,
       title: panel.querySelector(".ceyan_name h3")?.textContent.trim().slice(0, 180) || "",
@@ -809,8 +868,9 @@
   }
 
   if (operation === "review") {
-    return site === 'chaoxing'
-      ? visibleQuizDocuments().map(({doc}) => readPublishedReview(doc)).filter(Boolean) : [];
+    if (site !== 'chaoxing') return [];
+    if (location.pathname === historyPath) return [readHistoryReview(document)].filter(Boolean);
+    return visibleQuizDocuments().map(({doc}) => readPublishedReview(doc)).filter(Boolean);
   }
 
   function quizState(doc) {
@@ -846,7 +906,8 @@
       const previous = {review: '', editChanged: true, confirmingRedo: false, events: new AbortController()};
       const {signal} = previous.events;
       const observer = new MutationObserver(records => {
-        const quiz = workPages.has(doc.location?.pathname);
+        const quiz = workPages.has(doc.location?.pathname) ||
+          doc === document && doc.location.pathname === historyPath;
         const hasFrame = node => node?.nodeType === 1 && (node.matches('iframe') || node.querySelector('iframe'));
         if (quiz) previous.editChanged = true;
         if (quiz || records.some(record => record.type === 'attributes'
@@ -907,8 +968,9 @@
       for (const {doc} of documents) {
         present.add(doc);
         const observed = watched.get(doc) ?? watch(doc);
-        if (doc.location.pathname === reviewPath && activeQuizzes.has(doc)) {
-          const review = readPublishedReview(doc);
+        const historical = doc === document && doc.location.pathname === historyPath;
+        if (historical || doc.location.pathname === reviewPath && activeQuizzes.has(doc)) {
+          const review = historical ? readHistoryReview(doc) : readPublishedReview(doc);
           if (!review) continue;
           const snapshot = JSON.stringify(review);
           if (snapshot !== observed.review && report('review', review)) {

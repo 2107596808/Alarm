@@ -367,6 +367,60 @@ void main() {
     expect(interpret('再次尝试测验').state, WorkState.submitted);
   });
 
+  test('Classviva 剩余次数结合个人历史，排除预览和重复显示', () {
+    Work interpret(String history) => parseClassvivaQuiz(
+      parse('''
+        <body id="page-mod-quiz-view"><main role="main">
+        <div class="quizinfo"><p>允许试答次数：5</p><p>评分方法：最高分</p></div>
+        $history
+        </main></body>
+      '''),
+      math,
+    );
+    final result = interpret('''
+      <table class="quizattemptsummary"><tbody>
+        <tr><td>1</td><td>完成</td></tr>
+        <tr><td>预览</td><td>完成</td></tr>
+      </tbody></table>
+      <ul class="list-unstyled">
+        <li><div class="card"><div class="card-header"><h4 class="card-title">试答 1</h4></div></div></li>
+        <li><div class="card"><div class="card-header"><h4 class="card-title">第 3 次试答</h4></div></div></li>
+      </ul>
+      <form action="/mod/quiz/startattempt.php"><button>继续试答</button></form>
+    ''');
+    expect(result.quizAttempts?.remaining, 3);
+    expect(
+      Work.fromJson(result.markStale().toJson()).quizAttempts?.remaining,
+      3,
+    );
+    expect(
+      interpret('''
+        <form action="/mod/quiz/startattempt.php"><button>再次尝试测验</button></form>
+      ''').quizAttempts,
+      isNull,
+    );
+  });
+
+  test('Classviva 区分剩余零次、不限与原站未提供', () {
+    QuizAttempts? interpret(String info, [String access = '']) =>
+        parseClassvivaAttempts(
+          parse('''
+            <main><div class="quizinfo">$info</div>
+            <div class="quizattempt">$access</div></main>
+          ''').querySelector('main')!,
+        );
+    expect(
+      interpret('Attempts allowed: 5', 'No more attempts are allowed.'),
+      isA<QuizAttempts>().having((quota) => quota.remaining, 'remaining', 0),
+    );
+    expect(interpret('Attempts allowed: unlimited')?.label, '作答次数不限');
+    expect(interpret('剩余可作答次数：2 次')?.remaining, 2);
+    expect(
+      interpret('Grading method: Highest grade', 'This quiz is closed'),
+      isNull,
+    );
+  });
+
   test('Classviva 从最终成绩整句读取总分，不采用最后一次试答成绩', () {
     for (final title in [
       '您这次测验的最终成绩是9.00/9.00。',
@@ -1559,6 +1613,7 @@ void main() {
     );
     expect(quiz.due, isNotNull);
     expect(quiz.state, WorkState.pending);
+    expect(quiz.quizAttempts?.remaining, 5);
 
     final chaoxing = harPages(harDirectory, 'mooc12.chaoxing.com.har');
     final pending = parseChaoxingWork(

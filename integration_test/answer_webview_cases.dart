@@ -1627,6 +1627,114 @@ chunk.m4s
     await tester.pumpAndSettle();
   });
 
+  testWidgets('超星历史批阅按课程目录关联测验并自动保存十空', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-history-');
+    final session = await SchoolSession.open(profile);
+    final store = StudyStore(supportDirectory: profile);
+    await store.open();
+    final history = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/record-list',
+      {'courseId': '11', 'classId': '22', 'workId': '44', 'workAnswerId': '55'},
+    );
+    final work = Work(
+      id: '22:33:44:fixture',
+      site: Site.chaoxing,
+      title: '十空练习',
+      course: '大学英语',
+      state: WorkState.submitted,
+      url: history.replace(path: '/mycourse/studentstudy'),
+    );
+    const answers = ['d', 'a', 'i', 'h', 'g', 'l', 'e', 'k', 'f', 'c'];
+    final rows = [
+      for (final (index, answer) in answers.indexed)
+        '<div class="correctAnswer marTop16">第${'一二三四五六七八九十'[index]}空<p>$answer</p></div>',
+    ].join();
+    final details =
+        '''
+      <div class="viewBx_tit"><h3 class="viewMenuTit">第1次作答</h3></div>
+      <div class="viewContain"><div id="ZyBottom">
+        <div class="TiMu newTiMu ans-cc singleQuesId" data="99">
+          <div class="Zy_TItle"><i class="fl">1</i>
+            <span class="newZy_TItle">【填空题】</span><p>Complete the passage.</p>
+          </div>
+          <div class="myAllAnswerBx"><div class="myAnswer">第一空<p>wrong</p></div></div>
+          <div class="correctAnswerBx marBot16">
+            <div class="correctAnswer"><span class="answerFont fl">正确答案：</span><p class="clear"></p></div>
+            $rows
+            <div class="correctAnswer" hidden>第一空<p>hidden</p></div>
+          </div>
+        </div>
+      </div></div>
+    ''';
+    final created = Completer<InAppWebViewController>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.chaoxing,
+          entry: history,
+          store: store,
+          environment: session.environment,
+          targetQuizKey: '11:22:33:45',
+          knownChaoxingQuizKeys: {chaoxingWorkQuizKey(work)!},
+          onBrowserCreated: created.complete,
+          interceptRequest: (request) async => localPage(
+            Uri.tryParse('${request.url}') == history
+                ? '''
+                  <div class="viewHead"><span class="headName">十空练习</span></div>
+                  <div class="viewBx"><div id="recordDetail"></div></div>
+                  <script>function showAttempt() {
+                    document.querySelector('#recordDetail').innerHTML = ${jsonEncode(details)};
+                  }</script>
+                  '''
+                : null,
+          ),
+        ),
+      ),
+    );
+    await _waitUntil(
+      tester,
+      () async => created.isCompleted,
+      '历史批阅 WebView 初始化',
+    );
+    final browser = await created.future;
+    await _waitUntil(
+      tester,
+      () async =>
+          parseWebValue(
+            await browser.evaluateJavascript(
+              source: "typeof showAttempt === 'function' && window.studyAlarmWatchingReviews === true",
+            ),
+          ) ==
+          true,
+      '开始监测历史批阅',
+      diagnostic: () async =>
+          '${await browser.evaluateJavascript(source: "JSON.stringify([location.pathname, typeof showAttempt, !!window.studyAlarmWatchingReviews])")}',
+    );
+    final library = PublishedReviewLibrary(profile);
+    expect(await library.load(), isEmpty);
+    await browser.evaluateJavascript(source: 'showAttempt()');
+    const quizKey = '11:22:33:44';
+    await _waitUntil(
+      tester,
+      () async => (await library.load())[quizKey]?.blankCount == 10,
+      '第一份批阅异步载入后自动保存十空',
+    );
+    final saved = (await library.load()).values.single;
+    expect(saved.quizKey, quizKey);
+    expect(
+      saved.questions.single.answers.values.map((values) => values.single),
+      answers,
+    );
+    expect(chaoxingHistoryQuizKey(history, [quizKey, '11:22:34:44']), isNull);
+    expect(find.text('重做'), findsNothing);
+    await tester.tap(find.byTooltip('获取答案'));
+    await _waitFor(tester, find.text('公布答案与作答次数'));
+    expect(find.text('已在本机保存 10 个空的公布答案。'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('超星批阅答案保存后用于重做，核对原值并拒绝跨次旧草稿', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-retry-');
     final session = await SchoolSession.open(profile);

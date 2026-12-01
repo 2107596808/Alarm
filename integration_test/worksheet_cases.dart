@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:study_alarm/chaoxing_review.dart';
 import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/school_session.dart';
 import 'package:study_alarm/study.dart';
@@ -39,14 +40,16 @@ Future<InAppWebViewController> _open(
   bool vision = false,
   bool preferWorksheet = false,
   String? targetQuizKey,
+  Directory? profile,
   Map<Uri, WebResourceResponse> resources = const {},
   FutureOr<WebResourceResponse?> Function(WebResourceRequest)? intercept,
 }) async {
-  final profile = await Directory.systemTemp.createTemp('study-worksheet-');
-  final session = await SchoolSession.open(profile);
+  final directory =
+      profile ?? await Directory.systemTemp.createTemp('study-worksheet-');
+  final session = await SchoolSession.open(directory);
   final store = aiPort == null
-      ? StudyStore(supportDirectory: profile)
-      : (PreviewStore(aiPort, supportDirectory: profile)..vision = vision);
+      ? StudyStore(supportDirectory: directory)
+      : (PreviewStore(aiPort, supportDirectory: directory)..vision = vision);
   await store.open();
   final browser = Completer<InAppWebViewController>();
   await tester.pumpWidget(
@@ -70,7 +73,7 @@ Future<InAppWebViewController> _open(
     tester,
     () => browser.isCompleted,
     'WebView 初始化',
-    timeout: Duration(seconds: Platform.isAndroid ? 60 : 15),
+    timeout: const Duration(seconds: 60),
   );
   return browser.future;
 }
@@ -172,7 +175,11 @@ void registerWorksheetTests() {
         final summary = entry.replace(path: '/mod/quiz/summary.php');
         final process = Uri.https(entry.host, '/mod/quiz/processattempt.php');
         final review = entry.replace(path: '/mod/quiz/review.php');
-        String editor(int nextPage) => classvivaPage
+        final landing = entry.replace(
+          path: '/mod/quiz/view.php',
+          queryParameters: {'id': '42'},
+        );
+        String editor(int nextPage) => '<body class="cmid-42">$classvivaPage'
             .replaceFirst('id="q1"', 'id="question-page-$nextPage"')
             .replaceFirst(
               '<form id="responseform">',
@@ -191,16 +198,19 @@ void registerWorksheetTests() {
             );
         final requests = <String?>[];
         final summaryRequests = <String?>[];
+        var started = false;
+        var reviewOpened = false;
+        var reviewQuotaReads = 0;
         final browser = await _open(
           tester,
           Site.classviva,
-          entry,
+          forbidden ? entry : landing,
           {
             entry: editor(1),
             second: editor(-1),
             summary:
                 '''
-              <main role="main"><h1>数学测验</h1>
+              <body class="cmid-42"><main role="main"><h1>数学测验</h1>
                 <table class="quizsummaryofattempt"><tbody><tr><td>1</td><td>答案已保存</td></tr></tbody></table>
                 <form id="frm-finishattempt" action="$process" method="post">
                   <input name="attempt" type="hidden" value="401">
@@ -218,7 +228,7 @@ void registerWorksheetTests() {
               </main>
             ''',
             review: '''
-              <main role="main"><table class="quizreviewsummary">
+              <body class="cmid-42"><main role="main"><table class="quizreviewsummary">
                 <tr><th>状态</th><td>完成</td></tr><tr><th>成绩</th><td>2 / 5</td></tr>
               </table>
               <article class="que correct"><div class="info"><span class="qno">1</span><div class="grade">2 / 2</div></div><p class="qtext">Correct expression</p></article>
@@ -227,8 +237,29 @@ void registerWorksheetTests() {
               </main>
             ''',
           },
+          preferWorksheet: !forbidden,
           intercept: (request) {
             final url = request.url.uriValue;
+            if (url == entry) started = true;
+            if (url == review) reviewOpened = true;
+            if (url == landing) {
+              if (reviewOpened) reviewQuotaReads++;
+              return localPage('''
+                <body id="page-mod-quiz-view"><main role="main">
+                  <h1>数学测验</h1>
+                  <div class="quizinfo">允许试答次数：5</div>
+                  ${started ? '''
+                    <table class="quizattemptsummary"><tbody>
+                      <tr><td>1</td><td>${requests.length == 3 ? '完成' : '进行中'}</td></tr>
+                    </tbody></table>
+                  ''' : ''}
+                  <form action="/mod/quiz/startattempt.php"
+                    onsubmit="event.preventDefault(); location.href='$entry';">
+                    <button type="submit">Attempt quiz</button>
+                  </form>
+                </main></body>
+              ''');
+            }
             if (url == summary) summaryRequests.add(request.method);
             if (url != process) return null;
             requests.add(request.method);
@@ -250,7 +281,28 @@ void registerWorksheetTests() {
             );
           },
         );
-        await _startWorksheet(tester);
+        if (!forbidden) {
+          await _until(
+            tester,
+            () => find.text('剩余作答次数：5 次').evaluate().isNotEmpty,
+            '未开始时的剩余次数',
+          );
+          await _press(tester, 'Attempt quiz');
+          await _until(
+            tester,
+            () => find.byType(WorksheetView).evaluate().isNotEmpty,
+            '统一作答页打开',
+          );
+        } else {
+          await _startWorksheet(tester);
+        }
+        if (!forbidden) {
+          await _until(
+            tester,
+            () => find.text('剩余作答次数：4 次').evaluate().isNotEmpty,
+            '作答中显示还能新开几次',
+          );
+        }
         await tester.enterText(find.byType(TextFormField).last, 'draft one');
         await _press(tester, '下一页');
         await _until(
@@ -330,6 +382,13 @@ void registerWorksheetTests() {
             () => find.text('本次得分 2 / 5').evaluate().isNotEmpty,
             '总分',
           );
+          await _until(
+            tester,
+            () =>
+                reviewQuotaReads > 0 &&
+                find.text('剩余作答次数：4 次').evaluate().isNotEmpty,
+            '交卷后重新读取剩余次数',
+          );
           expect(find.text('正确'), findsOneWidget);
           expect(find.text('错误'), findsOneWidget);
           expect(find.text('待批阅'), findsOneWidget);
@@ -344,6 +403,9 @@ void registerWorksheetTests() {
       final topPopup = popup == '章节外层';
       final legacy = popup == '旧版确认框';
       final nested = popup == '双层跨子域题页';
+      final cache = await Directory.systemTemp.createTemp(
+        'study-review-cache-',
+      );
       final crossOrigin = nested || popup == '跨子域题页';
       final entry = Uri.https(
         'mooc1.chaoxing.com',
@@ -397,24 +459,46 @@ void registerWorksheetTests() {
           }
         </script>
       ''';
-      const editor = '''
+      const tenAnswers = ['d', 'a', 'i', 'h', 'g', 'l', 'e', 'k', 'f', 'c'];
+      final textareas = nested
+          ? [
+              for (var index = 1; index <= tenAnswers.length; index++)
+                '<textarea id="answerEditor$index"></textarea>',
+            ].join()
+          : '<textarea id="answerEditor1"></textarea>';
+      final answerMarkup = nested
+          ? '<div class="correctAnswer">'
+                '正确答案：<br>'
+                '${[for (final (index, answer) in tenAnswers.indexed) '第${'一二三四五六七八九十'[index]}空： $answer'].join('<br>')}'
+                '</div>'
+          : '<div class="correctAnswer"><span>第一空：</span><p>published answer</p></div>';
+      final editor =
+          '''
         <div id="RightCon"><div class="ceyan_name"><h3>章节任务点</h3></div>
           <form id="form1" method="post" action="addStudentWorkNewWeb">
             <div class="TiMu" data="2">
               <div class="Zy_TItle"><i class="fl">1</i><p>Complete the sentence.</p></div>
-              <div class="blankItemDiv"><textarea id="answerEditor1"></textarea></div>
+              <div class="blankItemDiv">$textareas</div>
             </div>
           </form>
           <a class="btnSubmit" href="javascript:void(0)" onclick="btnBlueSubmit()">提交</a>
         </div>
       ''';
-      final browser = await _open(tester, Site.chaoxing, entry, {
-        entry:
-            '''
+      final browser = await _open(
+        tester,
+        Site.chaoxing,
+        entry,
+        profile: cache,
+        {
+          entry:
+              '''
           ${topPopup ? workPopup : ''}
           ${crossOrigin ? '''
             <script>
               addEventListener('message', event => {
+                if (event.origin === '${work.origin}' && event.data === 'published-fixture') {
+                  window.fixtureAnswersVisible = true;
+                }
                 if (event.origin !== '${work.origin}' || !event.data.fixtureSubmitted) return;
                 window.submitted = (window.submitted ?? 0) + 1;
                 window.given = event.data.answer;
@@ -424,11 +508,11 @@ void registerWorksheetTests() {
           <iframe src="${nested ? wrapper : work}" style="height:450px;width:98%"></iframe>
           <iframe src="$other" style="height:110px;width:98%"></iframe>
         ''',
-        if (nested)
-          wrapper:
-              '<iframe src="$work" style="height:390px;width:98%"></iframe>',
-        work:
-            '''
+          if (nested)
+            wrapper:
+                '<iframe src="$work" style="height:390px;width:98%"></iframe>',
+          work:
+              '''
           $editor
           $workPopup
           <div id="confirmSubWin" hidden>
@@ -461,40 +545,47 @@ void registerWorksheetTests() {
               '''}
               const review = () => location.href = ${jsonEncode('$review')};
               ${topPopup
-                ? "setTimeout(() => showWorkPop('未达到及格线，请重做', '确定', '取消', () => top.left = true, review), 60)"
-                : crossOrigin
-                ? 'setTimeout(review, 600)'
-                : 'review()'};
+                  ? "setTimeout(() => showWorkPop('未达到及格线，请重做', '确定', '取消', () => top.left = true, review), 60)"
+                  : crossOrigin
+                  ? 'setTimeout(review, 600)'
+                  : 'review()'};
             }
           </script>
         ''',
-        review:
-            '''
+          review:
+              '''
           $workPopup
           <div id="RightCon"><div class="ceyan_name"><h3>章节任务点</h3></div>
             <div class="DividerBox"><span class="ans_number">第2次作答</span>
               <span class="achievement">本次成绩<i>10</i>分</span>
-              ${legacy ? '' : '<span>还可重做 ${topPopup ? 1 : 0} 次</span>'}</div>
+              ${legacy ? '' : '<span>还可重做 ${topPopup || nested ? 1 : 0} 次</span>'}</div>
             <a href="javascript:;" onclick="redoTest()">重做</a>
             <div class="TiMu" data="2">
-              <div class="Zy_TItle"><i class="fl">1</i><p>Complete the sentence.（16.0分）</p></div>
+              <div class="Zy_TItle"><i class="fl">1</i><p>${nested ? 'Complete<br>the sentence.' : 'Complete the sentence.'}（16.0分）</p></div>
               <div class="newAnswerScore"><span class="scoreNum">10.0</span>分</div>
               <div class="CorrectOrNot"><span class="marking_dui"></span></div>
-              <div class="correctAnswerBx"><div class="correctAnswer"><span>第一空：</span><p>published answer</p></div></div>
+              <div class="correctAnswerBx">${nested ? '' : answerMarkup}</div>
             </div>
           </div>
           <script>
             function redoTest() {
               workPop('之前答题内容会保留，确认重做？', '确定', '取消', () => {
-                top.restarted = (top.restarted ?? 0) + 1;
+                ${nested ? '' : 'top.restarted = (top.restarted ?? 0) + 1;'}
                 setTimeout(() => location.href = ${jsonEncode('$retry')}, 550);
               });
+              ${nested ? '''
+              setTimeout(() => {
+                document.querySelector('.correctAnswerBx').innerHTML = ${jsonEncode(answerMarkup)};
+                top.postMessage('published-fixture', '${entry.origin}');
+              }, 250);
+              ''' : ''}
             }
           </script>
         ''',
-        other: '<div id="RightCon"><div class="DividerBox"><span class="achievement">本次成绩99分</span></div></div>',
-        retry: editor,
-      });
+          other: '<div id="RightCon"><div class="DividerBox"><span class="achievement">本次成绩99分</span></div></div>',
+          retry: editor,
+        },
+      );
       await _startWorksheet(tester);
       final field = find.byType(TextFormField);
       Future<void> submit() async {
@@ -513,7 +604,7 @@ void registerWorksheetTests() {
         await _press(tester, '继续作答');
         expect(await _read(browser, 'window.submitted ?? 0'), 0);
       }
-      await tester.enterText(field, 'my answer');
+      await tester.enterText(field.first, 'my answer');
       await submit();
       await _press(tester, '取消提交');
       await _until(tester, () => field.evaluate().isNotEmpty, '取消后返回作答');
@@ -533,12 +624,60 @@ void registerWorksheetTests() {
       expect(find.text('部分正确'), findsOneWidget);
       expect(find.text('10.0 / 16.0'), findsOneWidget);
       expect(find.textContaining('99 分'), findsNothing);
-      final remaining = legacy ? '剩余重做次数待确认' : '剩余重做 ${topPopup ? 1 : 0} 次';
+      final remaining = legacy
+          ? '剩余重做次数待确认'
+          : '剩余重做 ${topPopup || nested ? 1 : 0} 次';
       expect(find.text(remaining), findsOneWidget);
+      if (nested) {
+        final library = PublishedReviewLibrary(cache);
+        expect(await library.load(), isEmpty);
+        await _press(tester, '重做');
+        await _until(
+          tester,
+          () => find.text('确认重做').evaluate().isNotEmpty,
+          '重做确认',
+        );
+        await _until(
+          tester,
+          () async =>
+              await _read(browser, 'window.fixtureAnswersVisible') == true,
+          '重做确认出现后发布十个空的答案',
+        );
+        await _press(tester, '确认重做');
+        final worksheet = find.byType(WorksheetView);
+        await _until(
+          tester,
+          () =>
+              worksheet.evaluate().isNotEmpty &&
+              tester.widget<WorksheetView>(worksheet).drafts.length == 10,
+          '重做后十个填空已加载',
+        );
+        final saved = (await library.load()).values.single;
+        expect(saved.blankCount, 10);
+        expect(
+          saved.questions.single.answers.values.map((values) => values.single),
+          tenAnswers,
+        );
+        expect(
+          tester
+              .widget<WorksheetView>(worksheet)
+              .drafts
+              .map((draft) => draft.text),
+          tenAnswers,
+        );
+        expect(await _read(browser, 'window.submitted'), 1);
+        return;
+      }
       if (!topPopup) {
         expect(find.text('重做'), legacy ? findsOneWidget : findsNothing);
         return;
       }
+      await _press(tester, '获取答案');
+      await _until(
+        tester,
+        () => find.text('已在本机保存 1 项原站公布答案。').evaluate().isNotEmpty,
+        '批阅页手动保存公布答案',
+      );
       await _press(tester, '重做');
       await _press(tester, '返回批阅');
       await _until(
