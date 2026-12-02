@@ -1,7 +1,7 @@
 name: study_alarm
 description: "个人课表、作业和临期提醒"
 publish_to: 'none'
-version: 0.1.38+39
+version: 0.1.40+41
 
 environment:
   sdk: ^3.13.0

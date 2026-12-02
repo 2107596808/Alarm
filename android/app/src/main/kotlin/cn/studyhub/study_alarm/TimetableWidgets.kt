@@ -142,9 +142,10 @@ internal object TimetableWidgets {
 
         val headerHeight = (if (compact) 29 else 37) * fontScale + 19
         val rowHeight = (if (compact) 28 else 44) * fontScale + 13
-        val roomCount = ((height - headerHeight) / rowHeight).toInt().coerceIn(1, 2)
+        val maxRows = if (compact) 2 else remaining.size.coerceAtLeast(1)
+        val roomCount = ((height - headerHeight) / rowHeight).toInt().coerceIn(1, maxRows)
         val limit = if (remaining.size > roomCount) {
-            ((height - headerHeight - 15 * fontScale) / rowHeight).toInt().coerceIn(1, 2)
+            ((height - headerHeight - 15 * fontScale) / rowHeight).toInt().coerceIn(1, maxRows)
         } else roomCount
         removeAllViews(R.id.study_widget_rows)
         remaining.take(limit).forEach { item ->
@@ -224,31 +225,10 @@ internal object TimetableWidgets {
         }
     }
 
-    fun preview(context: Context, next: Boolean): RemoteViews {
-        val now = System.currentTimeMillis()
-        val first = Calendar.getInstance(zone).apply {
-            timeInMillis = now
-            set(Calendar.HOUR_OF_DAY, 10)
-            set(Calendar.MINUTE, 25)
-        }.timeInMillis
-        fun lesson(title: String, room: String, start: Long): JSONObject {
-            val end = start + 45 * 60_000L
-            return JSONObject()
-                .put("title", title)
-                .put("room", room)
-                .put("start", start)
-                .put("end", end)
-                .put("time", "${format(start, "HH:mm")}–${format(end, "HH:mm")}")
-        }
-        val math = lesson("高等数学", "教学四号楼 203", first)
-        val english = lesson("大学英语", "教学二号楼 214", first + 4 * 60 * 60_000L)
-        val previewTime = first - 15 * 60_000L
-        return if (next) {
-            nextViews(context, previewTime, math, true, 180f)
-        } else {
-            todayViews(context, previewTime, true, listOf(math, english), 182f)
-        }
-    }
+    fun preview(context: Context, next: Boolean): RemoteViews = RemoteViews(
+        context.packageName,
+        if (next) R.layout.next_class_widget_preview else R.layout.study_widget_preview,
+    )
 
     private fun format(time: Long, pattern: String): String =
         SimpleDateFormat(pattern, Locale.CHINA).apply { timeZone = zone }.format(Date(time))

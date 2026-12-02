@@ -149,7 +149,7 @@
     const attempt = params.get('workAnswerId') || formValue(form, 'workAnswerId') ||
       doc.querySelector('input#workAnswerId')?.value;
     if (!/^\d{1,20}$/.test(attempt ?? '')) return null;
-    const page = {key: `chaoxing:${quiz.quizKey}:${quiz.slot}`, attempt, quiz,
+    const page = {key: `chaoxing:${quiz.quizKey}:${quiz.slot}`, attempt, quiz, answerBankScope: quiz.quizKey,
       title: text(panel.querySelector('.ceyan_name h3'), 180)};
     const popup = one(doc, '#workpop') ??
       (request?.key && doc.studyAlarmWorksheetSubmit ? one(document, '#workpop') : null);
@@ -229,6 +229,10 @@
     if (!published?.attempt && !rawScore && !rows.length && !message) return null;
     return {...page, phase: 'review', scope: panel,
       score: score ? maxScore ? `${score} / ${maxScore}` : `${score} 分` : rawScore,
+      answerBankGrade: message ? 'unknown' : score && Number(maxScore) > 0
+        ? Number(score) === Number(maxScore) && !rows.some(row =>
+          ['pending', 'wrong', 'partial', 'unanswered'].includes(row.outcome)) ? 'full' : 'incomplete'
+        : 'unknown',
       message, rows, published,
       actions: {redo: chapterTask && published?.remaining !== 0
         ? one(panel, retryControls, retryControl) : null},
@@ -333,8 +337,16 @@
     const status = unipusStatus(doc);
     if (!status || status.optional) return null;
     const task = doc.defaultView?.studyAlarmUnipusTaskKey?.() ?? doc.location.href;
+    const url = new URL(doc.location.href);
+    const activity = doc.querySelector('.pc-header-task-activity');
+    const tab = doc.querySelector('.pc-header-tab-activity');
+    const crumbs = nodes(doc, '.pc-break-crumb-text').map(node => text(node, 180));
+    const answerBankScope = activity ? JSON.stringify([
+      url.pathname, url.searchParams.get('courseResourceId'), url.searchParams.get('cid'),
+      crumbs, tab?.id, text(tab, 180), activity.id, text(activity, 180)
+    ]) : '';
     const page = {key: `unipus:${fingerprint(task)}`, attempt: '',
-      title: text(doc.querySelector('.pc-header-task-activity'), 180)};
+      title: text(activity, 180), answerBankScope};
     const closeCourseInfo = () => {
       const ok = one(doc, '.system-info-cloud-modal .system-info-cloud-ok-button',
         node => {
@@ -376,8 +388,13 @@
         return [result(number, outcome)];
       });
       const message = text(summary.querySelector('.note-msg'));
+      const count = Number(text(summary.querySelector('.title-box .title-default')).match(/共\s*(\d+)\s*道题/)?.[1]);
+      const complete = Number.isSafeInteger(count) && count === rows.length && count > 0 &&
+        rows.every((row, index) => Number(row.number) === index + 1);
       return {...page, phase: 'review', scope: summary,
         score: score ? `${score} 分` : '', rows, message,
+        answerBankGrade: score && (Number(score) !== 100 || rows.some(row => row.outcome !== 'right'))
+          ? 'incomplete' : Number(score) === 100 && complete && !message ? 'full' : 'unknown',
         summary: [{label: '答题情况', value: text(summary.querySelector('.answer-info .subtitle-wrap'), 400)}]};
     }
     const modal = nodes(doc, '.system-info-cloud-modal, .ant-modal-confirm').at(-1) ?? null;

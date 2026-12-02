@@ -15,6 +15,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'ai_governance.dart';
 import 'answer.dart';
+import 'answer_bank.dart';
 import 'assignment_export.dart';
 import 'chaoxing_frame.dart';
 import 'chaoxing_review.dart';
@@ -57,6 +58,7 @@ class SchoolBrowser extends StatefulWidget {
     this.readPublishedAnswers = false,
     this.preferWorksheet = false,
     this.onBrowserCreated,
+    this.answerBank,
   });
 
   final Site site;
@@ -74,6 +76,7 @@ class SchoolBrowser extends StatefulWidget {
   final bool readPublishedAnswers;
   final bool preferWorksheet;
   final ValueChanged<InAppWebViewController>? onBrowserCreated;
+  final AnswerBank? answerBank;
 
   @override
   State<SchoolBrowser> createState() => _SchoolBrowserState();
@@ -83,6 +86,7 @@ enum _BrowserAction { back, reload, copyDrafts, undoDrafts, exportAssignment }
 
 enum _AnswerStage {
   questions('正在读取题目'),
+  answerBank('正在查询题库'),
   worksheet('正在打开统一作答'),
   writeWorksheet('正在写入原站'),
   images('正在读取题图'),
@@ -145,6 +149,10 @@ class _WorksheetSubmission {
   _ChaoxingRedo? redo;
   int? httpStatus;
   String? problem;
+  List<AnswerBankRecord> bankSubmitted = const [];
+  List<AnswerBankRecord> bankPending = const [];
+  String? bankStatus;
+  bool bankSyncing = false;
 }
 
 class _MathCheck {
@@ -238,6 +246,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   AnswerCancellation? _answerRequest;
   _Worksheet? _worksheet;
   _WorksheetSubmission? _worksheetSubmission;
+  final _unipusBankRecords = <String, AnswerBankRecord>{};
+  (String, String)? _unipusBankTask;
   ({String title, String information, String action, Uri? review})?
   _classvivaLanding;
   bool _closingWorksheet = false;
@@ -1743,6 +1753,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       return;
     }
     FocusManager.instance.primaryFocus?.unfocus();
+    _unipusBankRecords.clear();
+    _unipusBankTask = null;
     setState(() => sheet.viewingSource = true);
   }
 
@@ -2008,6 +2020,17 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     setState(() => _worksheetSubmission = flow);
     final page = flow.page;
     if (page == null) return;
+    if (widget.site == Site.unipus && page.phase == WorksheetPhase.review) {
+      _unipusBankRecords.clear();
+      _unipusBankTask = null;
+    }
+    if (!_queueAnswerBankResult(flow, page) &&
+        page.phase == WorksheetPhase.review &&
+        page.answerBankGrade == WorksheetBankGrade.unknown &&
+        flow.bankSubmitted.isNotEmpty &&
+        controller != null) {
+      unawaited(_waitForAnswerBankGrade(controller!, flow, page));
+    }
     if (page.published case final published?) {
       try {
         await _rememberPublishedReview(published);
@@ -2019,6 +2042,201 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       } catch (_) {
         feedback('已读取批阅结果。公布答案暂未缓存。');
       }
+    }
+  }
+
+  bool _queueAnswerBankResult(
+    _WorksheetSubmission flow,
+    WorksheetFlowPage page,
+  ) {
+    if (!isBankableSubmission(
+      widget.site,
+      flow.origin,
+      page,
+      flow.bankSubmitted,
+    )) {
+      return false;
+    }
+    flow.bankPending = flow.bankSubmitted;
+    flow.bankSubmitted = const [];
+    unawaited(_syncWorksheetAnswerBank(flow));
+    return true;
+  }
+
+  late final _answerBank = widget.answerBank ?? AnswerBank();
+
+  void _rememberUnipusBankPage(
+    WorksheetFlowPage page,
+    Map<String, AnswerBankRecord?> records,
+  ) {
+    final task = (page.key, page.answerBankScope);
+    if (_unipusBankTask != task) {
+      _unipusBankRecords.clear();
+      _unipusBankTask = task;
+    }
+    for (final entry in records.entries) {
+      if (entry.value case final record?) {
+        _unipusBankRecords[entry.key] = record;
+      } else {
+        _unipusBankRecords.remove(entry.key);
+      }
+    }
+  }
+
+  Future<void> _waitForAnswerBankGrade(
+    InAppWebViewController browser,
+    _WorksheetSubmission flow,
+    WorksheetFlowPage page,
+  ) async {
+    for (final delay in [400, 800, 1600, 3200]) {
+      await Future<void>.delayed(Duration(milliseconds: delay));
+      if (!mounted ||
+          _worksheetSubmission != flow ||
+          flow.page != page ||
+          loading) {
+        return;
+      }
+      WorksheetFlowPage? live;
+      try {
+        live = WorksheetFlowPage.fromWeb(
+          await _worksheetFlow(browser, page: page, quizKey: page.quiz?.key),
+        );
+      } catch (_) {
+        continue;
+      }
+      if (!mounted ||
+          _worksheetSubmission != flow ||
+          flow.page != page ||
+          live == null ||
+          live.source != page.source ||
+          live.phase != WorksheetPhase.review) {
+        return;
+      }
+      if (live.answerBankGrade != WorksheetBankGrade.unknown) {
+        setState(() => flow.page = live);
+        _queueAnswerBankResult(flow, live);
+        return;
+      }
+    }
+  }
+
+  Future<void> _syncWorksheetAnswerBank(_WorksheetSubmission flow) async {
+    if (!mounted || flow.bankSyncing || flow.bankPending.isEmpty) return;
+    final records = flow.bankPending;
+    setState(() {
+      flow.bankSyncing = true;
+      flow.bankStatus = '正在同步满分答案…';
+    });
+    String status;
+    try {
+      await _answerBank.sync(records);
+      flow.bankPending = const [];
+      status = '已同步 ${records.length} 组满分答案到题库。';
+    } on AnswerBankProblem catch (problem) {
+      status = problem.message;
+    } catch (_) {
+      status = '满分答案暂未同步，请稍后重试。';
+    }
+    if (mounted) {
+      setState(() {
+        flow.bankSyncing = false;
+        flow.bankStatus = status;
+      });
+    }
+  }
+
+  Future<void> _retrieveAnswerBank(_Worksheet sheet) async {
+    final browser = controller;
+    final scope = sheet.flow?.answerBankScope;
+    if (browser == null || scope == null || busy || !_currentWorksheet(sheet)) {
+      return;
+    }
+    final request = _beginAnswer(stage: _AnswerStage.answerBank);
+    bool active() => !request.isCancelled && _currentWorksheet(sheet);
+    Future<List<WorksheetDraft>> read() async => _readWorksheetDrafts(
+      await _operate(browser, {
+        'operation': 'worksheet',
+        'targetQuizKey': ?sheet.quizKey,
+      }, currentPage: true).timeout(_questionReadTimeout),
+    );
+    try {
+      final current = await read();
+      if (!active()) return;
+      if (current.isEmpty) {
+        feedback('原站题目已变化，请重新打开统一作答。');
+        return;
+      }
+      setState(() => _reconcileWorksheet(sheet, current));
+      final questions =
+          AnswerBankQuestion.read(widget.site, scope, sheet.drafts)
+              .where(
+                (question) =>
+                    question.drafts.any((draft) => draft.canUseSuggestion),
+              )
+              .toList();
+      if (questions.isEmpty) {
+        feedback('当前没有可从题库填答的题目。');
+        return;
+      }
+      final result = await _answerBank.lookup(questions);
+      if (!active()) return;
+      if (result.answers.isEmpty) {
+        feedback(
+          result.failed == 0
+              ? '题库暂无当前题目的匹配答案。'
+              : '未找到匹配答案，另有 ${result.failed} 组题目暂未查到。',
+        );
+        return;
+      }
+      final suggested = result.answers.map((answer) => answer.blank.id).toSet();
+      final skipped = {
+        for (final question in questions)
+          for (final draft in question.drafts)
+            if (draft.canUseSuggestion && !suggested.contains(draft.blank.id))
+              draft.blank: '题库暂无匹配答案或该题暂未查到',
+      };
+      setState(() => _answerStage = null);
+      await _applyPreview(
+        browser,
+        AnswerPreview(result.answers, skipped),
+        sheet.generation,
+        keepDrafts: (accepted) async {
+          final live = {
+            for (final draft in await read()) draft.blank.id: draft,
+          };
+          if (!active()) return;
+          final verified = {
+            for (final question in questions)
+              if (question.drafts.every(
+                (draft) => live[draft.blank.id]?.sameSource(draft) == true,
+              ))
+                for (final draft in question.drafts) draft.blank.id,
+          };
+          var added = 0;
+          setState(() {
+            _reconcileWorksheet(sheet, live.values.toList());
+            final targets = {
+              for (final draft in sheet.drafts) draft.blank.id: draft,
+            };
+            for (final suggestion in accepted.answers) {
+              final id = suggestion.blank.id;
+              if (verified.contains(id) &&
+                  targets[id]?.useSuggestion(suggestion) == true) {
+                added++;
+              }
+            }
+            sheet.status = added > 0
+                ? '已添加 $added 项题库答案，可以核对后提交。'
+                : '题目或答题状态已变化，请重新查询题库。';
+          });
+        },
+      );
+    } on AnswerBankProblem catch (problem) {
+      if (active()) feedback(problem.message);
+    } catch (_) {
+      if (active()) feedback('暂时无法查询题库，请稍后重试。');
+    } finally {
+      _finishAnswer(request);
     }
   }
 
@@ -2234,6 +2452,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       flow.httpStatus = null;
     });
     bool active() => mounted && _worksheetSubmission == flow;
+    Map<String, AnswerBankRecord?>? verifiedBankPage;
     final wasSent = flow.sentForGrading;
     final pendingRedo = flow.redo;
     WorksheetPhase? transition() => switch (flow.redo) {
@@ -2258,6 +2477,24 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         }
       }
       if (action != null) {
+        final captureBank =
+            action == WorksheetAction.submit ||
+            widget.site == Site.unipus &&
+                const {
+                  WorksheetAction.next,
+                  WorksheetAction.previous,
+                  WorksheetAction.step,
+                }.contains(action);
+        final bankPage = captureBank && sheet?.drafts.isNotEmpty == true
+            ? {
+                for (final question in AnswerBankQuestion.read(
+                  widget.site,
+                  before.answerBankScope,
+                  sheet!.drafts,
+                ))
+                  question.key: question.submitted(),
+              }
+            : null;
         if (chaoxing &&
             (action == WorksheetAction.redo ||
                 action == WorksheetAction.confirm && redoConfirmation)) {
@@ -2305,6 +2542,25 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             }
           });
           return;
+        }
+        if (clicked == true && bankPage != null) {
+          if (widget.site == Site.unipus) {
+            if (action == WorksheetAction.submit) {
+              _rememberUnipusBankPage(before, bankPage);
+              flow.bankSubmitted = _unipusBankRecords.values.toList();
+            } else {
+              verifiedBankPage = bankPage;
+            }
+          } else {
+            flow.bankSubmitted = bankPage.values.nonNulls.toList();
+          }
+        }
+        if ({
+          WorksheetAction.cancel,
+          WorksheetAction.resume,
+          WorksheetAction.redo,
+        }.contains(action)) {
+          flow.bankSubmitted = const [];
         }
       }
       final elapsed = Stopwatch()..start();
@@ -2399,6 +2655,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 WorksheetAction.cancel,
                 WorksheetAction.step,
               }.contains(action)) {
+                if (verifiedBankPage case final verified?
+                    when result.key == before.key &&
+                        result.answerBankScope == before.answerBankScope) {
+                  _rememberUnipusBankPage(before, verified);
+                }
                 setState(() => _worksheetSubmission = null);
                 await _openWorksheet(editor: chaoxing ? result : null);
                 return;
@@ -2440,6 +2701,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               if (result.rejected) {
                 flow.sentForGrading = false;
                 flow.redo = null;
+                flow.bankSubmitted = const [];
               }
               flow.page = result;
               await _showWorksheetResult(flow);
@@ -4309,6 +4571,28 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                     ),
                   ),
                 ),
+        if (supportsAnswerBank(widget.site) && sheet.drafts.isNotEmpty)
+          compact
+              ? IconButton(
+                  tooltip: '从题库获取答案',
+                  onPressed: canAnswer
+                      ? () => _retrieveAnswerBank(sheet)
+                      : null,
+                  icon: const Icon(Icons.library_books_outlined),
+                )
+              : Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Tooltip(
+                    message: '从题库获取答案',
+                    child: OutlinedButton.icon(
+                      onPressed: canAnswer
+                          ? () => _retrieveAnswerBank(sheet)
+                          : null,
+                      icon: const Icon(Icons.library_books_outlined, size: 17),
+                      label: const Text('题库'),
+                    ),
+                  ),
+                ),
         if (sheet.drafts.any((draft) => draft.blank.clips.isNotEmpty))
           IconButton(
             tooltip: '题目转写',
@@ -4444,7 +4728,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       page: page,
       waitingMessage: flow.waitingMessage,
       problem: displayProblem,
+      bankStatus: flow.bankStatus,
       actions: [
+        if (flow.bankPending.isNotEmpty && !flow.bankSyncing)
+          OutlinedButton(
+            onPressed: () => _syncWorksheetAnswerBank(flow),
+            child: const Text('重试同步题库'),
+          ),
         if (!classvivaForbidden &&
             primary != null &&
             page?.supports(primary.$1) == true)
@@ -5166,6 +5456,10 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                         onLoadStart: (browser, url) {
                           if (mounted) {
                             _invalidateAnswerPage();
+                            if (_worksheetSubmission == null) {
+                              _unipusBankRecords.clear();
+                              _unipusBankTask = null;
+                            }
                             if (RegExp(
                               r'logout|signout',
                               caseSensitive: false,

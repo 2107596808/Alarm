@@ -20,6 +20,10 @@ const _site = String.fromEnvironment(
   'ALARM_UPDATE_SITE',
   defaultValue: _defaultSite,
 );
+Uri get studyUpdateSite => Uri.parse(_site);
+String get studyUpdateDirectory =>
+    _manifestPath.substring(0, _manifestPath.lastIndexOf('/') + 1);
+
 const _requestTimeout = Duration(seconds: 15);
 
 class UpdateProblem implements Exception {
@@ -157,7 +161,7 @@ class UpdateCheck {
 
 class AppUpdater {
   AppUpdater({Uri? site, HttpClient Function()? client})
-    : site = site ?? Uri.parse(_site),
+    : site = site ?? studyUpdateSite,
       _client = client ?? HttpClient.new;
 
   static bool get supported => Platform.isAndroid || Platform.isWindows;

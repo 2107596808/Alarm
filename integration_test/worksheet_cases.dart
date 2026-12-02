@@ -7,12 +7,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:study_alarm/answer_bank.dart';
 import 'package:study_alarm/chaoxing_review.dart';
 import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/school_session.dart';
 import 'package:study_alarm/study.dart';
 import 'package:study_alarm/worksheet.dart';
 
+import '../test/answer_bank_fixture.dart';
 import 'answer_webview_cases.dart' show PreviewStore, classvivaPage, localPage;
 import 'question_video_fixture.dart';
 
@@ -41,6 +43,7 @@ Future<InAppWebViewController> _open(
   bool preferWorksheet = false,
   String? targetQuizKey,
   Directory? profile,
+  Uri? answerBankSite,
   Map<Uri, WebResourceResponse> resources = const {},
   FutureOr<WebResourceResponse?> Function(WebResourceRequest)? intercept,
 }) async {
@@ -60,6 +63,9 @@ Future<InAppWebViewController> _open(
         preferWorksheet: preferWorksheet,
         targetQuizKey: targetQuizKey,
         store: store,
+        answerBank: answerBankSite == null
+            ? null
+            : AnswerBank(site: answerBankSite),
         environment: session.environment,
         onBrowserCreated: browser.complete,
         interceptRequest: (request) async =>
@@ -403,6 +409,9 @@ void registerWorksheetTests() {
       final topPopup = popup == '章节外层';
       final legacy = popup == '旧版确认框';
       final nested = popup == '双层跨子域题页';
+      final fullMarks = popup == '跨子域题页';
+      final bank = fullMarks ? await AnswerBankFixture.start() : null;
+      if (bank != null) addTearDown(bank.close);
       final cache = await Directory.systemTemp.createTemp(
         'study-review-cache-',
       );
@@ -489,6 +498,7 @@ void registerWorksheetTests() {
         Site.chaoxing,
         entry,
         profile: cache,
+        answerBankSite: bank?.site,
         {
           entry:
               '''
@@ -555,13 +565,14 @@ void registerWorksheetTests() {
           review:
               '''
           $workPopup
-          <div id="RightCon"><div class="ceyan_name"><h3>章节任务点</h3></div>
+          <div id="RightCon"><div class="ceyan_name"><h3>章节任务点</h3>
+            ${fullMarks ? '<span>满分: 10</span>' : ''}</div>
             <div class="DividerBox"><span class="ans_number">第2次作答</span>
               <span class="achievement">本次成绩<i>10</i>分</span>
               ${legacy ? '' : '<span>还可重做 ${topPopup || nested ? 1 : 0} 次</span>'}</div>
             <a href="javascript:;" onclick="redoTest()">重做</a>
             <div class="TiMu" data="2">
-              <div class="Zy_TItle"><i class="fl">1</i><p>${nested ? 'Complete<br>the sentence.' : 'Complete the sentence.'}（16.0分）</p></div>
+              <div class="Zy_TItle"><i class="fl">1</i><p>${nested ? 'Complete<br>the sentence.' : 'Complete the sentence.'}（${fullMarks ? '10' : '16.0'}分）</p></div>
               <div class="newAnswerScore"><span class="scoreNum">10.0</span>分</div>
               <div class="CorrectOrNot"><span class="marking_dui"></span></div>
               <div class="correctAnswerBx">${nested ? '' : answerMarkup}</div>
@@ -615,14 +626,31 @@ void registerWorksheetTests() {
       if (topPopup) await _press(tester, '查看本次成绩');
       await _until(
         tester,
-        () => find.text('本次得分 10 分').evaluate().isNotEmpty,
+        () => find
+            .text(fullMarks ? '本次得分 10 / 10' : '本次得分 10 分')
+            .evaluate()
+            .isNotEmpty,
         '测验成绩',
       );
       expect(await _read(browser, 'window.given'), 'my answer');
       expect(await _read(browser, 'window.submitted'), 1);
       expect(await _read(browser, 'window.left ?? false'), false);
-      expect(find.text('部分正确'), findsOneWidget);
-      expect(find.text('10.0 / 16.0'), findsOneWidget);
+      expect(find.text(fullMarks ? '正确' : '部分正确'), findsOneWidget);
+      expect(
+        find.text(fullMarks ? '10.0 / 10' : '10.0 / 16.0'),
+        findsOneWidget,
+      );
+      if (fullMarks) {
+        await _until(
+          tester,
+          () => find.text('已同步 1 组满分答案到题库。').evaluate().isNotEmpty,
+          '新作答编号的超星满分已进入题库同步',
+        );
+        expect(jsonDecode(bank!.files.values.single)['answers'], ['my answer']);
+        expect(bank.sawAuthorization, isFalse);
+      } else {
+        expect(find.text('重试同步题库'), findsNothing);
+      }
       expect(find.textContaining('99 分'), findsNothing);
       final remaining = legacy
           ? '剩余重做次数待确认'
@@ -757,26 +785,37 @@ void registerWorksheetTests() {
     expect(await _read(browser, '[window.steps, window.submissions]'), [0, 1]);
   });
 
-  testWidgets('统一提交 U校园必修，只有标题的确认框也能提交', (tester) async {
+  testWidgets('统一提交 U校园必修，确认满分后同步题库并取回答案', (tester) async {
+    final bank = await AnswerBankFixture.start();
+    addTearDown(bank.close);
     final entry = Uri.https(
       'ucontent.unipus.cn',
       '/_explorationpc_default/pc.html',
     );
-    final browser = await _open(tester, Site.unipus, entry, {
+    final pages = {
       entry: '''
         <div class="pc-header-task-activity">必修练习</div>
         <div class="pc-body-tip"><span class="pc-body-tip-reuired">必修</span></div>
         <main class="question-abs-question">
           <div class="question-common-abs-scoop fill-blank-reply">
-            <p>Complete this sentence.</p>
+            <p id="prompt">Complete this sentence.</p>
             <span class="comp-abs-input input-user-answer input-can-focus"><input id="answer"></span>
           </div>
           <div class="btn-view"><button class="submit-btn" onclick="window.steps++">确定</button></div>
         </main>
-        <div class="question-common-course-page"><a class="btn" onclick="confirmSubmit()">提 交</a></div>
+        <div class="question-common-course-page">
+          <a class="btn" id="next" onclick="nextQuestion()">下一题</a>
+          <a class="btn" onclick="confirmSubmit()">提 交</a>
+        </div>
         <script>
           window.steps=0;
           window.submissions=0;
+          function nextQuestion(){
+            window.firstReply=document.querySelector('#answer').value;
+            document.querySelector('#answer').value='';
+            document.querySelector('#prompt').textContent='Complete the second sentence.';
+            document.querySelector('#next').remove();
+          }
           function confirmSubmit(){
             document.body.insertAdjacentHTML('beforeend',
               '<div class="ant-modal-confirm"><div class="ant-modal-confirm-title">确定要提交本次作答吗？</div>'+
@@ -789,15 +828,32 @@ void registerWorksheetTests() {
             document.querySelector('.ant-modal-confirm').remove();
             document.querySelector('main').outerHTML=
               '<div class="summary"><div class="summary-title"><span class="title">答题小结</span></div>'+
-              '<div class="info-wrap"><div class="grap-info"><span class="grade">0</span>分</div></div>'+
-              '<div class="answer-info"><div class="subtitle-wrap">已作答 1 题</div><div class="item-wrap">'+
-              '<span class="item-done">1</span></div></div></div>';
+              '<div class="info-wrap"><div class="grap-info"><span class="grade">100</span>分</div></div>'+
+              '<div class="title-box"><div class="title-default">共2道题，客观题2道</div></div>'+
+              '<div class="answer-info"><div class="subtitle-wrap">已作答 2 题</div><div class="item-wrap">'+
+              '<span class="item-right">1</span><span class="item-right">2</span></div></div></div>';
           }
         </script>
       ''',
-    });
+    };
+    final browser = await _open(
+      tester,
+      Site.unipus,
+      entry,
+      pages,
+      answerBankSite: bank.site,
+    );
     await _startWorksheet(tester);
-    await tester.enterText(find.byType(TextFormField), 'title only answer');
+    await tester.enterText(find.byType(TextFormField), 'first page answer');
+    await tester.tap(find.byTooltip('下一题'));
+    await _until(tester, () {
+      final widget = find.byType(WorksheetView).evaluate().firstOrNull?.widget;
+      return widget is WorksheetView &&
+          widget.drafts.single.blank.prompt.contains(
+            'Complete the second sentence.',
+          );
+    }, '下一题题目与输入框');
+    await tester.enterText(find.byType(TextFormField), 'second page answer');
     await _press(tester, '提交作答');
     await _press(tester, '确认提交');
     await _until(
@@ -809,12 +865,53 @@ void registerWorksheetTests() {
     await _press(tester, '确认平台提示并提交');
     await _until(
       tester,
-      () => find.text('本次得分 0 分').evaluate().isNotEmpty,
+      () => find.text('已同步 2 组满分答案到题库。').evaluate().isNotEmpty,
       'U校园答题成绩',
     );
-    expect(find.text('已作答'), findsOneWidget);
-    expect(await _read(browser, 'window.given'), 'title only answer');
+    expect(find.text('本次得分 100 分'), findsOneWidget);
+    expect(find.text('正确'), findsNWidgets(2));
+    expect(await _read(browser, 'window.firstReply'), 'first page answer');
+    expect(await _read(browser, 'window.given'), 'second page answer');
     expect(await _read(browser, '[window.steps, window.submissions]'), [0, 1]);
+    expect(
+      bank.files.values.map(
+        (body) => (jsonDecode(body)['answers'] as List).single,
+      ),
+      unorderedEquals(['first page answer', 'second page answer']),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    final next = await _open(
+      tester,
+      Site.unipus,
+      entry,
+      pages,
+      answerBankSite: bank.site,
+    );
+    await _startWorksheet(tester);
+    await tester.tap(find.byTooltip('从题库获取答案'));
+    await _until(
+      tester,
+      () => find.text('核对 1 个空的答案').evaluate().isNotEmpty,
+      '题库草稿预览',
+    );
+    await _press(tester, '添加到草稿');
+    await _until(
+      tester,
+      () => find.text('已添加 1 项题库答案，可以核对后提交。').evaluate().isNotEmpty,
+      '题库答案添加到草稿',
+    );
+    expect(
+      tester
+          .widget<WorksheetView>(find.byType(WorksheetView))
+          .drafts
+          .single
+          .text,
+      'first page answer',
+    );
+    expect(await _read(next, 'document.querySelector("#answer").value'), '');
+    expect(await _read(next, 'window.submissions'), 0);
+    expect(bank.sawAuthorization, isFalse);
   });
 
   testWidgets('统一作答 U校园先关闭课程信息提示，再显示未答完拦截', (tester) async {

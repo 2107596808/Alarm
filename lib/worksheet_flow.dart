@@ -27,6 +27,8 @@ enum WorksheetPhase {
   blocked,
 }
 
+enum WorksheetBankGrade { unknown, incomplete, full }
+
 typedef WorksheetQuiz = ({String key, String slot, String instance});
 
 typedef _ReviewRow = ({
@@ -66,6 +68,8 @@ class WorksheetFlowPage {
     required this.recordingTickets,
     required this.instructions,
     required this.recordingNotice,
+    required this.answerBankScope,
+    required this.answerBankGrade,
   });
 
   final String key, attempt, source, version, title, score, message;
@@ -79,8 +83,11 @@ class WorksheetFlowPage {
   final List<WorksheetRecording> recordings;
   final Map<String, String> recordingTickets;
   final String instructions, recordingNotice;
+  final String answerBankScope;
+  final WorksheetBankGrade answerBankGrade;
 
   bool get recording => recordings.any((row) => row.recording);
+  bool get explicitFullMarks => answerBankGrade == WorksheetBankGrade.full;
 
   bool supports(WorksheetAction action) => tickets.containsKey(action);
 
@@ -190,6 +197,12 @@ class WorksheetFlowPage {
       },
       instructions: text(data, 'instructions', 2400),
       recordingNotice: text(data, 'recordingNotice', 450),
+      answerBankScope: text(data, 'answerBankScope', 4000),
+      answerBankGrade: switch (data['answerBankGrade']) {
+        'full' => WorksheetBankGrade.full,
+        'incomplete' => WorksheetBankGrade.incomplete,
+        _ => WorksheetBankGrade.unknown,
+      },
     );
   }
 
@@ -404,12 +417,14 @@ class WorksheetOutcomeView extends StatelessWidget {
     required this.waitingMessage,
     required this.problem,
     required this.actions,
+    this.bankStatus,
   });
 
   final String title;
   final WorksheetFlowPage? page;
   final String? waitingMessage;
   final String? problem;
+  final String? bankStatus;
   final List<Widget> actions;
 
   Widget _reviewBadge(String outcome, ColorScheme color) {
@@ -466,6 +481,11 @@ class WorksheetOutcomeView extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 12),
                 child: Text(message, style: TextStyle(color: color.error)),
+              ),
+            if (bankStatus case final status?)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(status),
               ),
             if (result != null) ...[
               if (review)
