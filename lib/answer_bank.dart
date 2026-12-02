@@ -209,6 +209,55 @@ class AnswerBankProblem implements Exception {
   final bool authorization;
 }
 
+class HistoricalBankResult {
+  const HistoricalBankResult(this.message, [this.records = const []]);
+
+  static const noReview = HistoricalBankResult('未找到可核验的历史批阅');
+
+  final String message;
+  final List<AnswerBankRecord> records;
+
+  static HistoricalBankResult fromWeb(Site site, Object? value) {
+    if (value is! Map || value['scope'] is! String) {
+      return noReview;
+    }
+    if (value['grade'] != 'full') {
+      return HistoricalBankResult(
+        value['grade'] == 'incomplete' ? '这次作答未满分' : '无法核验这次作答的满分成绩',
+      );
+    }
+    final fields = value['fields'];
+    if (fields is! List || fields.isEmpty || fields.length > 1000) {
+      return const HistoricalBankResult('已核验满分，但没有可匹配的逐题答案');
+    }
+    final drafts = <WorksheetDraft>[];
+    for (final field in fields.whereType<Map>()) {
+      try {
+        final blank = Blank.fromJson(Map<String, dynamic>.from(field));
+        if (blank.isEssay ||
+            blank.prompt.contains('[页面文字超长，后续内容未读取]') ||
+            site == Site.chaoxing &&
+                (blank.quizKey != value['scope'] ||
+                    blank.questionStemSignature.isEmpty)) {
+          continue;
+        }
+        drafts.add(WorksheetDraft(blank, field));
+      } on TypeError {
+        continue;
+      }
+    }
+    final records = AnswerBankQuestion.read(
+      site,
+      value['scope'] as String,
+      drafts,
+    ).map((question) => question.submitted()).nonNulls.toList();
+    return HistoricalBankResult(
+      records.isEmpty ? '已核验满分，但没有可匹配的逐题答案' : '可补录 ${records.length} 题',
+      records,
+    );
+  }
+}
+
 class AnswerBank {
   AnswerBank({Uri? site}) : _site = site ?? studyUpdateSite;
 
@@ -251,6 +300,22 @@ class AnswerBank {
         }
         await _request(client, 'PUT', record.key, body: record.toJson());
       });
+
+  Future<Set<String>> existing(List<AnswerBankRecord> records) async {
+    final keys = <String>{};
+    await _batch(records, (client, record) async {
+      final existing = await _request(client, 'GET', record.key);
+      if (existing is Map &&
+          existing['version'] == 1 &&
+          existing['key'] == record.key &&
+          existing['answers'] is List) {
+        keys.add(record.key);
+      } else if (existing != null) {
+        throw const AnswerBankProblem('题库已有记录格式有误，未覆盖。');
+      }
+    });
+    return keys;
+  }
 
   Future<void> _batch<T>(
     List<T> items,

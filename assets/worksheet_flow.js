@@ -1,6 +1,6 @@
 (request, {
   site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
-  editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, visible, fingerprint, verify,
+  editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, unipusBankScope, visible, fingerprint, verify,
   activeDocument, unipusOral
 }) => {
   function nodes(root, selector) {
@@ -337,14 +337,8 @@
     const status = unipusStatus(doc);
     if (!status || status.optional) return null;
     const task = doc.defaultView?.studyAlarmUnipusTaskKey?.() ?? doc.location.href;
-    const url = new URL(doc.location.href);
     const activity = doc.querySelector('.pc-header-task-activity');
-    const tab = doc.querySelector('.pc-header-tab-activity');
-    const crumbs = nodes(doc, '.pc-break-crumb-text').map(node => text(node, 180));
-    const answerBankScope = activity ? JSON.stringify([
-      url.pathname, url.searchParams.get('courseResourceId'), url.searchParams.get('cid'),
-      crumbs, tab?.id, text(tab, 180), activity.id, text(activity, 180)
-    ]) : '';
+    const answerBankScope = unipusBankScope(doc);
     const page = {key: `unipus:${fingerprint(task)}`, attempt: '',
       title: text(activity, 180), answerBankScope};
     const closeCourseInfo = () => {

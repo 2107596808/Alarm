@@ -1,4 +1,4 @@
-({ operation, site, answers, imageKey, marker, includeFilled = false, targetQuizKey, historyQuizKey, quizInstance, reviewToken, preferResource = false, skipImageOverlay = false, reportFilled = false, playback, blobRead, fieldIds, flow, videoTask, videoView }, playClip, worksheetFlow) => {
+({ operation, site, answers, imageKey, marker, includeFilled = false, targetQuizKey, historyQuizKey, quizInstance, reviewToken, preferResource = false, skipImageOverlay = false, reportFilled = false, playback, blobRead, fieldIds, flow, videoTask, videoView, deadline, expectedTask }, playClip, worksheetFlow) => {
   const schoolHost = document.location.hostname;
   if (document.location.protocol !== "https:") return [];
   if (site === "classviva" && schoolHost !== "classviva.hkust-gz.edu.cn") return [];
@@ -59,7 +59,9 @@
     };
   }
 
-  const worksheet = operation === 'worksheet' || operation === 'writeWorksheet' || operation === 'worksheetFlow';
+  const historicalBank = operation === 'historicalBank';
+  const unipusBankRead = operation === 'unipusBankRead';
+  const worksheet = historicalBank || unipusBankRead || operation === 'worksheet' || operation === 'writeWorksheet' || operation === 'worksheetFlow';
   const overlayId = `alarm-question-image-${marker}`;
   if (operation === "closeImage") {
     document.getElementById(overlayId)?.remove();
@@ -109,7 +111,8 @@
   const excluded = ".outcome, .feedback, .validation, .MathJax_Preview, .MathJax, " +
     ".MathJax_SVG, .mjx-chtml, .MathJax_Display, mjx-container, [aria-hidden=true], noscript, " +
     ".comp-abs-input > .placeholder, .audio-control-wave-time, " +
-    ".audio-control-bar :is(.startTime, .endTime, .playSpeed, .rateSelect)";
+    ".audio-control-bar :is(.startTime, .endTime, .playSpeed, .rateSelect)" +
+    (unipusBankRead ? ', .component-analysis, .reference-wrapper, .uls-ds__reference, .uls-bc__reference' : '');
   const unipusAudioBar = ".u-ls-audio-bar";
   const mediaPlayers = `audio, video, .video-js, ${unipusAudioBar}`;
   const imageExclusions = `${excluded}, ${unipusAudioBar}, .blankItemDiv, button, .questionflagimage`;
@@ -758,7 +761,13 @@
     return [...unique].filter(([number]) => !conflicts.has(number)).map(([number, values]) => ({number, values}));
   }
 
-  function publishedChoice(question, kind) {
+  function reviewChoiceOptions(question) {
+    const rows = [...question.querySelectorAll(choiceRows)].filter(row => visible(row) &&
+      !row.closest('.correctAnswerBx, .myAnswer, .analysis'));
+    return rows.map((row, index) => choiceOption(row, String.fromCharCode(65 + index)));
+  }
+
+  function publishedChoice(question, kind, options = reviewChoiceOptions(question)) {
     const nodes = visibleAnswerNodes(question);
     const wrappers = [...question.querySelectorAll('.correctAnswerBx')].filter(node =>
       visible(node) && !node.closest('[hidden], [aria-hidden=true]'));
@@ -771,9 +780,6 @@
     const texts = new Set(direct.length ? direct : answerTexts(wrappers));
     if (texts.size !== 1) return null;
     const [text] = texts;
-    const rows = [...question.querySelectorAll(choiceRows)].filter(row => visible(row) &&
-      !row.closest('.correctAnswerBx, .myAnswer, .analysis'));
-    const options = rows.map((row, index) => choiceOption(row, String.fromCharCode(65 + index)));
     if (options.length < 2 || options.length > 26 ||
         options.some(option => !option.text && !option.images.length) ||
         new Set(options.map(option => option.reviewKey)).size !== options.length) return {text};
@@ -828,7 +834,7 @@
     });
   }
 
-  function readHistoryReview(doc) {
+  function historyReviewPanel(doc) {
     if (doc.location.pathname !== historyPath || !historyQuizKey) return null;
     if (!/^\d{1,20}:\d{1,20}:\d{1,20}:(?:\d{1,20}|[0-9a-f]{32})$/.test(historyQuizKey)) return null;
     const [course, clazz, , work] = historyQuizKey.split(':');
@@ -836,7 +842,12 @@
     if (params.get('courseId') !== course || params.get('classId') !== clazz ||
         params.get('workId') !== work) return null;
     const panel = doc.querySelector('#recordDetail');
-    if (!visible(panel)) return null;
+    return visible(panel) ? panel : null;
+  }
+
+  function readHistoryReview(doc) {
+    const panel = historyReviewPanel(doc);
+    if (!panel) return null;
     const questions = publishedQuestions(panel);
     if (!questions.length) return null;
     return {
@@ -865,6 +876,56 @@
       retryAvailable,
       questions
     };
+  }
+
+  function chaoxingBankReview(doc) {
+    const history = doc.location.pathname === historyPath;
+    if (!history && doc.location.pathname !== reviewPath) return null;
+    const scope = history ? historyQuizKey : quizKey(doc);
+    const panel = history ? historyReviewPanel(doc) : doc.querySelector('#RightCon');
+    if (!scope || !visible(panel)) return null;
+    const values = selector => [...panel.querySelectorAll(selector)].filter(visible);
+    const headings = values('.ceyan_name, .DividerBox, .viewBx_tit, .viewMenuTit');
+    const pending = headings.some(node => /待批阅|未批阅|批阅中/.test(node.innerText));
+    const scores = values('.DividerBox .achievement, .ceyan_name .achievement, .viewBx_tit .achievement')
+      .map(node => node.innerText.trim().match(/^(?:本次成绩\s*|本次得分\s*)?(\d+(?:\.\d+)?)\s*分?$/)?.[1]);
+    const maximums = headings.flatMap(node => [...node.innerText.matchAll(/满分\s*[:：]?\s*(\d+(?:\.\d+)?)/g)])
+      .map(match => Number(match[1]));
+    const attempt = history
+      ? headings.some(node => /第\s*[1-9]\d*\s*次作答/.test(node.innerText))
+      : /^\d{1,20}$/.test(new URLSearchParams(doc.location.search).get('workAnswerId') ||
+        doc.querySelector('input#workAnswerId')?.value || '');
+    const questions = values('.TiMu');
+    if (!questions.length) return null;
+    const uniqueMaximums = new Set(maximums);
+    const counts = headings.flatMap(node => [...node.innerText.matchAll(/题量\s*[:：]?\s*(\d+)/g)])
+      .map(match => Number(match[1]));
+    const grade = !pending && attempt && scores.length === 1 && scores[0] &&
+      uniqueMaximums.size === 1 && maximums[0] > 0 &&
+      counts.every(count => count === questions.length)
+      ? Number(scores[0]) === maximums[0] && !values(
+        '.myAnswerBx .marking_cuo, .myAnswerBx .marking_bandui, .CorrectOrNot .marking_cuo, .CorrectOrNot .marking_bandui'
+      ).length ? 'full' : 'incomplete' : 'unknown';
+    return {scope, panel, grade};
+  }
+
+  function reviewedText(question) {
+    const boxes = [...question.querySelectorAll('.myAnswerBx')].filter(visible);
+    const rows = boxes.flatMap(box => {
+      const answer = box.querySelector('.myAnswer');
+      if (!visible(answer) || ![...box.querySelectorAll('.marking_dui')].some(visible)) return [];
+      const text = answer.innerText.trim();
+      const match = text.match(/^第\s*([一二三四五六七八九十\d]+)\s*空\s*[:：]?\s*([\s\S]+)$/);
+      return match ? [{number: blankNumber(match[1]), value: match[2].trim()}] : [];
+    });
+    const published = publishedFill(question, visibleAnswerNodes(question), true);
+    const verified = rows.length ? rows : published.flatMap(({number, values}) =>
+      values.length === 1 ? [{number, value: values[0]}] : []);
+    if (!verified.length || (published.length && published.length !== verified.length)) return [];
+    const numbers = verified.slice().sort((left, right) => left.number - right.number);
+    return numbers.every(({number, value}, index) => number === index + 1 && value && value.length <= 1200) &&
+      (!published.length || published.every(({number, values}) => values.includes(numbers[number - 1]?.value)))
+      ? numbers.map(row => row.value) : [];
   }
 
   if (operation === "review") {
@@ -1572,6 +1633,9 @@
   const unipusMenus = '.uls-ds__menu--portal, .uls-ds__mobile-menu';
   const unipusTrigger = '.uls-ds__select-trigger';
   const unipusBankActive = '.uls-bc__blank.is-active, .uls-bc__blank[aria-pressed=true]';
+  const unipusTextInputs = 'input.input-user-answer, textarea.input-user-answer, .question-common-abs-fill-blank input, ' +
+    '.question-common-abs-textmatch .input-wrapper input, textarea.question-inputbox-input, ' +
+    `${unipusScoopBlank} .comp-abs-input.input-user-answer input`;
   const textOf = element => (element?.textContent || '').replace(/\s+/g, ' ').trim();
   const unipusClickable = element => visible(element) &&
     !element.matches(':disabled, [readonly], [aria-disabled=true], .is-disabled') &&
@@ -1671,7 +1735,7 @@
   function readWorksheetFlow(verify) {
     return worksheetFlow(flow, {
       site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
-      editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, visible, fingerprint, verify,
+      editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, unipusBankScope, visible, fingerprint, verify,
       activeDocument, unipusOral
     });
   }
@@ -1832,7 +1896,7 @@
     return null;
   }
 
-  function unipusProjection(doc, prefix, targetGroup) {
+  function unipusProjection(doc, prefix, targetGroup, review = false) {
     const status = unipusStatus(doc);
     if (!status || status.optional) return [];
     const fields = [];
@@ -1871,18 +1935,21 @@
       if (targetGroup && targetGroup !== group) continue;
       const custom = question.matches('.uls-sc__question');
       const rows = [...question.querySelectorAll(custom
-        ? '.uls-sc__option' : '.option-wrap:not(.option-wrap-review) > .option.isNotReview')]
+        ? '.uls-sc__option' : review ? '.option-wrap-review > .option' : '.option-wrap:not(.option-wrap-review) > .option.isNotReview')]
         .filter(row => visible(row) && row.closest(unipusChoices) === question);
-      if (custom && rows.some(row => row.matches(unipusReviewedChoice))) continue;
-      if (!targetGroup && !rows.some(unipusClickable)) continue;
-      if (custom && !status.submit && !rows.every(row => row.matches('[tabindex="0"], [aria-pressed]'))) continue;
+      if (review ? custom && !rows.every(row => row.matches('[tabindex="-1"]'))
+        : custom && rows.some(row => row.matches(unipusReviewedChoice)) ||
+          !targetGroup && !rows.some(unipusClickable) ||
+          custom && !status.submit && !rows.every(row => row.matches('[tabindex="0"], [aria-pressed]'))) continue;
       const options = unipusOptions(rows, '.uls-sc__option-badge, .caption', '.uls-sc__option-text, .content');
       if (!options.length) continue;
       const kind = question.matches('.multipleChoice') || question.closest(unipusQuestion)?.matches('.multipleChoice') ? 'multiple'
         : rows.every(row => row.matches('.uls-judgment__option')) ? 'boolean' : 'single';
       const stem = question.querySelector('.uls-sc__stem-card') ?? question;
       const details = unipusDetails([], [stem], group, question, options);
-      const selected = () => options.filter(option => option.row.matches(unipusSelected)).map(option => option.key);
+      const right = custom ? '.uls-sc__option--right, .uls-sc__option--correct-hint' : '.right';
+      if (review && !rows.some(row => row.matches(right))) continue;
+      const selected = () => options.filter(option => option.row.matches(review ? right : unipusSelected)).map(option => option.key);
       addChoice(details, options, kind, {
         mode: 'choice',
         selected,
@@ -1904,11 +1971,12 @@
       slots.forEach((slot, index) => {
         const trigger = slot.querySelector(bank ? '.uls-bc__blank' : unipusTrigger);
         const key = keys[index];
-        if (!unipusClickable(trigger) || !/^\d{1,4}$/.test(key) ||
+        if (!(review ? visible(trigger) && trigger.disabled : unipusClickable(trigger)) || !/^\d{1,4}$/.test(key) ||
             keys.indexOf(key) !== keys.lastIndexOf(key)) return;
         const shell = trigger.closest('.uls-ds__select-shell');
         const mode = bank ? 'bank' : (shell ? shell.matches('.is-shared') : options.length > 0)
           ? 'shared' : 'inline';
+        if (review && (mode === 'inline' || !(bank ? trigger.matches('.is-right') : shell?.matches('.is-right')))) return;
         const read = () => bank ? textOf(trigger) : textOf(trigger.querySelector('.uls-ds__select-value'));
         const empty = () => bank ? !trigger.matches('.has-value') :
           !shell?.matches('.has-value') && !read();
@@ -1918,7 +1986,7 @@
       });
     }
 
-    for (const list of doc.querySelectorAll(unipusSequence)) {
+    for (const list of review ? [] : doc.querySelectorAll(unipusSequence)) {
       if (!visible(list)) continue;
       const group = nextGroup(list, 'sequence', '.sequence-reply-view-item-text');
       if (targetGroup && targetGroup !== group) continue;
@@ -1940,22 +2008,21 @@
     }
 
     const byRoot = new Map();
-    for (const input of doc.querySelectorAll(
-      'input.input-user-answer, textarea.input-user-answer, .question-common-abs-fill-blank input, ' +
-      '.question-common-abs-textmatch .input-wrapper input, textarea.question-inputbox-input, ' +
-      `${unipusScoopBlank} .comp-abs-input.input-user-answer.input-can-focus input`
-    )) {
+    for (const input of doc.querySelectorAll(unipusTextInputs)) {
       const root = input.closest(unipusTextBlocks) ?? input.closest(unipusQuestion);
-      if (!root || !unipusClickable(input) || input.closest(`${unipusOral}, .option-wrap-review`)) continue;
+      if (!root || !(review ? visible(input) && input.readOnly : unipusClickable(input)) ||
+          input.closest(`${unipusOral}, .option-wrap-review`)) continue;
       if (!byRoot.has(root)) byRoot.set(root, []);
       byRoot.get(root).push(input);
     }
     for (const [root, controls] of byRoot) {
+      if (review && controls.some(input => !input.value.trim() || !input.matches('.right, .answer-right') &&
+          !input.closest('.input-user-answer.answer-right, .input-wrapper.right'))) continue;
       const group = nextGroup(root, 'fill', 'input, textarea, [contenteditable]');
       if (targetGroup && targetGroup !== group) continue;
       const details = unipusDetails(controls, [root], group, root);
       controls.forEach((input, index) => {
-        const editor = editorValue(input);
+        const editor = review ? {read: () => input.value} : editorValue(input);
         if (!editor || !details.prompt) return;
         const essay = input.matches('textarea.question-inputbox-input');
         fields.push({...details, id: `${group}:text-${index + 1}`,
@@ -1979,6 +2046,125 @@
       current: field => active() ? unipusProjection(doc, prefix, field.group)
         .find(row => sameField(row, field) && row.kind === field.kind && row.editor.mode === field.editor.mode) : null,
     };
+  }
+
+  function unipusBankScope(doc) {
+    const url = new URL(doc.location.href);
+    const activity = doc.querySelector('.pc-header-task-activity');
+    const tab = doc.querySelector('.pc-header-tab-activity');
+    const crumbs = [...doc.querySelectorAll('.pc-break-crumb-text')].filter(visible)
+      .map(node => (node.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 180));
+    const title = node => visible(node) ? (node.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 180) : '';
+    return activity ? JSON.stringify([
+      url.pathname, url.searchParams.get('courseResourceId'), url.searchParams.get('cid'),
+      crumbs, tab?.id, title(tab), activity.id, title(activity)
+    ]) : '';
+  }
+
+  function unipusHistoryGrade(summary, fullNumbers) {
+    let fiber = summary[Object.keys(summary).find(key => key.startsWith('__reactFiber$'))];
+    for (let level = 0; fiber && level < 12; level++, fiber = fiber.return) {
+      const current = fiber.stateNode?.props?.summary;
+      const data = current?.userData;
+      const info = data?.courseAnswer?.submitInfo;
+      if (!info) continue;
+      if (info.pass !== true || info.state?.expired || typeof info.state?.score_pct !== 'number') return 'unknown';
+      if (info.state.score_pct !== 1) return 'incomplete';
+      if (!fullNumbers) return 'unknown';
+      return 'full';
+    }
+    return 'unknown';
+  }
+
+  async function unipusHistoricalBank(doc, trail) {
+    const status = unipusStatus(doc);
+    const scope = unipusBankScope(doc);
+    const activity = doc.querySelector('.pc-header-task-activity');
+    const taskMatches = () => {
+      if (!expectedTask) return true;
+      if (!activity) return false;
+      if (activity.id === expectedTask || activity.dataset.taskId === expectedTask) return true;
+      let fiber = activity[Object.keys(activity).find(key => key.startsWith('__reactFiber$'))];
+      for (let level = 0; fiber && level < 4; level++, fiber = fiber.return) {
+        if (fiber.key === expectedTask) return true;
+      }
+      return false;
+    };
+    if (!status || status.optional || !scope || !activeDocument(doc) ||
+        !taskMatches() || !Number.isSafeInteger(deadline) || Date.now() >= deadline) return null;
+    const view = doc.defaultView;
+    const task = () => view.studyAlarmUnipusTaskKey?.() ?? doc.location.href;
+    const initialTask = task();
+    const active = () => Date.now() < deadline && activeDocument(doc) &&
+      !unipusOptional(doc) && unipusBankScope(doc) === scope &&
+      doc.querySelector('.pc-header-task-activity') === activity;
+    const unique = (root, selector, accepts) => {
+      const matches = [...root.querySelectorAll(selector)].filter(node => visible(node) && accepts(node));
+      return matches.length === 1 ? matches[0] : null;
+    };
+    const summary = () => unique(doc, '.summary', node => textOf(node.querySelector('.summary-title .title')) === '答题小结');
+    const summaryButton = () => unique(doc, '.question-common-course-page > a.btn:not(._dis)',
+      node => textOf(node) === '查看答题小结' && !node.hasAttribute('href'));
+    const wait = async (read, timeout = 1200) => {
+      const end = Date.now() + timeout;
+      while (active() && Date.now() < end) {
+        const value = read();
+        if (value) return value;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      return null;
+    };
+    async function openSummary() {
+      const current = summary();
+      if (current || !active()) return current;
+      const button = await wait(summaryButton);
+      if (!active()) return null;
+      button?.click();
+      return wait(summary);
+    }
+    const rows = panel => [...panel.querySelectorAll('.answer-info .item-wrap > span')].filter(visible);
+    const countOf = panel => Number(textOf(panel.querySelector('.title-box .title-default')).match(/共\s*(\d+)\s*道题/)?.[1]);
+    const verified = (panel, items, count) => unipusHistoryGrade(panel, Number.isInteger(count) &&
+      count > 0 && count <= 120 && count === items.length && items.every((node, index) =>
+        node.matches('.item-right') && textOf(node) === String(index + 1)));
+    let panel = await openSummary();
+    if (!panel) return summaryButton() ? {scope, grade: 'unknown', fields: []} : null;
+    const count = countOf(panel);
+    const grade = verified(panel, rows(panel), count);
+    if (grade !== 'full') return {scope, grade, fields: []};
+    const collected = new Map();
+    for (let index = 0; index < count && active(); index++) {
+      panel = index === 0 ? panel : await openSummary();
+      if (!panel) break;
+      const items = rows(panel);
+      if (countOf(panel) !== count || verified(panel, items, count) !== 'full') break;
+      if (!active()) return null;
+      items[index].click();
+      const fields = await wait(() => {
+        if (summary() || !summaryButton()) return null;
+        const projected = unipusProjection(doc, `${trail}:history`, undefined, true);
+        const binding = worksheetBinding(doc, doc);
+        return projected.length ? projected.map(field => serializeWorksheetField({...field, ...binding})) : null;
+      });
+      for (const field of fields ?? []) {
+        const list = collected.get(field.group) ?? new Map();
+        const previous = list.get(field.number);
+        if (previous === undefined) list.set(field.number, field);
+        else if (JSON.stringify({...previous, worksheetInstance: ''}) !==
+            JSON.stringify({...field, worksheetInstance: ''})) list.set(field.number, false);
+        collected.set(field.group, list);
+      }
+    }
+    if (!active()) return null;
+    if (initialTask !== task() && !summaryButton() && !summary()) return null;
+    await openSummary();
+    return {scope, grade, fields: [...collected.values()].flatMap(group =>
+      [...group.values()].some(value => value === false) ? [] : [...group.values()])};
+  }
+
+  if (unipusBankRead && site === 'unipus') {
+    const targets = documents.filter(({doc}) => unipusStatus(doc) && activeDocument(doc));
+    return targets.length === 1 ? unipusHistoricalBank(targets[0].doc, targets[0].trail) : null;
   }
 
   async function unipusWait(context, read) {
@@ -2214,10 +2400,26 @@
     return selection === null ? null : {selection};
   }
 
+  function serializeWorksheetField(row) {
+    const {editor, images, documentPages, choice, targets, worksheetActive,
+      targetContext, project, ...field} = row;
+    return {
+      ...field,
+      ...(worksheet && choice ? {
+        selection: currentSelection(row),
+        initialOnly: editor.mode === 'bank' || editor.mode === 'sequence' && !editor.reorder,
+        sequence: editor.mode === 'sequence'
+      } : {}),
+      ...(includeFilled || worksheet ? choice ? {choiceFilled: !editor.empty()} : {existing: editor.read()} : {})
+    };
+  }
+
   const projected = [];
   const previewGroups = new Map();
   const unipusGroups = new Map();
-  const questionDocuments = site === 'chaoxing' ? visibleQuizDocuments() : documents;
+  const bankReviews = [];
+  const questionDocuments = site !== 'chaoxing' ? documents : historicalBank && location.pathname === historyPath
+    ? [{doc: document, trail: 'root'}] : visibleQuizDocuments();
   for (const { doc, trail } of questionDocuments) {
     if (site === 'unipus') {
       const context = unipusContext(doc, trail);
@@ -2285,17 +2487,23 @@
         });
       });
     }
-    if (site === "chaoxing" && doc.location.pathname === editPath) {
+    if (site === 'chaoxing' && (historicalBank || doc.location.pathname === editPath)) {
+      const review = historicalBank ? chaoxingBankReview(doc) : null;
+      if (historicalBank && !review) continue;
+      const bankReview = review && {scope: review.scope, grade: review.grade, fields: []};
+      if (bankReview) bankReviews.push(bankReview);
+      if (review && review.grade !== 'full') continue;
+      const output = bankReview?.fields ?? projected;
       const params = new URLSearchParams(doc.location.search);
       const courseId = params.get("courseId") || doc.querySelector('input[name="courseId"]')?.value;
       const chapterId = params.get("knowledgeid");
       const workId = params.get("workId");
       const attemptId = params.get("workAnswerId") || "";
-      const workTitle = doc.querySelector(".ceyan_name h3")?.textContent.trim().slice(0, 180) || "";
-      const quiz = quizKey(doc);
+      const workTitle = doc.querySelector(".ceyan_name h3, .viewHead .headName")?.textContent.trim().slice(0, 180) || "";
+      const quiz = review?.scope ?? quizKey(doc);
       const taskId = params.get("jobid")?.trim() || "";
       const chapterTask = quiz && taskId && !/^(?:0|null|undefined)$/i.test(taskId);
-      const form = doc.querySelector("#RightCon form#form1");
+      const form = review?.panel.querySelector('#ZyBottom') ?? review?.panel ?? doc.querySelector("#RightCon form#form1");
       const binding = worksheetBinding(doc, form);
       const questions = [...(form?.querySelectorAll(".TiMu") ?? [])].filter(visible);
       const retryState = quizInstance && doc.studyAlarmQuiz;
@@ -2307,15 +2515,23 @@
         if (retryState && retryState.touched.has(question)) return;
         const { type, label: typeLabel } = chaoxingQuestionType(question);
         const essay = essayTypes.has(type);
-        const matching = type === 11 && chapterTask ? matchingQuestion(question, form) : null;
-        const fields = type === 11 ? [] : essay
+        const matching = !review && type === 11 && chapterTask ? matchingQuestion(question, form) : null;
+        const historicalText = review && (type === 2 || /填空/.test(typeLabel)) ? reviewedText(question) : [];
+        const fields = review || type === 11 ? [] : essay
           ? [...question.querySelectorAll('textarea[id^="answer"]')]
           : [...question.querySelectorAll('.blankItemDiv textarea[id^="answerEditor"]')];
         const blankCount = retryState && Number(question.querySelector('input[name^="tiankongsize"]')?.value);
         if (!essay && blankCount > 0 && fields.length < blankCount) return;
-        const choice = fields.length || type === 11 ? null : choicesFor(question, type, typeLabel);
-        if (!fields.length && !choice && !matching) return;
+        const reviewKind = /判断/.test(typeLabel) || type === 3 ? 'boolean' : /多选/.test(typeLabel) || type === 1 ? 'multiple'
+          : /单选/.test(typeLabel) || type === 0 ? 'single' : null;
+        const reviewOptions = review && reviewKind ? reviewChoiceOptions(question) : [];
+        const chosen = reviewOptions.length ? publishedChoice(question, reviewKind, reviewOptions)?.selected : null;
+        const choice = review ? chosen && checkedChoices(reviewOptions, reviewKind, {
+          empty: () => false, selected: () => reviewOptions.filter(option => chosen.includes(option.reviewKey)).map(option => option.key)
+        }) : fields.length || type === 11 ? null : choicesFor(question, type, typeLabel);
+        if (!fields.length && !choice && !matching && !historicalText.length) return;
         const stem = question.querySelector(".Zy_TItle") ?? question;
+        if (review && stem === question) return;
         const group = `${trail}:${quizState(doc).id}:${courseId || ""}:${chapterId || ""}:${workId || ""}:${attemptId}:${index}`;
         const clips = questionClipTargets(question);
         const mediaStem = textOf(question.querySelector('.Zy_TItle, :scope > p') ?? stem);
@@ -2379,12 +2595,12 @@
         const details = questionDetails(fields, [stem],
           group, targets.map(target => target.clip), choice?.options, extra, references);
         const identity = questionIdentity(question);
-        if (retryState && !identity.questionId) return;
+        if ((retryState || review) && !identity.questionId) return;
         if (choice) {
           const id = group + ':choice:' + (identity.questionId || '');
           if (retryState && (retryState.filled.has(retryAnswerKey(identity, 1)) || question.contains(doc.activeElement))) return;
           const kindLabels = {single: '单选题', multiple: '多选题', boolean: '判断题'};
-          projected.push({
+          output.push({
             ...details, ...binding, prompt: details.prompt || '[选择题]', missingReferencedTable, id,
             label: '第 ' + (index + 1) + ' 题 · ' + kindLabels[choice.kind],
             courseId, chapterId, workTitle, quizKey: quiz, ...identity,
@@ -2395,7 +2611,16 @@
         }
         const appendedBlankMarkers = !essay && stem !== question && Boolean(details.prompt);
         if (appendedBlankMarkers) {
-          details.prompt += `\n${fields.map((_, fieldIndex) => `【第 ${fieldIndex + 1} 空】`).join(" ")}`;
+          details.prompt += `\n${(review ? historicalText : fields).map((_, fieldIndex) => `【第 ${fieldIndex + 1} 空】`).join(" ")}`;
+        }
+        if (review) {
+          if (!appendedBlankMarkers) return;
+          historicalText.forEach((value, index) => output.push({
+            ...details, ...binding, ...identity, missingReferencedTable, quizKey: quiz,
+            id: `${group}:${index + 1}`, label: `第 ${index + 1} 空`, number: index + 1,
+            total: historicalText.length, kind: 'blank', editor: {read: () => value}
+          }));
+          return;
         }
         fields.forEach((field, fieldIndex) => {
           const editor = essay ? answerEditorValue(field) : editorValue(field);
@@ -2419,6 +2644,9 @@
       });
     }
   }
+  if (historicalBank) return bankReviews.map(({scope, grade, fields}) => ({
+    scope, grade, fields: fields.slice(0, 1000).map(serializeWorksheetField)
+  }));
   if (operation === 'media' && site !== 'chaoxing') {
     const groups = new Map();
     for (const field of projected) {
@@ -2481,19 +2709,7 @@
     const wanted = Array.isArray(fieldIds) ? new Set(fieldIds) : null;
     const available = projected.filter(field => (!wanted || wanted.has(field.id)) &&
       (worksheet ? field.worksheetActive?.() : includeFilled || field.editor.empty()));
-    const serialize = row => {
-      const {editor, images, documentPages, choice, targets, worksheetActive,
-        targetContext, project, ...field} = row;
-      return {
-        ...field,
-        ...(worksheet && choice ? {
-          selection: currentSelection(row),
-          initialOnly: editor.mode === 'bank' || editor.mode === 'sequence' && !editor.reorder,
-          sequence: editor.mode === 'sequence'
-        } : {}),
-        ...(includeFilled || worksheet ? choice ? {choiceFilled: !editor.empty()} : {existing: editor.read()} : {})
-      };
-    };
+    const serialize = serializeWorksheetField;
     if (site !== 'unipus') return available.map(serialize);
     return (async () => {
       const collected = [];

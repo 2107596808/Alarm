@@ -9,6 +9,7 @@ import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/answer_bank.dart';
 import 'package:study_alarm/chaoxing_review.dart';
+import 'package:study_alarm/historical_answer_bank_page.dart';
 import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/school_session.dart';
 import 'package:study_alarm/study.dart';
@@ -44,6 +45,7 @@ Future<InAppWebViewController> _open(
   String? targetQuizKey,
   Directory? profile,
   Uri? answerBankSite,
+  ValueChanged<HistoricalBankResult>? onHistoricalBankRead,
   Map<Uri, WebResourceResponse> resources = const {},
   FutureOr<WebResourceResponse?> Function(WebResourceRequest)? intercept,
 }) async {
@@ -62,6 +64,7 @@ Future<InAppWebViewController> _open(
         entry: entry,
         preferWorksheet: preferWorksheet,
         targetQuizKey: targetQuizKey,
+        onHistoricalBankRead: onHistoricalBankRead,
         store: store,
         answerBank: answerBankSite == null
             ? null
@@ -107,6 +110,15 @@ Future<void> _tapWorksheetAi(WidgetTester tester) async {
 }
 
 Future<void> _startWorksheet(WidgetTester tester) async {
+  await _openWorksheetView(tester);
+  await _until(
+    tester,
+    () => find.byType(WorksheetView).evaluate().isNotEmpty,
+    '统一作答页打开',
+  );
+}
+
+Future<void> _openWorksheetView(WidgetTester tester) async {
   final entry = find.widgetWithText(TextButton, '统一作答');
   await _until(
     tester,
@@ -118,11 +130,6 @@ Future<void> _startWorksheet(WidgetTester tester) async {
     timeout: Duration(seconds: Platform.isAndroid ? 60 : 15),
   );
   await tester.tap(entry);
-  await _until(
-    tester,
-    () => find.byType(WorksheetView).evaluate().isNotEmpty,
-    '统一作答页打开',
-  );
 }
 
 Future<void> _tapWrite(WidgetTester tester) async {
@@ -164,6 +171,280 @@ Future<void> _press(WidgetTester tester, String label) async {
 }
 
 void registerWorksheetTests() {
+  testWidgets('批量补录历史作业保留已收录和跳过原因，确认前不上传', (tester) async {
+    final bank = await AnswerBankFixture.start();
+    addTearDown(bank.close);
+    final site = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/selectWorkQuestionYiPiYue',
+      {
+        'courseId': '1',
+        'classId': '2',
+        'knowledgeid': '3',
+        'workId': '4',
+        'workAnswerId': '5',
+      },
+    );
+    final second = site.replace(
+      queryParameters: {...site.queryParameters, 'workAnswerId': '6'},
+    );
+    final third = site.replace(
+      queryParameters: {...site.queryParameters, 'workAnswerId': '7'},
+    );
+    final works = [
+      for (final (index, url) in [site, second, third].indexed)
+        Work(
+          id: 'history-$index',
+          site: Site.chaoxing,
+          title: '历史作业 ${index + 1}',
+          course: '英语',
+          state: WorkState.submitted,
+          url: url,
+        ),
+    ];
+    final profile = await Directory.systemTemp.createTemp(
+      'study-history-batch-',
+    );
+    final session = await SchoolSession.open(profile);
+    final store = StudyStore(supportDirectory: profile);
+    await store.open();
+    final paths = {
+      for (final (index, url) in [site, second, third].indexed) url: index,
+    };
+    String page(int index) =>
+        '''<div id="RightCon">
+      <div class="ceyan_name"><h3>历史测验</h3><span>题量: 1</span><span>满分: 1</span></div>
+      <div class="DividerBox"><span class="achievement">本次成绩${index == 2 ? 0 : 1}分</span></div>
+      <div id="ZyBottom"><div class="TiMu" id="question${index + 1}">
+        <div class="Zy_TItle"><span class="newZy_TItle">填空题</span>Complete statement ${index + 1}.</div>
+        <div class="correctAnswer">第一空：answer ${index + 1}</div>
+      </div></div></div>''';
+    final client = AnswerBank(site: bank.site);
+    HistoricalBankResult? first;
+    await _open(
+      tester,
+      Site.chaoxing,
+      site,
+      {site: page(0)},
+      targetQuizKey: '1:2:3:4',
+      onHistoricalBankRead: (result) => first = result,
+    );
+    await _until(tester, () => first != null, '读取首个历史测试作业');
+    expect(first!.records, hasLength(1));
+    await client.sync(first!.records);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HistoricalAnswerBankPage(
+          works: works,
+          bank: client,
+          reader: (work, done) => SchoolBrowser(
+            site: Site.chaoxing,
+            entry: work.url!,
+            store: store,
+            environment: session.environment,
+            targetQuizKey: '1:2:3:4',
+            onHistoricalBankRead: done,
+            interceptRequest: (request) async =>
+                localPage(switch (paths[request.url.uriValue]) {
+                  final int index => page(index),
+                  _ => null,
+                }),
+          ),
+        ),
+      ),
+    );
+    await _press(tester, '全选未扫描');
+    await _press(tester, '扫描所选（3）');
+    await _until(
+      tester,
+      () => find.text('已扫描 3/3 份 · 可补录 1 题 · 已收录 1 题').evaluate().isNotEmpty,
+      '批阅扫描和题库预检',
+    );
+    expect(find.textContaining('这次作答未满分'), findsOneWidget);
+    expect(bank.writes, 1);
+    await _press(tester, '上传 1 题');
+    await _press(tester, '取消');
+    expect(bank.writes, 1);
+    await _press(tester, '上传 1 题');
+    await _press(tester, '确认上传');
+    await _until(tester, () => bank.writes == 2, '只上传新增的答案');
+    expect(bank.sawAuthorization, false);
+  });
+
+  testWidgets('历史作业补录超星满分填空和多选，换序后仍可从题库获取', (tester) async {
+    final bank = await AnswerBankFixture.start();
+    addTearDown(bank.close);
+    final editor = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/doHomeWorkNew',
+      {
+        'courseId': '31',
+        'classId': '32',
+        'knowledgeid': '33',
+        'workId': '34',
+        'workAnswerId': '35',
+        'jobid': '36',
+      },
+    );
+    final review = editor.replace(
+      path: '/mooc-ans/work/selectWorkQuestionYiPiYue',
+    );
+    const fill =
+        '<div class="Zy_TItle"><i class="fl">1</i><span class="newZy_TItle">填空题</span>Read and fill the two blanks.</div>';
+    const choice =
+        '<div class="Zy_TItle"><i class="fl">2</i><span class="newZy_TItle">多选题</span>Select the two prime numbers.</div>';
+    const ui =
+        '<div class="ceyan_name"><h3>历史练习</h3><span>题量: 2</span><span>满分: 10</span></div>';
+    final pages = {
+      review:
+          '''<div id="RightCon">$ui
+        <div class="DividerBox"><span class="achievement" id="grade">本次成绩<i>9</i>分</span></div>
+        <div id="ZyBottom"><div class="TiMu" id="question1">$fill
+        <div class="myAllAnswerBx"><div class="myAnswerBx"><div class="myAnswer">第一空：<p>alpha</p></div><span class="marking_dui"></span></div>
+         <div class="myAnswerBx"><div class="myAnswer">第二空：<p>beta</p></div><span class="marking_dui"></span></div></div>
+        <div class="correctAnswerBx"><div class="correctAnswer">第一空：<p>alpha</p></div><div class="correctAnswer">第二空：<p>beta</p></div></div></div>
+        <div class="TiMu" id="question2">$choice
+          <ul class="Zy_ulTop"><li>A. 2</li><li>B. 4</li><li>C. 7</li></ul>
+          <div class="correctAnswer">正确答案：AC</div></div></div>
+        <button onclick="window.attempts++">重做</button>
+        </div><script>window.attempts=0;</script>''',
+      editor:
+          '''<div id="RightCon">$ui<form id="form1">
+        <div class="TiMu" id="question1">$fill<div class="blankItemDiv"><textarea id="answerEditor1"></textarea><textarea id="answerEditor2"></textarea></div></div>
+        <div class="TiMu" id="question2">$choice
+          <ul class="Zy_ulTop"><li><label><input type="checkbox">A. 7</label></li><li><label><input type="checkbox">B. 2</label></li><li><label><input type="checkbox">C. 4</label></li></ul>
+        </div></form></div>''',
+    };
+    final browser = await _open(
+      tester,
+      Site.chaoxing,
+      review,
+      pages,
+      answerBankSite: bank.site,
+    );
+    await _openWorksheetView(tester);
+    await _press(tester, '补录到题库');
+    await _until(
+      tester,
+      () => find.text('这次作答未满分').evaluate().isNotEmpty,
+      '非满分跳过',
+    );
+    expect(bank.writes, 0);
+    await _read(browser, "document.querySelector('#grade i').textContent='10'");
+    await _press(tester, '补录到题库');
+    await _press(tester, '取消');
+    expect(bank.writes, 0);
+    await _press(tester, '补录到题库');
+    await _press(tester, '确认上传');
+    await _until(tester, () => bank.writes == 2, '两题已补录');
+    expect(await _read(browser, 'window.attempts'), 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    final editing = await _open(
+      tester,
+      Site.chaoxing,
+      editor,
+      pages,
+      answerBankSite: bank.site,
+    );
+    await _startWorksheet(tester);
+    final view = tester.widget<WorksheetView>(find.byType(WorksheetView));
+    final questions = AnswerBankQuestion.read(
+      Site.chaoxing,
+      '31:32:33:34',
+      view.drafts,
+    );
+    final lookup = await AnswerBank(site: bank.site).lookup(questions);
+    expect(
+      lookup.answers.map((answer) => answer.value),
+      containsAll(['alpha', 'beta']),
+    );
+    expect(
+      lookup.answers
+          .singleWhere((answer) => answer.blank.kind == 'multiple')
+          .chosenOptions
+          .map((option) => option.text),
+      unorderedEquals(['2', '7']),
+    );
+    expect(
+      await _read(editing, 'document.querySelectorAll("input:checked").length'),
+      0,
+    );
+  });
+
+  testWidgets('历史作业补录U校园逐题解析，不把舍入的100分当满分', (tester) async {
+    final bank = await AnswerBankFixture.start();
+    addTearDown(bank.close);
+    final entry = Uri.https(
+      'ucontent.unipus.cn',
+      '/_explorationpc_default/pc.html',
+    );
+    const head =
+        '<div class="pc-header-task-activity" id="history-task">必修作业</div>';
+    const question =
+        '<div class="question-abs-question"><div class="question-common-abs-scoop fill-blank-reply"><p>Complete the historical sentence.</p>';
+    final editor = entry.replace(queryParameters: {'mode': 'editor'});
+    final pages = {
+      entry:
+          '''$head<div id="content"></div><script>
+        window.points=0.9998;
+        window.analysisVisits=0;
+        function summary(){
+          document.querySelector('#content').innerHTML=
+          '<div class="summary"><div class="summary-title"><span class="title">答题小结</span></div>'+
+          '<div class="info-wrap"><div class="grap-info"><span class="grade">100</span></div></div>'+
+          '<div class="title-box"><span class="title-default">共1道题，客观题1道</span></div>'+
+          '<div class="answer-info"><div class="item-wrap"><span class="item-right" onclick="analysis()">1</span></div></div></div>';
+          document.querySelector('.summary').__reactFiber\$fixture={return:{stateNode:{props:{summary:{userData:{courseAnswer:{submitInfo:{pass:true,state:{score_pct:window.points}}}}}}}}};
+        }
+        function analysis(){
+          window.analysisVisits++;
+          document.querySelector('#content').innerHTML=${jsonEncode('$question<span class="comp-abs-input input-user-answer answer-right"><input readonly value="verified"></span></div></div><div class="question-common-course-page"><a class="btn" onclick="summary()">查看答题小结</a></div>')};
+        }
+        summary();</script>''',
+      editor:
+          '$head$question<span class="comp-abs-input input-user-answer input-can-focus"><input></span></div></div>',
+    };
+    final browser = await _open(
+      tester,
+      Site.unipus,
+      entry,
+      pages,
+      answerBankSite: bank.site,
+    );
+    await _openWorksheetView(tester);
+    await _press(tester, '补录到题库');
+    await _until(
+      tester,
+      () => find.text('这次作答未满分').evaluate().isNotEmpty,
+      '舍入满分没有收录',
+    );
+    expect(await _read(browser, 'window.analysisVisits'), 0);
+    await _read(browser, 'window.points=1;summary()');
+    await _press(tester, '补录到题库');
+    await _press(tester, '确认上传');
+    await _until(tester, () => bank.writes == 1, '逐题解析的答案已收录');
+    expect(await _read(browser, 'window.analysisVisits'), 1);
+    expect(await _read(browser, "!!document.querySelector('.summary')"), true);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    await _open(tester, Site.unipus, editor, pages, answerBankSite: bank.site);
+    await _startWorksheet(tester);
+    final view = tester.widget<WorksheetView>(find.byType(WorksheetView));
+    final scope = jsonEncode([
+      entry.path,
+      null,
+      null,
+      [],
+      null,
+      '',
+      'history-task',
+      '必修作业',
+    ]);
+    final questions = AnswerBankQuestion.read(Site.unipus, scope, view.drafts);
+    final lookup = await AnswerBank(site: bank.site).lookup(questions);
+    expect(lookup.answers.single.value, 'verified');
+  });
   for (final forbidden in [false, true]) {
     testWidgets(
       forbidden

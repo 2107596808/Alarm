@@ -7,9 +7,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'android_background_sync.dart';
+import 'answer_bank.dart';
 import 'app_update.dart';
 import 'chaoxing.dart';
 import 'chaoxing_review.dart';
+import 'historical_answer_bank_page.dart';
 import 'school_browser.dart';
 import 'school_session.dart';
 import 'school_login.dart';
@@ -923,6 +925,48 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _openHistoricalAnswerBank(List<Work> works) async {
+    if (!ready || !mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final sites = works.map((work) => work.site).toSet();
+    if (sites.isEmpty || sites.any(syncPaused.contains)) return;
+    syncPaused.addAll(sites);
+    for (final site in sites) {
+      if (inFlight[site] case final running?) {
+        _queueRefresh(site, running.target);
+        running.cancel();
+      }
+    }
+    final quizKeys = data.work.values.map(chaoxingWorkQuizKey).nonNulls.toSet();
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => HistoricalAnswerBankPage(
+            works: works,
+            reader: (work, accepted) => SchoolBrowser(
+              site: work.site,
+              entry: work.url!,
+              store: store,
+              environment: session?.environment,
+              session: session,
+              login: login,
+              interceptRequest: widget.interceptBrowserRequest,
+              courseTitle: work.course,
+              chapterTitle: work.title,
+              targetQuizKey: chaoxingWorkQuizKey(work),
+              knownChaoxingQuizKeys: quizKeys,
+              onHistoricalBankRead: accepted,
+            ),
+          ),
+        ),
+      );
+    } finally {
+      syncPaused.removeAll(sites);
+      for (final site in sites) {
+        _resumeRefresh(site);
+      }
+    }
+  }
+
   Future<void> _editLocalDeadline(Work work, {required bool edit}) async {
     DateTime? due;
     if (edit) {
@@ -1625,6 +1669,18 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       }
       (courses[item.site] ??= {}).putIfAbsent(item.course, () => []).add(item);
     }
+    final historicalWorks = [
+      for (final group in courses.values)
+        for (final item in group.values.expand((items) => items))
+          if (supportsAnswerBank(item.site) &&
+              item.url != null &&
+              item.site.permits(item.url!) &&
+              (item.full || item.state == WorkState.submitted) &&
+              (item.site == Site.chaoxing
+                  ? chaoxingWorkQuizKey(item) != null
+                  : unipusTargetTask(item.url!) != null))
+            item,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1678,6 +1734,14 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                     label: const Text('广工课表'),
                     onPressed: () => setState(() => shelf = Shelf.timetable),
                   ),
+                  if (_catalogSite == null || supportsAnswerBank(_catalogSite!))
+                    ActionChip(
+                      avatar: const Icon(Icons.playlist_add_rounded, size: 18),
+                      label: const Text('批量补录历史作业'),
+                      onPressed: ready && historicalWorks.isNotEmpty
+                          ? () => _openHistoricalAnswerBank(historicalWorks)
+                          : null,
+                    ),
                 ],
               ),
             ],

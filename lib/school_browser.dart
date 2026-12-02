@@ -59,6 +59,7 @@ class SchoolBrowser extends StatefulWidget {
     this.preferWorksheet = false,
     this.onBrowserCreated,
     this.answerBank,
+    this.onHistoricalBankRead,
   });
 
   final Site site;
@@ -77,16 +78,26 @@ class SchoolBrowser extends StatefulWidget {
   final bool preferWorksheet;
   final ValueChanged<InAppWebViewController>? onBrowserCreated;
   final AnswerBank? answerBank;
+  final ValueChanged<HistoricalBankResult>? onHistoricalBankRead;
 
   @override
   State<SchoolBrowser> createState() => _SchoolBrowserState();
 }
 
-enum _BrowserAction { back, reload, copyDrafts, undoDrafts, exportAssignment }
+enum _BrowserAction {
+  back,
+  reload,
+  copyDrafts,
+  undoDrafts,
+  exportAssignment,
+  historicalBank,
+}
 
 enum _AnswerStage {
   questions('正在读取题目'),
   answerBank('正在查询题库'),
+  bankUpload('正在上传已确认的题库答案'),
+  historicalBank('正在读取历史批阅'),
   worksheet('正在打开统一作答'),
   writeWorksheet('正在写入原站'),
   images('正在读取题图'),
@@ -180,6 +191,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     'collect',
     'worksheet',
     'review',
+    'historicalBank',
     'status',
     'fill',
     'writeWorksheet',
@@ -210,6 +222,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   bool _selectedUnipusTask = false;
   bool _openingUnipusWorksheet = false;
   bool _offeredWorksheet = false;
+  bool _scanningHistoricalBank = false;
+  bool _historicalBankDone = false;
   bool _showOriginalPage = false;
   String? _unipusVideoTitle;
   bool _restoringUnipusVideo = false;
@@ -623,6 +637,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             enabled: !loading && !busy,
             child: const Text('导出当前作业'),
           ),
+        if (_canReadHistoricalBank)
+          PopupMenuItem(
+            value: _BrowserAction.historicalBank,
+            enabled: !loading && !busy,
+            child: const Text('补录到题库'),
+          ),
         if (canUndoDrafts)
           PopupMenuItem(
             value: _BrowserAction.undoDrafts,
@@ -658,6 +678,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         await _undoClassvivaEdits();
       case _BrowserAction.exportAssignment:
         await _exportAssignment();
+      case _BrowserAction.historicalBank:
+        await _previewHistoricalBank();
       case null:
         break;
     }
@@ -833,7 +855,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
               }
               if (await _unipusWorksheetReady(browser)) {
                 _selectedUnipusTask = true;
-                unawaited(_openUnipusWorksheet(browser));
+                unawaited(_openDefaultWorksheet(browser));
                 return;
               }
             }
@@ -1002,6 +1024,10 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   }
 
   Future<void> _openDefaultWorksheet(InAppWebViewController browser) async {
+    if (widget.onHistoricalBankRead != null) {
+      unawaited(_scanHistoricalBank(browser));
+      return;
+    }
     if (widget.site == Site.unipus) {
       unawaited(_openUnipusWorksheet(browser));
       return;
@@ -1153,6 +1179,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       }
     }
     if (arguments['operation'] == 'image' ||
+        arguments['operation'] == 'unipusBankRead' ||
         arguments['operation'] == 'inspectAssignmentImage' ||
         arguments['operation'] == 'mediaBlob' ||
         arguments['operation'] == 'quizAttempts') {
@@ -2064,6 +2091,165 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   }
 
   late final _answerBank = widget.answerBank ?? AnswerBank();
+
+  bool get _canReadHistoricalBank =>
+      supportsAnswerBank(widget.site) &&
+      _canExportAssignment &&
+      widget.onHistoricalBankRead == null;
+
+  Future<HistoricalBankResult> _readHistoricalBank(
+    InAppWebViewController browser, {
+    required bool fromCatalog,
+  }) async {
+    final history = _isChaoxingHistory(currentPage);
+    final key = history
+        ? await _historyQuizKey()
+        : fromCatalog
+        ? widget.targetQuizKey
+        : _worksheetSubmission?.page?.quiz?.key;
+    if (history && key == null) {
+      return const HistoricalBankResult('历史记录无法唯一关联到课程目录中的测验');
+    }
+    if (widget.site == Site.chaoxing) {
+      final data = await _operate(browser, {
+        'operation': 'historicalBank',
+        'targetQuizKey': ?key,
+        if (history) 'historyQuizKey': key,
+      }, currentPage: true).timeout(_questionReadTimeout);
+      return HistoricalBankResult.fromWeb(
+        widget.site,
+        data is List ? data.singleOrNull : null,
+      );
+    }
+    final data = await _operate(browser, {
+      'operation': 'unipusBankRead',
+      'deadline': DateTime.now().millisecondsSinceEpoch + 22000,
+      if (fromCatalog) 'expectedTask': _unipusTask,
+    }, currentPage: true).timeout(const Duration(seconds: 24));
+    return HistoricalBankResult.fromWeb(widget.site, data);
+  }
+
+  Future<void> _scanHistoricalBank(InAppWebViewController browser) async {
+    if (!mounted || _scanningHistoricalBank || _historicalBankDone) return;
+    _scanningHistoricalBank = true;
+    try {
+      final clock = Stopwatch()..start();
+      while (mounted && clock.elapsed < const Duration(seconds: 30)) {
+        final page = currentPage;
+        if (!loading &&
+            _canExportAssignment &&
+            (widget.site == Site.chaoxing || _isUnipusExercise(page))) {
+          if (widget.site == Site.chaoxing && !_isChaoxingHistory(page)) {
+            final status = await _operate(browser, {
+              'operation': 'status',
+            }).timeout(_questionReadTimeout);
+            final row = status is List ? status.singleOrNull : null;
+            if (row case {'review': false, 'editable': final int count}
+                when count > 0) {
+              _finishHistoricalBankScan(
+                const HistoricalBankResult('原站未打开历史批阅，未进入作答'),
+              );
+              return;
+            }
+          }
+          final generation = pageGeneration;
+          final result = await _readHistoricalBank(browser, fromCatalog: true);
+          if (!mounted) return;
+          if (widget.site == Site.chaoxing && generation != pageGeneration) {
+            continue;
+          }
+          if (result != HistoricalBankResult.noReview) {
+            _finishHistoricalBankScan(result);
+            return;
+          }
+        }
+        if (!loading && !signingIn && error != null) break;
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      }
+      _finishHistoricalBankScan(
+        HistoricalBankResult(
+          isLoginUrl(widget.site, currentPage ?? _entry)
+              ? '请先登录平台，再重新扫描'
+              : '未找到可核验的历史批阅',
+        ),
+      );
+    } catch (_) {
+      _finishHistoricalBankScan(const HistoricalBankResult('读取批阅失败，可稍后重试'));
+    } finally {
+      _scanningHistoricalBank = false;
+    }
+  }
+
+  void _finishHistoricalBankScan(HistoricalBankResult result) {
+    if (!mounted || _historicalBankDone) return;
+    _historicalBankDone = true;
+    widget.onHistoricalBankRead?.call(result);
+  }
+
+  Future<void> _previewHistoricalBank() async {
+    final browser = controller;
+    if (browser == null || busy || loading || !_canReadHistoricalBank) return;
+    final request = _beginAnswer(stage: _AnswerStage.historicalBank);
+    final generation = pageGeneration;
+    HistoricalBankResult result;
+    try {
+      result = await _readHistoricalBank(browser, fromCatalog: false);
+    } catch (_) {
+      result = const HistoricalBankResult('读取批阅失败，可稍后重试');
+    } finally {
+      _finishAnswer(request);
+    }
+    if (!mounted ||
+        request.isCancelled ||
+        widget.site == Site.chaoxing && generation != pageGeneration) {
+      return;
+    }
+    if (result.records.isEmpty) {
+      feedback(result.message);
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('补录到共享题库？'),
+        content: Text(
+          '已核验满分，可补录 ${result.records.length} 题。'
+          '只上传客观题答案和题目指纹，不上传账号、成绩或截图，也不会重新交卷。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('确认上传'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || busy) return;
+    final upload = _beginAnswer(stage: _AnswerStage.bankUpload);
+    try {
+      var existingCount = 0;
+      for (var start = 0; start < result.records.length; start += 24) {
+        final batch = result.records.skip(start).take(24).toList();
+        final existing = await _answerBank.existing(batch);
+        if (!mounted) return;
+        existingCount += existing.length;
+        await _answerBank.sync(
+          batch.where((record) => !existing.contains(record.key)).toList(),
+        );
+      }
+      feedback(
+        '已补录 ${result.records.length - existingCount} 题，跳过已收录 $existingCount 题。',
+      );
+    } on AnswerBankProblem catch (problem) {
+      feedback(problem.message);
+    } finally {
+      _finishAnswer(upload);
+    }
+  }
 
   void _rememberUnipusBankPage(
     WorksheetFlowPage page,
@@ -4753,6 +4939,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             onPressed: ready ? () => _saveDisplayedReview(flow) : null,
             child: const Text('获取答案'),
           ),
+        if (_canReadHistoricalBank && page?.phase == WorksheetPhase.review)
+          OutlinedButton(
+            onPressed: ready && !busy && !flow.bankSyncing
+                ? _previewHistoricalBank
+                : null,
+            child: const Text('补录到题库'),
+          ),
         if (classvivaForbidden) ...[
           TextButton(
             onPressed: classvivaReturnPage == null
@@ -5142,6 +5335,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                   icon: const Icon(Icons.file_download_outlined),
                   onPressed: loading || busy ? null : _exportAssignment,
                 ),
+              if (!compact && _canReadHistoricalBank)
+                IconButton(
+                  tooltip: '补录到题库',
+                  icon: const Icon(Icons.playlist_add_rounded),
+                  onPressed: loading || busy ? null : _previewHistoricalBank,
+                ),
               IconButton(
                 tooltip: '填入已保存的登录信息',
                 icon: const Icon(Icons.key_outlined),
@@ -5227,12 +5426,14 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                         child: Text(answerStageLabel ?? stage.label),
                       ),
                     ),
-                    if (stage != _AnswerStage.writeWorksheet)
+                    if (stage != _AnswerStage.writeWorksheet &&
+                        stage != _AnswerStage.bankUpload)
                       TextButton(
                         onPressed: _cancelAnswer,
                         child: Text(switch (stage) {
                           _AnswerStage.export => '取消导出',
                           _AnswerStage.worksheet => '取消读取',
+                          _AnswerStage.historicalBank => '取消读取',
                           _ => '取消填答',
                         }),
                       ),
@@ -5415,7 +5616,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                                   final wasWatching = _unipusVideoTitle != null;
                                   _invalidateAnswerPage();
                                   if (wasWatching) {
-                                    unawaited(_openUnipusWorksheet(created));
+                                    unawaited(_openDefaultWorksheet(created));
                                   }
                                 }
                               },

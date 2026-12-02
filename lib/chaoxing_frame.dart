@@ -13,7 +13,7 @@ String chaoxingFrameHandlerScript(
   const answer = ($answerScript);
   const worksheetFlow = ($worksheetFlowScript);
   const bridge = ($chaoxingFrameBridgeScript);
-  const allowed = new Set(['collect', 'worksheet', 'review', 'status', 'fill',
+  const allowed = new Set(['collect', 'worksheet', 'review', 'historicalBank', 'status', 'fill',
     'writeWorksheet', 'worksheetFlow', 'locateQuiz']);
   const bytes = value => Uint8Array.from(atob(value), char => char.charCodeAt(0));
   const subtle = crypto.subtle;
