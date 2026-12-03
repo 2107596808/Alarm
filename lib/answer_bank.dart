@@ -29,18 +29,26 @@ class AnswerBankRecord {
 }
 
 class AnswerBankQuestion {
-  AnswerBankQuestion._(this.key, this.drafts, this._options);
+  AnswerBankQuestion._(
+    this.key,
+    this.drafts,
+    this._options,
+    this._legacyKey,
+    this._legacyOptions,
+  );
 
   final String key;
   final List<WorksheetDraft> drafts;
   final List<Map<String, ChoiceOption>> _options;
+  final String _legacyKey;
+  final List<Map<String, ChoiceOption>> _legacyOptions;
 
   static List<AnswerBankQuestion> read(
     Site site,
     String scope,
     List<WorksheetDraft> drafts,
   ) {
-    if (!supportsAnswerBank(site) || scope.isEmpty) return [];
+    if (!supportsAnswerBank(site)) return [];
     final groups = <String, List<WorksheetDraft>>{};
     for (final draft in drafts) {
       (groups[draft.blank.questionKey] ??= []).add(draft);
@@ -51,23 +59,44 @@ class AnswerBankQuestion {
         (left, right) => left.blank.number.compareTo(right.blank.number),
       );
       final first = group.first.blank;
-      if (group.length != first.total || first.prompt.trim().isEmpty) continue;
+      if (group.length != first.total ||
+          first.isEssay ||
+          first.prompt.trim().isEmpty ||
+          first.prompt.contains('[页面文字超长，后续内容未读取]')) {
+        continue;
+      }
       final options = <Map<String, ChoiceOption>>[];
       final controls = <Object>[];
+      final stableOptions = <Map<String, ChoiceOption>>[];
+      final stableControls = <Object>[];
       for (final (index, draft) in group.indexed) {
         final blank = draft.blank;
         if (blank.number != index + 1 ||
             blank.total != group.length ||
             blank.missingReferencedTable ||
-            blank.clips.any((clip) => clip.sources.isEmpty) ||
-            blank.images.any((image) => !image.ready)) {
+            blank.clips.any((clip) => clip.sources.isEmpty)) {
           break;
         }
         final byContent = {
           for (final option in blank.options)
             _digest(_normalized(option.text)): option,
         };
-        if (byContent.length != blank.options.length) break;
+        final stable = {
+          for (final option in blank.options)
+            if (option.bankIdentity.isNotEmpty)
+              _digest(option.bankIdentity): option,
+        };
+        if (stable.length == blank.options.length &&
+            blank.bankIdentity.isNotEmpty) {
+          stableOptions.add(stable);
+          stableControls.add([
+            blank.number,
+            blank.kind,
+            blank.sequence,
+            blank.bankIdentity,
+            stable.keys.toList()..sort(),
+          ]);
+        }
         final media = blank.mediaKey.split('|').map((part) {
           final prefix = '${blank.group}:';
           return part.startsWith(prefix) ? part.substring(prefix.length) : part;
@@ -85,8 +114,29 @@ class AnswerBankQuestion {
         ]);
       }
       if (controls.length != group.length) continue;
-      final key = '${site.name}-${_digest([scope, controls])}';
-      (questions[key] ??= []).add(AnswerBankQuestion._(key, group, options));
+      final legacy =
+          scope.isNotEmpty &&
+              group.indexed.every(
+                (entry) =>
+                    options[entry.$1].length == entry.$2.blank.options.length &&
+                    entry.$2.blank.images.every((image) => image.ready),
+              )
+          ? '${site.name}-${_digest([scope, controls])}'
+          : '';
+      final stable = stableControls.length == group.length;
+      final key = stable
+          ? '${site.name}-content-${_digest(stableControls)}'
+          : legacy;
+      if (key.isEmpty) continue;
+      (questions[key] ??= []).add(
+        AnswerBankQuestion._(
+          key,
+          group,
+          stable ? stableOptions : options,
+          legacy,
+          options,
+        ),
+      );
     }
     return [
       for (final matching in questions.values)
@@ -116,16 +166,17 @@ class AnswerBankQuestion {
     return AnswerBankRecord._(key, values);
   }
 
-  List<DraftAnswer> suggestions(Object? record) {
+  List<DraftAnswer> suggestions(Object? record, {bool previewFilled = false}) {
     if (record is! Map ||
         record['version'] != 1 ||
-        record['key'] != key ||
+        (record['key'] != key && record['key'] != _legacyKey) ||
         record['answers'] is! List) {
       return [];
     }
     final values = record['answers'] as List;
     if (values.length != drafts.length) return [];
-    if (drafts.first.sequence &&
+    if (!previewFilled &&
+        drafts.first.sequence &&
         drafts.any((draft) => !draft.canUseSuggestion)) {
       return [];
     }
@@ -134,7 +185,9 @@ class AnswerBankQuestion {
       final value = values[index];
       final blank = draft.blank;
       if (blank.isChoice) {
-        final options = _options[index];
+        final options = record['key'] == key
+            ? _options[index]
+            : _legacyOptions[index];
         if (value is! List ||
             value.isEmpty ||
             value.length != value.toSet().length ||
@@ -143,7 +196,7 @@ class AnswerBankQuestion {
           return [];
         }
         final chosen = value.map((key) => options[key]!).toList();
-        if (draft.canUseSuggestion) {
+        if (previewFilled || draft.canUseSuggestion) {
           matches.add(
             DraftAnswer(
               blank,
@@ -158,7 +211,9 @@ class AnswerBankQuestion {
             value.length > blank.maxLength) {
           return [];
         }
-        if (draft.canUseSuggestion) matches.add(DraftAnswer(blank, value));
+        if (previewFilled || draft.canUseSuggestion) {
+          matches.add(DraftAnswer(blank, value));
+        }
       }
     }
     if (drafts.first.sequence &&
@@ -238,7 +293,8 @@ class HistoricalBankResult {
             blank.prompt.contains('[页面文字超长，后续内容未读取]') ||
             site == Site.chaoxing &&
                 (blank.quizKey != value['scope'] ||
-                    blank.questionStemSignature.isEmpty)) {
+                    blank.bankIdentity.isEmpty &&
+                        blank.questionStemSignature.isEmpty)) {
           continue;
         }
         drafts.add(WorksheetDraft(blank, field));
@@ -267,14 +323,26 @@ class AnswerBank {
   String _path(String key) => '${studyUpdateDirectory}answer-bank/v1/$key.json';
 
   Future<({List<DraftAnswer> answers, int failed})> lookup(
-    List<AnswerBankQuestion> questions,
-  ) async {
+    List<AnswerBankQuestion> questions, {
+    bool previewFilled = false,
+  }) async {
     final matches = <String, List<DraftAnswer>>{};
     var failed = 0;
     await _batch(questions, (client, question) async {
       try {
-        final data = await _request(client, 'GET', question.key);
-        if (data != null) matches[question.key] = question.suggestions(data);
+        var suggestions = question.suggestions(
+          await _request(client, 'GET', question.key),
+          previewFilled: previewFilled,
+        );
+        if (suggestions.isEmpty &&
+            question._legacyKey.isNotEmpty &&
+            question._legacyKey != question.key) {
+          suggestions = question.suggestions(
+            await _request(client, 'GET', question._legacyKey),
+            previewFilled: previewFilled,
+          );
+        }
+        matches[question.key] = suggestions;
       } on AnswerBankProblem catch (problem) {
         failed++;
         if (problem.authorization || failed == questions.length) rethrow;
@@ -388,7 +456,10 @@ class AnswerBank {
           read.followRedirects = false;
           read.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
           final downloaded = await read.close();
-          if (downloaded.statusCode == HttpStatus.notFound) return null;
+          if (downloaded.statusCode == HttpStatus.notFound) {
+            await downloaded.drain<void>();
+            return null;
+          }
           if (downloaded.statusCode != HttpStatus.ok) {
             await downloaded.drain<void>();
             throw AnswerBankProblem(

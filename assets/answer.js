@@ -570,9 +570,87 @@
     return {
       prompt: [prompt, context && `题组配套材料：${context}`, ...pageLabels].filter(Boolean).join('\n'),
       group, images, documentPages, media, clips, files,
+      ...(worksheet ? {bankIdentity: bankQuestionIdentity(fields, nodes, extra, optionRows, clips, files, references)} : {}),
       mediaKey: [...media.map(({key}) => key), ...clips.map(clip => fingerprint(clipIdentity(clip))),
         ...files.map(file => fingerprint(file.source))].join('|')
     };
+  }
+
+  const bankDecorations = 'i.fl, .newZy_TItle, .component-analysis, .analysisBx, .newAnswerBx, .correctAnswerBx, ' +
+    '.myAnswerBx, .myAnswer, .answerScore, .CorrectOrNot, .reference-wrapper, .uls-ds__reference, .uls-bc__reference, ' +
+    '.marking_dui, .marking_cuo, .marking_bandui, [hidden]';
+  function bankText(value) {
+    return value.normalize('NFC').replace(/[\u200b\u2060\ufeff]/g, '')
+      .replace(/\s+/g, ' ').trim();
+  }
+
+  function bankAsset(raw, doc) {
+    if (!raw) return '';
+    try {
+      const uri = new URL(raw, doc?.location.href);
+      if (uri.protocol === 'data:') return uri.href.length <= 65536 ? uri.href : '';
+      if (uri.protocol !== 'https:' || uri.username || uri.password) return '';
+      uri.hash = '';
+      for (const name of [...uri.searchParams.keys()]) {
+        if (/^(?:token|signature|sign|expires|auth_key|x-amz-[a-z-]+)$/i.test(name)) uri.searchParams.delete(name);
+      }
+      uri.searchParams.sort();
+      return uri.href;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function bankContent(node, omitted = [], fields = []) {
+    if (!node) return '';
+    const clone = node.cloneNode(true);
+    const originals = [node, ...node.querySelectorAll('*')];
+    const copies = [clone, ...clone.querySelectorAll('*')];
+    let incomplete = false;
+    originals.forEach((original, index) => {
+      const copy = copies[index];
+      if (original !== node && !clone.contains(copy)) return;
+      const field = fields.indexOf(original);
+      if (field >= 0) {
+        if (site !== 'chaoxing') copy.replaceWith(` 【第 ${field + 1} 空】 `);
+        else copy.remove();
+      } else if (omitted.includes(original) || original.matches(`${bankDecorations}, ${mediaPlayers}, iframe, input, select, textarea, button`) ||
+          original.matches(excluded) && !original.matches('mjx-container')) {
+        if (original === node) clone.replaceChildren();
+        else copy.remove();
+      } else if (original.matches('img')) {
+        const asset = bankAsset(original.getAttribute('src') || original.currentSrc, node.ownerDocument);
+        if (!asset) incomplete = true;
+        copy.replaceWith(` [图:${asset}] `);
+        if (original === node && !incomplete) clone.textContent = `[图:${asset}]`;
+      } else if (original.matches('svg, canvas') && !original.closest(`${excluded}, .katex`)) {
+        incomplete = true;
+      } else if (index && original.matches('br,p,div,li,td,th')) {
+        copy.before(' ');
+        copy.after(' ');
+      }
+    });
+    keepTex(clone);
+    clone.querySelectorAll(`script, style, ${excluded}`).forEach(item => item.remove());
+    return incomplete ? null : bankText(clone.textContent.replace(/\s*[（(]\s*\d+(?:\.\d+)?\s*分\s*[）)]\s*$/, ''));
+  }
+
+  function bankQuestionIdentity(fields, nodes, extra, options, clips, files, references) {
+    const stem = nodes.filter(Boolean).map(node => bankContent(node, options, fields));
+    const context = extra.map(node => bankContent(node, options));
+    const media = [...new Set(clips.map(clip => JSON.stringify([
+      clip.kind, [...new Set(clip.sources.map(source => bankAsset(source)).filter(Boolean))].sort()
+    ])))].sort().map(value => JSON.parse(value));
+    const documents = [...new Set(files.map(file => bankAsset(file.source)))];
+    if (stem.includes(null) || context.includes(null) || media.some(([, sources]) => !sources.length) ||
+        documents.includes('') || references.some(reference => !reference.files.length)) return '';
+    const prompt = stem.filter(Boolean).join(' ');
+    const material = [...new Set(context.filter(Boolean))].join(' ');
+    if (!prompt || prompt.length > 18000 || material.length > 18000 ||
+        !material && !media.length && !documents.length && (
+          /\b(?:according to|based on|refer to)\b.{0,40}\b(?:text|passage|article|material|table|figure)\b|\b(?:above|previous|preceding)\s+(?:text|passage|material|table|figure)\b|(?:根据|结合)(?:课文|原文|上文|材料|上图|表格)/i.test(prompt) && prompt.length < 260 ||
+          mediaInstruction.test(prompt))) return '';
+    return JSON.stringify([prompt, material, media, documents.sort()]);
   }
 
   function materialBlocks(nodes) {
@@ -714,7 +792,7 @@
   }
 
   const correctNodes = '.correctAnswer, .rightAnswer, .standardAnswer';
-  const publishedLabel = /^(?:正确答案|参考答案|correct answer)\s*[:：]?\s*/i;
+  const publishedLabel = /^(?:正确选项|正确答案|参考答案|标准答案|correct answer)\s*[:：]?\s*/i;
   const numberedBlank = /(?:^|[\r\n]+)[^\S\r\n]*(?:第\s*([一二三四五六七八九十\d]+)\s*空\s*[:：]?|[（(]\s*(\d{1,3})\s*[)）]\s*[:：]?)[^\S\r\n]*/g;
 
   function publishedText(node) {
@@ -763,21 +841,41 @@
 
   function reviewChoiceOptions(question) {
     const rows = [...question.querySelectorAll(choiceRows)].filter(row => visible(row) &&
-      !row.closest('.correctAnswerBx, .myAnswer, .analysis'));
+      row.closest('.TiMu') === question &&
+      !row.closest(`.correctAnswerBx, .myAnswerBx, .myAnswer, .analysis, ${correctNodes}`));
+    if (!rows.length) {
+      for (const input of question.querySelectorAll('input[type=radio], input[type=checkbox]')) {
+        if (input.closest('.TiMu') !== question || input.closest('.newAnswerBx, .correctAnswerBx, .myAnswerBx')) continue;
+        const row = [...input.labels].find(label => question.contains(label) && visible(label)) ||
+          input.closest('li, .answerList, .option, [role=radio], [role=checkbox]');
+        if (row && visible(row) && !rows.includes(row)) rows.push(row);
+      }
+    }
     return rows.map((row, index) => choiceOption(row, String.fromCharCode(65 + index)));
   }
 
-  function publishedChoice(question, kind, options = reviewChoiceOptions(question)) {
+  function publishedChoice(question, kind, options = reviewChoiceOptions(question), allowGradedSelection = false) {
     const nodes = visibleAnswerNodes(question);
     const wrappers = [...question.querySelectorAll('.correctAnswerBx')].filter(node =>
       visible(node) && !node.closest('[hidden], [aria-hidden=true]'));
-    const answerTexts = candidates => candidates.flatMap(node => {
+    const answerTexts = (candidates, labelled) => candidates.flatMap(node => {
       const text = publishedText(node);
-      const answer = publishedLabel.test(text) ? text.replace(publishedLabel, '') : '';
+      const answer = publishedLabel.test(text) ? text.replace(publishedLabel, '') : labelled ? text : '';
       return answer && answer.length <= 1200 ? [answer] : [];
     });
-    const direct = answerTexts(nodes);
-    const texts = new Set(direct.length ? direct : answerTexts(wrappers));
+    const labelled = answerTexts(nodes, false);
+    const wrapped = answerTexts(wrappers, false);
+    const direct = answerTexts(nodes, true);
+    const graded = [];
+    if (allowGradedSelection && !labelled.length && !wrapped.length && !direct.length) {
+      for (const box of question.querySelectorAll('.myAnswerBx')) {
+        if (![...box.querySelectorAll('.marking_dui')].some(visible)) continue;
+        const text = publishedText(box.querySelector('.myAnswer') ?? box);
+        const own = text.match(/^(?:我的答案|学生答案|作答答案)\s*[:：]\s*(.+)$/);
+        if (own) graded.push(own[1]);
+      }
+    }
+    const texts = new Set(labelled.length ? labelled : wrapped.length ? wrapped : direct.length ? direct : graded);
     if (texts.size !== 1) return null;
     const [text] = texts;
     if (options.length < 2 || options.length > 26 ||
@@ -788,7 +886,7 @@
       if (/^(?:错误|错|false|×|✗)$/i.test(value)) return false;
       return null;
     };
-    const labels = text.replace(/[\s,，、;；]+/g, '').toUpperCase();
+    const labels = text.normalize('NFKC').replace(/[\s,，、;；]+/g, '').toUpperCase();
     let selected;
     if (kind === 'boolean' && boolean(text) !== null) {
       selected = options.filter(option => boolean(option.text) === boolean(text));
@@ -1304,7 +1402,9 @@
 
   function chaoxingQuestionType(question) {
     const input = question.querySelector('input[id^="answertype"]');
-    const raw = input?.value || question.getAttribute("data");
+    const data = question.getAttribute('data');
+    const raw = input?.value || question.getAttribute('data-type') ||
+      (!question.matches('.singleQuesId') && /^\d{1,2}$/.test(data ?? '') ? data : null);
     const type = raw == null || !raw.trim() ? -1 : Number(raw);
     return { type, label: question.querySelector(".newZy_TItle")?.textContent?.trim() || "" };
   }
@@ -1317,10 +1417,11 @@
     const copy = row.cloneNode(true);
     if (markedLabel) copy.querySelector(markerSelector).remove();
     keepTex(copy);
-    copy.querySelectorAll(`input, button, script, style, .answerScore, .correctAnswer, .myAnswer, ${excluded}`).forEach(node => node.remove());
+    copy.querySelectorAll(`input, button, script, style, .answerScore, .correctAnswer, .myAnswer, ${bankDecorations}, ${excluded}`).forEach(node => node.remove());
     const raw = copy.textContent.replace(/\s+/g, ' ').trim();
     const shorthand = raw.match(/^([A-Z]) (?=[TFN]$)/);
-    const prefix = markedLabel ? null : raw.match(/^([A-Z])[.．、:：)）]\s*/i) ||
+    const extraLabel = markedLabel && raw.match(new RegExp(`^${markedLabel}(?:[.．、:：)）]\\s*|(?= [TFN]$) )`, 'i'));
+    const prefix = markedLabel ? extraLabel : raw.match(/^([A-Z])[.．、:：)）]\s*/i) ||
       (shorthand?.[1] === fallbackLabel ? shorthand : null);
     const label = markedLabel || prefix?.[1]?.toUpperCase() || fallbackLabel;
     const text = (prefix ? raw.slice(prefix[0].length) : raw).trim();
@@ -1495,7 +1596,11 @@
           content = content.slice(inlinePrefix.length).trimStart();
         }
       }
-      return {key, label, ...(reviewKey ? {reviewKey} : {}), text: content};
+      const assets = pictures.map(image => bankAsset(image.getAttribute('src') || image.currentSrc, row.ownerDocument));
+      const bankIdentity = (text || pictures.length) && assets.every(Boolean) &&
+        !row.querySelector(`svg:not(.katex svg, ${excluded} svg), canvas`)
+        ? JSON.stringify([bankText(text), assets]) : '';
+      return {key, label, ...(reviewKey ? {reviewKey} : {}), text: content, bankIdentity};
     });
   }
 
@@ -1735,7 +1840,7 @@
   function readWorksheetFlow(verify) {
     return worksheetFlow(flow, {
       site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
-      editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, unipusBankScope, visible, fingerprint, verify,
+      editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, unipusBankScope, unipusHistoryGrade, visible, fingerprint, verify,
       activeDocument, unipusOral
     });
   }
@@ -2522,16 +2627,21 @@
           : [...question.querySelectorAll('.blankItemDiv textarea[id^="answerEditor"]')];
         const blankCount = retryState && Number(question.querySelector('input[name^="tiankongsize"]')?.value);
         if (!essay && blankCount > 0 && fields.length < blankCount) return;
+        const reviewOptions = review && !historicalText.length ? reviewChoiceOptions(question) : [];
         const reviewKind = /判断/.test(typeLabel) || type === 3 ? 'boolean' : /多选/.test(typeLabel) || type === 1 ? 'multiple'
-          : /单选/.test(typeLabel) || type === 0 ? 'single' : null;
-        const reviewOptions = review && reviewKind ? reviewChoiceOptions(question) : [];
-        const chosen = reviewOptions.length ? publishedChoice(question, reviewKind, reviewOptions)?.selected : null;
+          : /单选/.test(typeLabel) || type === 0 ? 'single'
+          : reviewOptions.every(option => option.row.querySelector('input[type=checkbox]')) ? 'multiple'
+          : reviewOptions.every(option => option.row.querySelector('input[type=radio]')) ? 'single' : null;
+        const chosen = reviewKind && reviewOptions.length ? publishedChoice(question, reviewKind, reviewOptions, true)?.selected : null;
         const choice = review ? chosen && checkedChoices(reviewOptions, reviewKind, {
           empty: () => false, selected: () => reviewOptions.filter(option => chosen.includes(option.reviewKey)).map(option => option.key)
         }) : fields.length || type === 11 ? null : choicesFor(question, type, typeLabel);
         if (!fields.length && !choice && !matching && !historicalText.length) return;
         const stem = question.querySelector(".Zy_TItle") ?? question;
-        if (review && stem === question) return;
+        const alternateStem = stem === question
+          ? [...question.querySelectorAll(':scope > p')].filter(node => visible(node) &&
+            !node.matches(`${correctNodes}, ${bankDecorations}`)) : null;
+        if (review && alternateStem && !alternateStem.length) return;
         const group = `${trail}:${quizState(doc).id}:${courseId || ""}:${chapterId || ""}:${workId || ""}:${attemptId}:${index}`;
         const clips = questionClipTargets(question);
         const mediaStem = textOf(question.querySelector('.Zy_TItle, :scope > p') ?? stem);
@@ -2583,7 +2693,7 @@
           const options = choiceItems(matching.candidates, details.images);
           matching.choices.forEach((row, ordinal) => {
             if (row) projected.push({
-              ...details, ...binding, prompt, missingReferencedTable, id: `${matchingGroup}:${ordinal + 1}`,
+              ...details, ...binding, prompt, bankIdentity: details.bankIdentity && `${details.bankIdentity}:matching`, missingReferencedTable, id: `${matchingGroup}:${ordinal + 1}`,
               label: `第 ${index + 1} 题 · 连线第 ${ordinal + 1} 项`,
               courseId, chapterId, workTitle, quizKey: quiz,
               number: ordinal + 1, total: matching.left.length, kind: 'single', options,
@@ -2592,10 +2702,10 @@
           });
           return;
         }
-        const details = questionDetails(fields, [stem],
+        const details = questionDetails(fields, alternateStem?.length ? alternateStem : [stem],
           group, targets.map(target => target.clip), choice?.options, extra, references);
         const identity = questionIdentity(question);
-        if ((retryState || review) && !identity.questionId) return;
+        if (retryState && !identity.questionId) return;
         if (choice) {
           const id = group + ':choice:' + (identity.questionId || '');
           if (retryState && (retryState.filled.has(retryAnswerKey(identity, 1)) || question.contains(doc.activeElement))) return;
@@ -2609,7 +2719,7 @@
           });
           return;
         }
-        const appendedBlankMarkers = !essay && stem !== question && Boolean(details.prompt);
+        const appendedBlankMarkers = !essay && (stem !== question || alternateStem?.length) && Boolean(details.prompt);
         if (appendedBlankMarkers) {
           details.prompt += `\n${(review ? historicalText : fields).map((_, fieldIndex) => `【第 ${fieldIndex + 1} 空】`).join(" ")}`;
         }

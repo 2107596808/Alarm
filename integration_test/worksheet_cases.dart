@@ -16,7 +16,8 @@ import 'package:study_alarm/study.dart';
 import 'package:study_alarm/worksheet.dart';
 
 import '../test/answer_bank_fixture.dart';
-import 'answer_webview_cases.dart' show PreviewStore, classvivaPage, localPage;
+import 'answer_webview_cases.dart'
+    show PreviewStore, classvivaPage, localPage, tapAnswerOption;
 import 'question_video_fixture.dart';
 
 Future<void> _until(
@@ -66,9 +67,7 @@ Future<InAppWebViewController> _open(
         targetQuizKey: targetQuizKey,
         onHistoricalBankRead: onHistoricalBankRead,
         store: store,
-        answerBank: answerBankSite == null
-            ? null
-            : AnswerBank(site: answerBankSite),
+        answerBank: AnswerBank(site: answerBankSite ?? Uri.http('127.0.0.1:1')),
         environment: session.environment,
         onBrowserCreated: browser.complete,
         interceptRequest: (request) async =>
@@ -93,10 +92,10 @@ Future<Object?> _read(InAppWebViewController browser, String source) async =>
 Future<void> _tapWorksheetAi(WidgetTester tester) async {
   final compact = find
       .byWidgetPredicate(
-        (widget) => widget is IconButton && widget.tooltip == 'AI 填答',
+        (widget) => widget is IconButton && widget.tooltip == '智能作答',
       )
       .hitTestable();
-  final wide = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
+  final wide = find.widgetWithText(FilledButton, '智能作答').hitTestable();
   Finder button() => compact.evaluate().isNotEmpty ? compact : wide;
   await _until(tester, () {
     final control = button().evaluate().firstOrNull?.widget;
@@ -291,8 +290,7 @@ void registerWorksheetTests() {
     );
     const fill =
         '<div class="Zy_TItle"><i class="fl">1</i><span class="newZy_TItle">填空题</span>Read and fill the two blanks.</div>';
-    const choice =
-        '<div class="Zy_TItle"><i class="fl">2</i><span class="newZy_TItle">多选题</span>Select the two prime numbers.</div>';
+    const choice = '<p>Select the two prime numbers.</p>';
     const ui =
         '<div class="ceyan_name"><h3>历史练习</h3><span>题量: 2</span><span>满分: 10</span></div>';
     final pages = {
@@ -303,9 +301,11 @@ void registerWorksheetTests() {
         <div class="myAllAnswerBx"><div class="myAnswerBx"><div class="myAnswer">第一空：<p>alpha</p></div><span class="marking_dui"></span></div>
          <div class="myAnswerBx"><div class="myAnswer">第二空：<p>beta</p></div><span class="marking_dui"></span></div></div>
         <div class="correctAnswerBx"><div class="correctAnswer">第一空：<p>alpha</p></div><div class="correctAnswer">第二空：<p>beta</p></div></div></div>
-        <div class="TiMu" id="question2">$choice
-          <ul class="Zy_ulTop"><li>A. 2</li><li>B. 4</li><li>C. 7</li></ul>
-          <div class="correctAnswer">正确答案：AC</div></div></div>
+        <div class="TiMu singleQuesId" data="234">$choice
+          <label><input type="checkbox" disabled>A. 2</label>
+          <label><input type="checkbox" disabled>B. 4</label>
+          <label><input type="checkbox" disabled>C. 7</label>
+          <div class="correctAnswerBx">正确选项：Ａ、Ｃ</div></div></div>
         <button onclick="window.attempts++">重做</button>
         </div><script>window.attempts=0;</script>''',
       editor:
@@ -323,7 +323,7 @@ void registerWorksheetTests() {
       answerBankSite: bank.site,
     );
     await _openWorksheetView(tester);
-    await _press(tester, '补录到题库');
+    await tapAnswerOption(tester, '补录到题库');
     await _until(
       tester,
       () => find.text('这次作答未满分').evaluate().isNotEmpty,
@@ -331,10 +331,10 @@ void registerWorksheetTests() {
     );
     expect(bank.writes, 0);
     await _read(browser, "document.querySelector('#grade i').textContent='10'");
-    await _press(tester, '补录到题库');
+    await tapAnswerOption(tester, '补录到题库');
     await _press(tester, '取消');
     expect(bank.writes, 0);
-    await _press(tester, '补录到题库');
+    await tapAnswerOption(tester, '补录到题库');
     await _press(tester, '确认上传');
     await _until(tester, () => bank.writes == 2, '两题已补录');
     expect(await _read(browser, 'window.attempts'), 0);
@@ -351,7 +351,7 @@ void registerWorksheetTests() {
     final view = tester.widget<WorksheetView>(find.byType(WorksheetView));
     final questions = AnswerBankQuestion.read(
       Site.chaoxing,
-      '31:32:33:34',
+      '41:42:43:44',
       view.drafts,
     );
     final lookup = await AnswerBank(site: bank.site).lookup(questions);
@@ -413,7 +413,7 @@ void registerWorksheetTests() {
       answerBankSite: bank.site,
     );
     await _openWorksheetView(tester);
-    await _press(tester, '补录到题库');
+    await tapAnswerOption(tester, '补录到题库');
     await _until(
       tester,
       () => find.text('这次作答未满分').evaluate().isNotEmpty,
@@ -421,7 +421,7 @@ void registerWorksheetTests() {
     );
     expect(await _read(browser, 'window.analysisVisits'), 0);
     await _read(browser, 'window.points=1;summary()');
-    await _press(tester, '补录到题库');
+    await tapAnswerOption(tester, '补录到题库');
     await _press(tester, '确认上传');
     await _until(tester, () => bank.writes == 1, '逐题解析的答案已收录');
     expect(await _read(browser, 'window.analysisVisits'), 1);
@@ -981,7 +981,7 @@ void registerWorksheetTests() {
         expect(find.text('重做'), legacy ? findsOneWidget : findsNothing);
         return;
       }
-      await _press(tester, '获取答案');
+      await tapAnswerOption(tester, '获取答案');
       await _until(
         tester,
         () => find.text('已在本机保存 1 项原站公布答案。').evaluate().isNotEmpty,
@@ -1113,6 +1113,7 @@ void registerWorksheetTests() {
               '<div class="title-box"><div class="title-default">共2道题，客观题2道</div></div>'+
               '<div class="answer-info"><div class="subtitle-wrap">已作答 2 题</div><div class="item-wrap">'+
               '<span class="item-right">1</span><span class="item-right">2</span></div></div></div>';
+            document.querySelector('.summary').__reactFiber\$fixture={return:{stateNode:{props:{summary:{userData:{courseAnswer:{submitInfo:{pass:true,state:{score_pct:1}}}}}}}}};
           }
         </script>
       ''',
@@ -1143,7 +1144,16 @@ void registerWorksheetTests() {
       'U校园标题式确认',
     );
     expect(await _read(browser, 'window.submissions'), 0);
+    bank.allowWrite = false;
     await _press(tester, '确认平台提示并提交');
+    await _until(
+      tester,
+      () => find.text('重试同步题库').evaluate().isNotEmpty,
+      '自动上传失败后保留待同步答案',
+    );
+    expect(bank.writes, 0);
+    bank.allowWrite = true;
+    await _press(tester, '重试同步题库');
     await _until(
       tester,
       () => find.text('已同步 2 组满分答案到题库。').evaluate().isNotEmpty,
@@ -1170,7 +1180,7 @@ void registerWorksheetTests() {
       answerBankSite: bank.site,
     );
     await _startWorksheet(tester);
-    await tester.tap(find.byTooltip('从题库获取答案'));
+    await _tapWorksheetAi(tester);
     await _until(
       tester,
       () => find.text('核对 1 个空的答案').evaluate().isNotEmpty,
@@ -1179,7 +1189,7 @@ void registerWorksheetTests() {
     await _press(tester, '添加到草稿');
     await _until(
       tester,
-      () => find.text('已添加 1 项题库答案，可以核对后提交。').evaluate().isNotEmpty,
+      () => find.text('已添加 1 项草稿，可以修改后写入原站。').evaluate().isNotEmpty,
       '题库答案添加到草稿',
     );
     expect(
@@ -1192,7 +1202,102 @@ void registerWorksheetTests() {
     );
     expect(await _read(next, 'document.querySelector("#answer").value'), '');
     expect(await _read(next, 'window.submissions'), 0);
+    await tapAnswerOption(tester, '从题库获取答案');
+    await _until(
+      tester,
+      () => find.text('这些题已有答案或草稿，当前仅供核对，不会覆盖。').evaluate().isNotEmpty,
+      '题库二次读取仅预览',
+    );
+    expect(find.text('添加到草稿'), findsNothing);
+    await _press(tester, '关闭');
     expect(bank.sawAuthorization, isFalse);
+  });
+
+  testWidgets('智能作答只向 AI 发送题库未命中的题', (tester) async {
+    final bank = await AnswerBankFixture.start();
+    addTearDown(bank.close);
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => api.close(force: true));
+    final received = <Map>[];
+    api.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final groups =
+          jsonDecode(payload['messages'].last['content'] as String) as List;
+      received.addAll(groups.cast<Map>());
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': jsonEncode([
+                  for (final group in groups.cast<Map>())
+                    for (final field in (group['fields'] as List).cast<Map>())
+                      {'id': field['id'], 'answer': 'model answer'},
+                ]),
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final entry = Uri.https(
+      'ucontent.unipus.cn',
+      '/fixture/mixed-bank/pc.html',
+    );
+    final browser = await _open(
+      tester,
+      Site.unipus,
+      entry,
+      {
+        entry: '''
+        <div class="pc-header-task-activity">必修练习</div>
+        <div class="pc-body-tip"><span class="pc-body-tip-reuired">必修</span></div>
+        <main class="question-abs-question">
+          <div class="question-common-abs-scoop fill-blank-reply"><p>Complete the known sentence.</p>
+            <span class="comp-abs-input input-user-answer input-can-focus"><input id="known" value="bank answer"></span></div>
+          <div class="question-common-abs-scoop fill-blank-reply"><p>Complete the new sentence.</p>
+            <span class="comp-abs-input input-user-answer input-can-focus"><input id="unknown"></span></div>
+        </main>
+      ''',
+      },
+      aiPort: api.port,
+      answerBankSite: bank.site,
+    );
+    await _startWorksheet(tester);
+    final drafts = tester
+        .widget<WorksheetView>(find.byType(WorksheetView))
+        .drafts;
+    final records = AnswerBankQuestion.read(
+      Site.unipus,
+      'other-account',
+      drafts,
+    ).map((question) => question.submitted()).nonNulls.toList();
+    expect(records, hasLength(1));
+    await AnswerBank(site: bank.site).sync(records);
+    await _read(browser, 'document.querySelector("#known").value=""');
+    await _tapWorksheetAi(tester);
+    await _until(
+      tester,
+      () => find.text('核对 2 个空的答案').evaluate().isNotEmpty,
+      '合并题库和 AI 预览',
+    );
+    expect(received.single['question'], contains('Complete the new sentence.'));
+    expect(find.text('共享题库 1 项'), findsOneWidget);
+    await _press(tester, '添加到草稿');
+    await _until(
+      tester,
+      () => find.textContaining('已添加 2 项草稿').evaluate().isNotEmpty,
+      '混合建议写入草稿',
+    );
+    expect(
+      await _read(
+        browser,
+        '[...document.querySelectorAll("input")].map(node=>node.value)',
+      ),
+      ['', ''],
+    );
   });
 
   testWidgets('统一作答 U校园先关闭课程信息提示，再显示未答完拦截', (tester) async {
@@ -1616,9 +1721,8 @@ void registerWorksheetTests() {
       '作答页',
     );
 
-    final getAnswers = find.byTooltip('获取答案');
     final orderNotice = find.textContaining('本机只保存了选项字母 BCEH');
-    await tester.tap(getAnswers);
+    await tapAnswerOption(tester, '获取答案');
     await _until(tester, () => orderNotice.evaluate().isNotEmpty, '核对四个公布选项');
     expect(
       find.text('B. Example B\nC. Example C\nE. Example E\nH. Example H'),
@@ -1638,7 +1742,7 @@ void registerWorksheetTests() {
       '$current; document.querySelector("#answer100").value=""',
     );
     await _startWorksheet(tester);
-    await tester.tap(getAnswers);
+    await tapAnswerOption(tester, '获取答案');
     await _until(tester, () => orderNotice.evaluate().isNotEmpty, '统一作答核对');
     await tester.tap(find.text('添加到草稿'));
     await _until(
@@ -1646,6 +1750,14 @@ void registerWorksheetTests() {
       () => find.textContaining('已添加 1 项公布答案').evaluate().isNotEmpty,
       '公布答案进入草稿',
     );
+    await tapAnswerOption(tester, '获取答案');
+    await _until(
+      tester,
+      () => find.text('这些题已有答案或草稿，当前仅供核对，不会覆盖。').evaluate().isNotEmpty,
+      '重复查询本机公布答案',
+    );
+    expect(find.text('添加到草稿'), findsNothing);
+    await _press(tester, '关闭');
     expect(await _read(browser, current), '');
     await _write(tester, 1);
     expect(await _read(browser, current), 'BCEH');
@@ -1758,9 +1870,7 @@ void registerWorksheetTests() {
       ),
       isTrue,
     );
-    final aiIcon = find.byTooltip('AI 填答').hitTestable();
-    final aiButton = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
-    await tester.tap(aiIcon.evaluate().isEmpty ? aiButton : aiIcon);
+    await _tapWorksheetAi(tester);
     await _until(
       tester,
       () => find.text('添加到草稿').evaluate().isNotEmpty,
@@ -2390,7 +2500,7 @@ void registerWorksheetTests() {
       () => find.textContaining('观看进度由平台记录').evaluate().isNotEmpty,
       '统一视频页已打开',
     );
-    expect(find.byTooltip('AI 填答'), findsNothing);
+    expect(find.byTooltip('智能作答'), findsNothing);
     expect(
       await _read(
         browser,

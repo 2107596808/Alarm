@@ -36,12 +36,14 @@ class ChoiceOption {
     this.text, {
     this.label = '',
     this.reviewKey = '',
+    this.bankIdentity = '',
   });
 
   final String key;
   final String text;
   final String label;
   final String reviewKey;
+  final String bankIdentity;
 
   String get display => label.isEmpty ? text : '$label. $text';
 
@@ -50,6 +52,7 @@ class ChoiceOption {
     row['text'] as String,
     label: row['label'] as String? ?? '',
     reviewKey: row['reviewKey'] as String? ?? '',
+    bankIdentity: row['bankIdentity'] as String? ?? '',
   );
 }
 
@@ -81,6 +84,7 @@ class Blank {
     this.questionId = '',
     this.questionSignature = '',
     this.questionStemSignature = '',
+    this.bankIdentity = '',
     this.existing = '',
     this.kind = 'blank',
     this.options = const [],
@@ -107,6 +111,7 @@ class Blank {
   final String questionId;
   final String questionSignature;
   final String questionStemSignature;
+  final String bankIdentity;
   final String existing;
   final String kind;
   final List<ChoiceOption> options;
@@ -151,6 +156,7 @@ class Blank {
         questionId: data['questionId'] as String? ?? '',
         questionSignature: data['questionSignature'] as String? ?? '',
         questionStemSignature: data['questionStemSignature'] as String? ?? '',
+        bankIdentity: data['bankIdentity'] as String? ?? '',
         existing: data['existing'] as String? ?? '',
         kind: switch (data['kind']) {
           'essay' => 'essay',

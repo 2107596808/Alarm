@@ -13,9 +13,19 @@ WorksheetDraft _blank({
   String id = 'first-attempt',
   String prompt = 'Complete the sentence.',
   String existing = '',
-}) => WorksheetDraft(Blank(id, '第 1 空', prompt, 1, 1, existing: existing), {
-  'worksheetInstance': id,
-});
+  String bankIdentity = '',
+}) => WorksheetDraft(
+  Blank(
+    id,
+    '第 1 空',
+    prompt,
+    1,
+    1,
+    existing: existing,
+    bankIdentity: bankIdentity,
+  ),
+  {'worksheetInstance': id},
+);
 
 WorksheetFlowPage _page({
   String key = 'quiz',
@@ -133,6 +143,48 @@ void main() {
       AnswerBankQuestion.read(Site.unipus, 'task', [edited]).single.submitted(),
       isNull,
     );
+  });
+
+  test('跨课程账号与设备匹配题库，重复读取只预览而不覆盖草稿', () async {
+    final fixture = await AnswerBankFixture.start();
+    addTearDown(fixture.close);
+    final uploader = AnswerBank(site: fixture.site);
+    final reader = AnswerBank(site: fixture.site);
+    final recorded = AnswerBankQuestion.read(Site.chaoxing, 'course-a', [
+      _blank(existing: 'recorded', bankIdentity: 'stem and audio'),
+    ]).single.submitted()!;
+    await uploader.sync([recorded]);
+    final draft = _blank(id: 'device-b', bankIdentity: 'stem and audio');
+    final query = AnswerBankQuestion.read(Site.chaoxing, 'course-b', [draft]);
+    final first = (await reader.lookup(query)).answers.single;
+    expect(draft.useSuggestion(first), isTrue);
+    draft.text = 'my edit';
+    final second = (await reader.lookup(
+      query,
+      previewFilled: true,
+    )).answers.single;
+    expect(second.value, 'recorded');
+    expect(draft.useSuggestion(second), isFalse);
+    expect(draft.text, 'my edit');
+    final changed = AnswerBankQuestion.read(Site.chaoxing, 'course-b', [
+      _blank(bankIdentity: 'stem and different audio'),
+    ]);
+    expect((await reader.lookup(changed)).answers, isEmpty);
+  });
+
+  test('仍可用旧题库键读取已上传的答案', () async {
+    final fixture = await AnswerBankFixture.start();
+    addTearDown(fixture.close);
+    final bank = AnswerBank(site: fixture.site);
+    final record = AnswerBankQuestion.read(Site.chaoxing, 'course', [
+      _blank(existing: 'legacy'),
+    ]).single.submitted()!;
+    await bank.sync([record]);
+    final query = AnswerBankQuestion.read(Site.chaoxing, 'course', [
+      _blank(bankIdentity: 'stable stem'),
+    ]);
+    expect(query.single.key, isNot(record.key));
+    expect((await bank.lookup(query)).answers.single.value, 'legacy');
   });
 
   test('题库复用更新站游客接口，不覆盖已有答案，保留部分命中', () async {

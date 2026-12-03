@@ -1,6 +1,6 @@
 (request, {
   site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
-  editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, unipusBankScope, visible, fingerprint, verify,
+  editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, unipusBankScope, unipusHistoryGrade, visible, fingerprint, verify,
   activeDocument, unipusOral
 }) => {
   function nodes(root, selector) {
@@ -388,7 +388,7 @@
       return {...page, phase: 'review', scope: summary,
         score: score ? `${score} 分` : '', rows, message,
         answerBankGrade: score && (Number(score) !== 100 || rows.some(row => row.outcome !== 'right'))
-          ? 'incomplete' : Number(score) === 100 && complete && !message ? 'full' : 'unknown',
+          ? 'incomplete' : unipusHistoryGrade(summary, complete && !message && rows.every(row => row.outcome === 'right')),
         summary: [{label: '答题情况', value: text(summary.querySelector('.answer-info .subtitle-wrap'), 400)}]};
     }
     const modal = nodes(doc, '.system-info-cloud-modal, .ant-modal-confirm').at(-1) ?? null;

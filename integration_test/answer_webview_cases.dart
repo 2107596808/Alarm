@@ -340,6 +340,22 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   );
 }
 
+Future<void> tapAnswerOption(WidgetTester tester, String label) async {
+  final menu = find
+      .byWidgetPredicate(
+        (widget) =>
+            widget is PopupMenuButton &&
+            widget.enabled &&
+            widget.tooltip == '更多作答选项',
+      )
+      .hitTestable();
+  await _waitFor(tester, menu);
+  await tester.tap(menu);
+  final option = find.text(label).hitTestable();
+  await _waitFor(tester, option);
+  await tester.tap(option);
+}
+
 Future<void> _waitUntil(
   WidgetTester tester,
   Future<bool> Function() ready,
@@ -852,10 +868,10 @@ void registerAnswerWebViewTests() {
     final browser = await found.future;
     final compact = find
         .byWidgetPredicate(
-          (widget) => widget is IconButton && widget.tooltip == 'AI 填答',
+          (widget) => widget is IconButton && widget.tooltip == '智能作答',
         )
         .hitTestable();
-    final wide = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
+    final wide = find.widgetWithText(FilledButton, '智能作答').hitTestable();
     Finder button() => compact.evaluate().isNotEmpty ? compact : wide;
     Future<void> waitForAnswerButton() => _waitUntil(
       tester,
@@ -878,7 +894,7 @@ void registerAnswerWebViewTests() {
       '超星题页的两个输入框',
     );
     await waitForAnswerButton();
-    await tester.tap(button());
+    await tapAnswerOption(tester, '仅 AI 填答');
     await _waitUntil(
       tester,
       () async => firstConnection != null,
@@ -893,7 +909,7 @@ void registerAnswerWebViewTests() {
     expect(find.byType(AlertDialog), findsNothing);
     expect(await fieldValues(), ['原答案', '']);
 
-    await tester.tap(button());
+    await tapAnswerOption(tester, '仅 AI 填答');
     await _waitUntil(
       tester,
       () async => requests == 2 && firstClosed.isCompleted,
@@ -1118,8 +1134,8 @@ void registerAnswerWebViewTests() {
       store.transcription = withTranscript
           ? const TranscriptionSettings('local-transcription')
           : null;
-      final compact = find.byTooltip('AI 填答').hitTestable();
-      final wide = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
+      final compact = find.byTooltip('智能作答').hitTestable();
+      final wide = find.widgetWithText(FilledButton, '智能作答').hitTestable();
       Finder button() => compact.evaluate().isNotEmpty ? compact : wide;
       await _waitUntil(
         tester,
@@ -1128,7 +1144,7 @@ void registerAnswerWebViewTests() {
             button().evaluate().isNotEmpty,
         '题页可填答',
       );
-      await tester.tap(button());
+      await tapAnswerOption(tester, '仅 AI 填答');
       await _waitFor(tester, find.text('核对 7 个空的答案'));
       expect(find.text('已提供原站配套文档 2 页'), findsOneWidget);
       expect(find.text('已提供题组配套图片 1 张'), findsOneWidget);
@@ -1298,8 +1314,8 @@ chunk.m4s
         () async => browser.isCompleted,
         '超星 WebView 初始化',
       );
-      final compact = find.byTooltip('AI 填答').hitTestable();
-      final wide = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
+      final compact = find.byTooltip('智能作答').hitTestable();
+      final wide = find.widgetWithText(FilledButton, '智能作答').hitTestable();
       Finder button() => compact.evaluate().isEmpty ? wide : compact;
       await _waitUntil(
         tester,
@@ -1308,7 +1324,7 @@ chunk.m4s
             button().evaluate().isNotEmpty,
         '视频测验加载完成',
       );
-      await tester.tap(button());
+      await tapAnswerOption(tester, '仅 AI 填答');
       await _waitUntil(
         tester,
         () async => find.text('核对 1 个空的答案').evaluate().isNotEmpty,
@@ -1522,10 +1538,7 @@ chunk.m4s
       'Which word is a verb?',
     ]);
     expect(rows.map((row) => (row['clips'] as List).length), [1, 1, 0]);
-    final aiButton = find.byTooltip('AI 填答').hitTestable();
-    await tester.tap(
-      aiButton.evaluate().isEmpty ? find.text('AI 填答') : aiButton,
-    );
+    await tapAnswerOption(tester, '仅 AI 填答');
     await _waitUntil(
       tester,
       () async => find.text('核对 1 项答案').evaluate().isNotEmpty,
@@ -1728,7 +1741,7 @@ chunk.m4s
     );
     expect(chaoxingHistoryQuizKey(history, [quizKey, '11:22:34:44']), isNull);
     expect(find.text('重做'), findsNothing);
-    await tester.tap(find.byTooltip('获取答案'));
+    await tapAnswerOption(tester, '获取答案');
     await _waitFor(tester, find.text('公布答案与作答次数'));
     expect(find.text('已在本机保存 10 个空的公布答案。'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1924,7 +1937,7 @@ chunk.m4s
         .map((row) => Blank.fromJson(Map<String, dynamic>.from(row)))
         .toList();
     final oldDraft = publishedAnswers(blanks, saved).answers.single.toJson();
-    await tester.tap(find.byTooltip('获取答案'));
+    await tapAnswerOption(tester, '获取答案');
     await _waitFor(tester, find.text('核对 1 个空的答案'));
     expect(find.text('依据：原站公布答案'), findsOneWidget);
     expect(find.text('接受的词形：historic；historical'), findsOneWidget);
@@ -1934,7 +1947,7 @@ chunk.m4s
     const values =
         '[...document.querySelectorAll("textarea")].map(input => input.value)';
     expect(await evaluate(values), ['wrong', 'oriental']);
-    await tester.tap(find.byTooltip('获取答案'));
+    await tapAnswerOption(tester, '获取答案');
     await _waitFor(tester, find.text('核对 1 个空的答案'));
     await evaluate(
       'document.getElementById("answerEditor991").value = "manual-edit"',
@@ -1942,7 +1955,7 @@ chunk.m4s
     await tester.tap(find.text('填入原站'));
     await _waitFor(tester, find.textContaining('没有可写入的空'));
     expect(await evaluate(values), ['manual-edit', 'oriental']);
-    await tester.tap(find.byTooltip('获取答案'));
+    await tapAnswerOption(tester, '获取答案');
     await _waitFor(tester, find.text('核对 1 个空的答案'));
     await tester.tap(find.text('填入原站'));
     await _waitFor(tester, find.textContaining('已填入 1 个空'));
@@ -2013,7 +2026,7 @@ chunk.m4s
     final visibleReviews = await operate('review') as List;
     expect(visibleReviews, hasLength(1));
     expect((visibleReviews.single as Map)['quizKey'], '11:22:33:45');
-    await tester.tap(find.byTooltip('获取答案'));
+    await tapAnswerOption(tester, '获取答案');
     await _waitFor(tester, find.text('同章节另一份测验'));
     expect(find.text('词形练习'), findsNothing);
     expect(find.text('A. 水；C. 茶'), findsOneWidget);
@@ -2026,7 +2039,7 @@ chunk.m4s
           rows.length == 2 &&
           find.byType(LinearProgressIndicator).evaluate().isEmpty;
     }, '新测验的多选和判断题');
-    await tester.tap(find.byTooltip('获取答案'));
+    await tapAnswerOption(tester, '获取答案');
     await _waitFor(tester, find.text('核对 2 项答案'));
     expect(find.text('A. 茶\nC. 水'), findsOneWidget);
     expect(find.text('A. 错误'), findsOneWidget);
@@ -2292,11 +2305,18 @@ chunk.m4s
     );
     await evaluate('document.querySelector("#redo").click()');
     await evaluate('document.querySelector("#popok").click()');
-    await _waitUntil(tester, () async {
-      final result = await evaluate(values.replaceFirst('quiz', 'document'));
-      return result is List &&
-          result.join('|') == 'historic|my own edit||ancient';
-    }, '从独立批阅页跳转的新作答页自动填入');
+    await _waitUntil(
+      tester,
+      () async {
+        final result = await evaluate(values.replaceFirst('quiz', 'document'));
+        return result is List &&
+            result.join('|') == 'historic|my own edit||ancient';
+      },
+      '从独立批阅页跳转的新作答页自动填入',
+      diagnostic: () async =>
+          '原站状态 ${await evaluate('JSON.stringify([location.pathname, !!window.studyAlarmWatchingReviews, document.querySelectorAll("textarea").length])')}，'
+          '批阅缓存 ${(await library.load())['11:22:33:44']?.blankCount ?? 0} 个空',
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -2888,8 +2908,8 @@ chunk.m4s
     );
 
     final webview = find.byType(InAppWebView);
-    final generate = find.byTooltip('AI 填答').hitTestable();
-    final largeGenerate = find.text('AI 填答').hitTestable();
+    final generate = find.byTooltip('智能作答').hitTestable();
+    final largeGenerate = find.text('智能作答').hitTestable();
     final preview = find.text('核对 1 个空的答案');
     final ready = find.byType(LinearProgressIndicator);
 
@@ -3214,8 +3234,8 @@ chunk.m4s
     );
     await _waitUntil(tester, () async => found.isCompleted, '超星 WebView 初始化');
     final browser = await found.future;
-    final answerButton = find.widgetWithText(FilledButton, 'AI 填答');
-    final compactButton = find.byTooltip('AI 填答');
+    final answerButton = find.widgetWithText(FilledButton, '智能作答');
+    final compactButton = find.byTooltip('智能作答');
     Future<void> generate(Finder outcome) async {
       await _waitUntil(
         tester,
@@ -3226,7 +3246,7 @@ chunk.m4s
           ? compactButton
           : answerButton;
       await _waitFor(tester, button.hitTestable());
-      await tester.tap(button);
+      await tapAnswerOption(tester, '仅 AI 填答');
       await _waitFor(tester, find.byType(AlertDialog));
       expect(
         outcome,
@@ -3655,8 +3675,8 @@ chunk.m4s
     }
 
     Future<void> generate() async {
-      final compact = find.byTooltip('AI 填答').hitTestable();
-      final wide = find.widgetWithText(FilledButton, 'AI 填答').hitTestable();
+      final compact = find.byTooltip('智能作答').hitTestable();
+      final wide = find.widgetWithText(FilledButton, '智能作答').hitTestable();
       await _waitUntil(
         tester,
         () async =>
@@ -3664,7 +3684,7 @@ chunk.m4s
             (compact.evaluate().isNotEmpty || wide.evaluate().isNotEmpty),
         'AI 按钮可用',
       );
-      await tester.tap(compact.evaluate().isNotEmpty ? compact : wide);
+      await tapAnswerOption(tester, '仅 AI 填答');
       await _waitFor(tester, find.text('核对 1 个空的答案'));
       expect(find.text('第 1 题 · 【简答题】'), findsOneWidget);
       expect(find.text(translation), findsOneWidget);
@@ -3731,11 +3751,7 @@ chunk.m4s
     );
     expect(await read('current.submitted'), 0);
     expect(received, hasLength(3));
-    await tester.tap(
-      find.byTooltip('AI 填答').hitTestable().evaluate().isNotEmpty
-          ? find.byTooltip('AI 填答').hitTestable()
-          : find.widgetWithText(FilledButton, 'AI 填答').hitTestable(),
-    );
+    await tapAnswerOption(tester, '仅 AI 填答');
     await _waitFor(tester, find.textContaining('当前支持的答题框已全部填写'));
     expect(received, hasLength(3));
     expect(await read('current.submitted'), 0);
@@ -3779,14 +3795,11 @@ chunk.m4s
       tester,
       () async =>
           find.byType(LinearProgressIndicator).evaluate().isEmpty &&
-          (find.byTooltip('AI 填答').evaluate().isNotEmpty ||
-              find.widgetWithText(FilledButton, 'AI 填答').evaluate().isNotEmpty),
+          (find.byTooltip('智能作答').evaluate().isNotEmpty ||
+              find.widgetWithText(FilledButton, '智能作答').evaluate().isNotEmpty),
       '简答回看页加载完成',
     );
-    final button = find.byTooltip('AI 填答').evaluate().isNotEmpty
-        ? find.byTooltip('AI 填答')
-        : find.widgetWithText(FilledButton, 'AI 填答');
-    await tester.tap(button);
+    await tapAnswerOption(tester, '仅 AI 填答');
     await _waitFor(tester, find.textContaining('当前是已提交的批阅/回看页'));
     expect(find.textContaining('先在原站点「重做」'), findsOneWidget);
     expect(

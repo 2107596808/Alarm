@@ -12,6 +12,8 @@ import 'package:study_alarm/school_session.dart';
 import 'package:study_alarm/study.dart';
 import 'package:study_alarm/unipus.dart';
 
+import 'answer_webview_cases.dart' show PreviewStore, tapAnswerOption;
+
 const _home = 'uai.unipus.cn';
 const _content = 'ucontent.unipus.cn';
 const _directory = '/app/cmgt/resource-detail/2030';
@@ -875,8 +877,9 @@ void registerUnipusTests() {
   testWidgets('U校园同网址切题时取消 AI 连接，新任务能立即填答并报告部分选中', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-unipus-ai-');
     final session = await SchoolSession.open(profile);
-    final store = StudyStore(supportDirectory: profile);
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final store = PreviewStore(server.port, supportDirectory: profile);
+    await store.open();
     final staleClosed = Completer<void>();
     final allowResponse = Completer<void>();
     final prompts = <List>[];
@@ -889,8 +892,10 @@ void registerUnipusTests() {
     server.listen((request) async {
       final payload =
           jsonDecode(await utf8.decoder.bind(request).join()) as Map;
-      final prompt =
-          jsonDecode(payload['messages'][1]['content'] as String) as List;
+      final content = payload['messages'].last['content'];
+      final prompt = jsonDecode(
+        content is String ? content : (content as List).first['text'] as String,
+      ) as List;
       prompts.add(prompt);
       if (prompts.length == 1) {
         staleSocket = await request.response.detachSocket(writeHeaders: false);
@@ -909,9 +914,6 @@ void registerUnipusTests() {
       );
       await request.response.close();
     });
-    await store.saveAi(
-      AiSettings('http://127.0.0.1:${server.port}', 'fixture', ''),
-    );
     final found = Completer<InAppWebViewController>();
     const html = '''
       <nav class="pc-header-tabs-container">
@@ -922,7 +924,7 @@ void registerUnipusTests() {
       <script>
         window.submitted = 0;
         const question = document.getElementById("question");
-        question.innerHTML = '<div class="question-abs-question">Old prompt <input class="input-user-answer" maxlength="3"></div>';
+        question.innerHTML = '<div class="question-abs-question">Complete the sentence. <input class="input-user-answer" maxlength="3"></div>';
         window.nextTask = () => {
           const tabs = document.querySelectorAll("nav span");
           tabs[0].classList.remove("pc-header-tab-activity");
@@ -959,9 +961,9 @@ void registerUnipusTests() {
     await _waitForExercise(tester, browser);
     final url = await browser.getUrl();
     final compact = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == 'AI 填答',
+      (widget) => widget is IconButton && widget.tooltip == '智能作答',
     );
-    final wide = find.widgetWithText(FilledButton, 'AI 填答');
+    final wide = find.widgetWithText(FilledButton, '智能作答');
     Finder generate() => compact.evaluate().isNotEmpty ? compact : wide;
     bool enabled() => switch (generate().evaluate().firstOrNull?.widget) {
       final FilledButton button => button.onPressed != null,
@@ -969,13 +971,13 @@ void registerUnipusTests() {
       _ => false,
     };
     await _waitForUi(tester, enabled, '可用的 AI 填答');
-    await tester.tap(generate());
+    await tapAnswerOption(tester, '仅 AI 填答');
     await _waitForUi(tester, () => staleSocket != null, '待取消的模型连接');
     expect((prompts.single.single['fields'] as List).single['maxLength'], 3);
     await browser.evaluateJavascript(source: 'nextTask()');
     expect(await browser.getUrl(), url);
     await _waitForUi(tester, enabled, '切题后可用的 AI 填答');
-    await tester.tap(generate());
+    await tapAnswerOption(tester, '仅 AI 填答');
     await _waitForUi(
       tester,
       () => prompts.length == 2 && staleClosed.isCompleted,
@@ -1135,7 +1137,7 @@ void registerUnipusTests() {
 
     await visible('Where are the books?');
     expect(find.text('Listen and read aloud.'), findsOneWidget);
-    expect(find.byTooltip('AI 填答'), findsNothing);
+    expect(find.byTooltip('智能作答'), findsNothing);
     await tap('播放范读');
     expect(
       parseWebValue(

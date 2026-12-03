@@ -84,14 +84,7 @@ class SchoolBrowser extends StatefulWidget {
   State<SchoolBrowser> createState() => _SchoolBrowserState();
 }
 
-enum _BrowserAction {
-  back,
-  reload,
-  copyDrafts,
-  undoDrafts,
-  exportAssignment,
-  historicalBank,
-}
+enum _BrowserAction { back, reload, copyDrafts, undoDrafts, exportAssignment }
 
 enum _AnswerStage {
   questions('正在读取题目'),
@@ -637,12 +630,6 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             enabled: !loading && !busy,
             child: const Text('导出当前作业'),
           ),
-        if (_canReadHistoricalBank)
-          PopupMenuItem(
-            value: _BrowserAction.historicalBank,
-            enabled: !loading && !busy,
-            child: const Text('补录到题库'),
-          ),
         if (canUndoDrafts)
           PopupMenuItem(
             value: _BrowserAction.undoDrafts,
@@ -678,8 +665,6 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         await _undoClassvivaEdits();
       case _BrowserAction.exportAssignment:
         await _exportAssignment();
-      case _BrowserAction.historicalBank:
-        await _previewHistoricalBank();
       case null:
         break;
     }
@@ -2076,12 +2061,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     _WorksheetSubmission flow,
     WorksheetFlowPage page,
   ) {
-    if (!isBankableSubmission(
-      widget.site,
-      flow.origin,
-      page,
-      flow.bankSubmitted,
-    )) {
+    if (!flow.sentForGrading ||
+        !isBankableSubmission(
+          widget.site,
+          flow.origin,
+          page,
+          flow.bankSubmitted,
+        )) {
       return false;
     }
     flow.bankPending = flow.bankSubmitted;
@@ -2333,8 +2319,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
 
   Future<void> _retrieveAnswerBank(_Worksheet sheet) async {
     final browser = controller;
-    final scope = sheet.flow?.answerBankScope;
-    if (browser == null || scope == null || busy || !_currentWorksheet(sheet)) {
+    final scope = sheet.flow?.answerBankScope ?? sheet.quizKey ?? '';
+    if (browser == null || busy || !_currentWorksheet(sheet)) {
       return;
     }
     final request = _beginAnswer(stage: _AnswerStage.answerBank);
@@ -2353,18 +2339,16 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         return;
       }
       setState(() => _reconcileWorksheet(sheet, current));
-      final questions =
-          AnswerBankQuestion.read(widget.site, scope, sheet.drafts)
-              .where(
-                (question) =>
-                    question.drafts.any((draft) => draft.canUseSuggestion),
-              )
-              .toList();
+      final questions = AnswerBankQuestion.read(
+        widget.site,
+        scope,
+        sheet.drafts,
+      );
       if (questions.isEmpty) {
         feedback('当前没有可从题库填答的题目。');
         return;
       }
-      final result = await _answerBank.lookup(questions);
+      final result = await _answerBank.lookup(questions, previewFilled: true);
       if (!active()) return;
       if (result.answers.isEmpty) {
         feedback(
@@ -2375,6 +2359,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         return;
       }
       final suggested = result.answers.map((answer) => answer.blank.id).toSet();
+      final available = _suggestibleWorksheetIds(sheet.drafts);
       final skipped = {
         for (final question in questions)
           for (final draft in question.drafts)
@@ -2386,11 +2371,18 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         browser,
         AnswerPreview(result.answers, skipped),
         sheet.generation,
+        previewOnly: !result.answers.any(
+          (answer) => available.contains(answer.blank.id),
+        ),
         keepDrafts: (accepted) async {
           final live = {
             for (final draft in await read()) draft.blank.id: draft,
           };
           if (!active()) return;
+          if (live.isEmpty) {
+            feedback('原站题目已变化，请重新打开统一作答。');
+            return;
+          }
           final verified = {
             for (final question in questions)
               if (question.drafts.every(
@@ -2404,9 +2396,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             final targets = {
               for (final draft in sheet.drafts) draft.blank.id: draft,
             };
+            final writable = _suggestibleWorksheetIds(sheet.drafts);
             for (final suggestion in accepted.answers) {
               final id = suggestion.blank.id;
               if (verified.contains(id) &&
+                  writable.contains(id) &&
                   targets[id]?.useSuggestion(suggestion) == true) {
                 added++;
               }
@@ -2701,7 +2695,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 action == WorksheetAction.finish ||
                 action == WorksheetAction.confirm ||
                 action == WorksheetAction.step ||
-                action == WorksheetAction.submit && widget.site == Site.unipus);
+                action == WorksheetAction.submit &&
+                    supportsAnswerBank(widget.site));
         Object? clicked;
         try {
           clicked = await _worksheetFlow(
@@ -2729,12 +2724,12 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           });
           return;
         }
-        if (clicked == true && bankPage != null) {
+        if (bankPage != null) {
           if (widget.site == Site.unipus) {
             if (action == WorksheetAction.submit) {
               _rememberUnipusBankPage(before, bankPage);
               flow.bankSubmitted = _unipusBankRecords.values.toList();
-            } else {
+            } else if (clicked == true || action == WorksheetAction.step) {
               verifiedBankPage = bankPage;
             }
           } else {
@@ -2870,11 +2865,15 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             } else if (switch (result.phase) {
               WorksheetPhase.review ||
               WorksheetPhase.redoConfirm when flow.redo != null => false,
-              WorksheetPhase.confirm when chaoxing && flow.sentForGrading =>
+              WorksheetPhase.confirm
+                  when chaoxing &&
+                      flow.sentForGrading &&
+                      action != WorksheetAction.submit =>
                 false,
               WorksheetPhase.review ||
               WorksheetPhase.receipt ||
               WorksheetPhase.blocked => true,
+              WorksheetPhase.confirm when widget.site == Site.unipus => true,
               WorksheetPhase.summary when action == WorksheetAction.confirm =>
                 false,
               _ =>
@@ -2883,6 +2882,14 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             }) {
               if (result.phase == WorksheetPhase.confirm) {
                 flow.sentForGrading = false;
+              }
+              if (verifiedBankPage case final verified?
+                  when action == WorksheetAction.step &&
+                      result.phase == WorksheetPhase.review &&
+                      result.key == before.key &&
+                      result.answerBankScope == before.answerBankScope) {
+                _rememberUnipusBankPage(before, verified);
+                flow.bankSubmitted = _unipusBankRecords.values.toList();
               }
               if (result.rejected) {
                 flow.sentForGrading = false;
@@ -3084,6 +3091,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     bool currentPage = false,
     Future<void> Function(AnswerPreview)? keepDrafts,
     String thinking = '',
+    bool previewOnly = false,
+    String note = '',
   }) async {
     if (!mounted) return;
     if (generation != pageGeneration) {
@@ -3096,6 +3105,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         preview,
         worksheet: keepDrafts != null,
         thinking: thinking,
+        previewOnly: previewOnly,
+        note: note,
       ),
     );
     _answerReview = dialog;
@@ -3555,19 +3566,16 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   ) async {
     if (!_currentWorksheet(sheet)) return;
     final candidates = {
-      for (final draft in sheet.drafts)
-        if (draft.canUseSuggestion) draft.blank.id: draft,
+      for (final draft in sheet.drafts) draft.blank.id: draft,
     };
-    if (candidates.isEmpty) {
-      feedback('当前没有可填入公布答案的空白题。');
-      return;
-    }
     final saved = await _publishedReviews.load();
     if (!_currentWorksheet(sheet)) return;
+    final available = _suggestibleWorksheetIds(sheet.drafts);
     final preview = publishedAnswers(
       candidates.values.map((draft) => draft.blank).toList(),
       saved,
       allowLetterMatch: true,
+      previewFilled: true,
     );
     if (preview.answers.isEmpty) {
       feedback(
@@ -3581,19 +3589,45 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       browser,
       preview,
       sheet.generation,
+      previewOnly: !preview.answers.any(
+        (suggestion) => available.contains(suggestion.blank.id),
+      ),
       keepDrafts: (accepted) async {
+        final live = _readWorksheetDrafts(
+          await _operate(browser, {
+            'operation': 'worksheet',
+            'targetQuizKey': ?sheet.quizKey,
+          }, currentPage: true).timeout(_questionReadTimeout),
+        );
         if (!_currentWorksheet(sheet)) return;
+        if (live.isEmpty) {
+          feedback('原站题目已变化，请重新打开统一作答。');
+          return;
+        }
+        final verified = {
+          for (final draft in live)
+            if (candidates[draft.blank.id] case final original?
+                when draft.sameSource(original))
+              draft.blank.id,
+        };
         var added = 0;
         setState(() {
+          _reconcileWorksheet(sheet, live);
+          final targets = {
+            for (final draft in sheet.drafts) draft.blank.id: draft,
+          };
+          final writable = _suggestibleWorksheetIds(sheet.drafts);
           for (final suggestion in accepted.answers) {
-            if (candidates[suggestion.blank.id]?.useSuggestion(suggestion) ==
-                true) {
+            final id = suggestion.blank.id;
+            if (verified.contains(id) &&
+                writable.contains(id) &&
+                targets[id]?.useSuggestion(suggestion) == true) {
               added++;
             }
           }
-          if (added > 0) {
-            sheet.status = '已添加 $added 项公布答案，请核对草稿。';
-          }
+          sheet.status = added > 0
+              ? '已添加 $added 项公布答案，请核对草稿。'
+              : '题目或答题状态已变化，请重新获取公布答案。';
         });
       },
     );
@@ -4330,7 +4364,24 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     }
   }
 
-  Future<void> _answer({Map<String, _MathCheck> repairs = const {}}) async {
+  Future<void> _smartAnswer() async {
+    if (busy || loading) return;
+    if (_visibleWorksheet == null && supportsAnswerBank(widget.site)) {
+      if (_worksheet case final sheet?
+          when _currentWorksheet(sheet) && sheet.viewingSource) {
+        _returnFromSource();
+      } else {
+        await _openWorksheet();
+      }
+      if (!mounted || _visibleWorksheet == null) return;
+    }
+    await _answer(smart: true);
+  }
+
+  Future<void> _answer({
+    Map<String, _MathCheck> repairs = const {},
+    bool smart = false,
+  }) async {
     final browser = controller;
     if (browser == null || busy || loading) return;
     final sheet = _visibleWorksheet;
@@ -4346,6 +4397,98 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         _answerRequest == request &&
         !request.isCancelled &&
         (sheet == null || _currentWorksheet(sheet));
+    final matched = <DraftAnswer>[];
+    final bankIds = <String>{};
+    final origins = <String, WorksheetDraft>{};
+    var matchNote = '';
+    Future<void> offer(AnswerPreview ai, {String note = ''}) async {
+      if (!active()) return;
+      final preview = AnswerPreview([...matched, ...ai.answers], ai.skipped);
+      if (preview.answers.isEmpty && preview.skipped.isEmpty) {
+        feedback(note.isEmpty ? 'AI 没有返回可核对的答案，请重试。' : note);
+        return;
+      }
+      final liveSheet = sheet;
+      final message = [
+        if (bankIds.isNotEmpty) '共享题库 ${bankIds.length} 项',
+        if (matched.length > bankIds.length)
+          '本机公布答案 ${matched.length - bankIds.length} 项',
+        matchNote,
+        note,
+      ].where((value) => value.isNotEmpty).join('\n');
+      final available = liveSheet == null
+          ? null
+          : _suggestibleWorksheetIds(liveSheet.drafts);
+      setState(() => _answerStage = null);
+      await _applyPreview(
+        browser,
+        preview,
+        generation,
+        currentPage: true,
+        thinking: _thinking.value,
+        note: message,
+        previewOnly:
+            available != null &&
+            preview.answers.isNotEmpty &&
+            !preview.answers.any(
+              (answer) => available.contains(answer.blank.id),
+            ),
+        keepDrafts: liveSheet == null
+            ? null
+            : (accepted) async {
+                final currentDrafts = _readWorksheetDrafts(
+                  await _operate(browser, {
+                    'operation': 'worksheet',
+                    'targetQuizKey': ?liveSheet.quizKey,
+                  }, currentPage: true).timeout(_questionReadTimeout),
+                );
+                if (!active()) return;
+                if (currentDrafts.isEmpty) {
+                  feedback('原站题目或答题状态已变化，请返回原站核对。');
+                  return;
+                }
+                final live = {
+                  for (final draft in currentDrafts) draft.blank.id: draft,
+                };
+                final changedGroups = {
+                  for (final original in origins.values)
+                    if (live[original.blank.id]?.sameSource(original) != true)
+                      original.blank.questionKey,
+                };
+                var added = 0;
+                var stale = false;
+                setState(() {
+                  _reconcileWorksheet(liveSheet, currentDrafts);
+                  final targets = {
+                    for (final draft in liveSheet.drafts) draft.blank.id: draft,
+                  };
+                  final writable = _suggestibleWorksheetIds(liveSheet.drafts);
+                  for (final suggestion in accepted.answers) {
+                    final blank = suggestion.blank;
+                    if (changedGroups.contains(blank.questionKey)) {
+                      stale = true;
+                      continue;
+                    }
+                    final draft = targets[blank.id];
+                    if (draft != null &&
+                        writable.contains(blank.id) &&
+                        draft.useSuggestion(suggestion) &&
+                        draft.changed) {
+                      added++;
+                    }
+                  }
+                  liveSheet.status = added > 0
+                      ? '已添加 $added 项${matched.isEmpty ? ' AI' : ''}草稿，可以修改后写入原站。'
+                      : accepted.answers.any((item) => item.blank.sequence) &&
+                            !stale
+                      ? '建议配对与当前排列一致。'
+                      : null;
+                });
+                if (stale) feedback('部分题目的原站内容已变化，已保留现有答案。');
+              },
+      );
+    }
+
     try {
       if (sheet == null && widget.site == Site.unipus) {
         final status = await _operate(browser, {
@@ -4363,33 +4506,10 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           if (mounted &&
               generation == pageGeneration &&
               _visibleWorksheet != null) {
-            await _answer();
+            await _answer(smart: smart);
           }
           return;
         }
-      }
-      final savedSettings = await widget.store.aiSettings().timeout(
-        _questionReadTimeout,
-      );
-      if (!active()) return;
-      if (savedSettings == null) {
-        feedback('请先在应用的 AI 配置页保存服务地址和模型。');
-        return;
-      }
-      final accounting = await AiAccounting.open(
-        widget.store,
-        widget.site,
-      ).timeout(_questionReadTimeout);
-      if (!active()) return;
-      if (!accounting.canRequest) {
-        feedback('已到达本机 AI 用量上限。可在「数据与工具」调整。');
-        return;
-      }
-      final settings = accounting.policy.route(savedSettings, widget.site);
-      if (aiEndpoint(settings.baseUrl) == null ||
-          settings.model.trim().isEmpty) {
-        feedback('请先在应用的 AI 配置页保存服务地址和模型。');
-        return;
       }
       Future<Object?> operate(Map<String, Object?> arguments) async {
         final action = arguments['operation'];
@@ -4417,8 +4537,54 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           return;
         }
         setState(() => _reconcileWorksheet(sheet, live));
+        origins.addAll({for (final draft in live) draft.blank.id: draft});
+        if (smart && supportsAnswerBank(widget.site)) {
+          setState(() => _answerStage = _AnswerStage.answerBank);
+          final questions = AnswerBankQuestion.read(
+            widget.site,
+            sheet.flow?.answerBankScope ?? sheet.quizKey ?? '',
+            sheet.drafts,
+          );
+          try {
+            final bank = await _answerBank.lookup(
+              questions,
+              previewFilled: true,
+            );
+            if (!active()) return;
+            matched.addAll(bank.answers);
+            bankIds.addAll(bank.answers.map((answer) => answer.blank.id));
+            if (bank.failed > 0) matchNote = '部分题库记录暂未查到，其余可由 AI 补答。';
+          } on AnswerBankProblem {
+            if (!active()) return;
+            matchNote = '题库暂时无法连接，未命中的空白题可由 AI 补答。';
+          }
+          if (widget.site == Site.chaoxing) {
+            if (sheet.drafts.any(
+              (draft) => !draft.sequence && !bankIds.contains(draft.blank.id),
+            )) {
+              try {
+                final saved = await _publishedReviews.load();
+                if (!active()) return;
+                matched.addAll(
+                  publishedAnswers(
+                    sheet.drafts
+                        .where((draft) => !draft.sequence)
+                        .map((draft) => draft.blank)
+                        .toList(),
+                    saved,
+                    previewFilled: true,
+                  ).answers.where(
+                    (answer) => !bankIds.contains(answer.blank.id),
+                  ),
+                );
+              } catch (_) {}
+            }
+          }
+        }
       }
+      final matchedIds = matched.map((answer) => answer.blank.id).toSet();
       for (final draft in sheet?.drafts ?? const <WorksheetDraft>[]) {
+        if (matchedIds.contains(draft.blank.id)) continue;
         if (draft.sequence) {
           (sequences[draft.blank.questionKey] ??= []).add(draft);
         } else if (draft.canUseSuggestion) {
@@ -4430,11 +4596,43 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         (_, group) => group.any((draft) => !draft.canUseSuggestion),
       );
       if (sheet != null && candidates.isEmpty && sequences.isEmpty) {
+        if (matched.isNotEmpty) {
+          await offer(const AnswerPreview([], {}));
+          return;
+        }
         feedback(
           hasSequence ? '当前没有可生成 AI 草稿的配对题，已保留现有草稿。' : '当前统一作答页没有空白答题项。',
         );
         return;
       }
+      final savedSettings = await widget.store.aiSettings().timeout(
+        _questionReadTimeout,
+      );
+      if (!active()) return;
+      const noSettings = '未配置 AI，尚未命中的题目保留为空。请在 AI 配置页保存服务地址和模型。';
+      if (savedSettings == null) {
+        await offer(const AnswerPreview([], {}), note: noSettings);
+        return;
+      }
+      final accounting = await AiAccounting.open(
+        widget.store,
+        widget.site,
+      ).timeout(_questionReadTimeout);
+      if (!active()) return;
+      if (!accounting.canRequest) {
+        await offer(
+          const AnswerPreview([], {}),
+          note: '已到达本机 AI 用量上限，未命中的题目未作答。',
+        );
+        return;
+      }
+      final settings = accounting.policy.route(savedSettings, widget.site);
+      if (aiEndpoint(settings.baseUrl) == null ||
+          settings.model.trim().isEmpty) {
+        await offer(const AnswerPreview([], {}), note: noSettings);
+        return;
+      }
+      setState(() => _answerStage = _AnswerStage.questions);
       final values = sheet != null && candidates.isEmpty
           ? null
           : await operate({
@@ -4467,6 +4665,10 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           for (final draft in group) draft.blank,
       ];
       if (blanks.isEmpty) {
+        if (matched.isNotEmpty) {
+          await offer(const AnswerPreview([], {}), note: '剩余题目未识别到可作答的内容。');
+          return;
+        }
         if (sheet != null) {
           feedback('原站题目或答题状态已变化，请返回原站核对。');
           return;
@@ -4593,82 +4795,38 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         },
       );
       if (!active()) return;
-      if (preview.answers.isEmpty && preview.skipped.isEmpty) {
-        feedback('AI 没有返回可核对的答案，请重试。');
-        return;
-      }
-      setState(() => _answerStage = null);
-      await _applyPreview(
-        browser,
-        preview,
-        generation,
-        currentPage: true,
-        thinking: _thinking.value,
-        keepDrafts: sheet == null
-            ? null
-            : (accepted) async {
-                final currentDrafts = _readWorksheetDrafts(
-                  await operate({'operation': 'worksheet'}),
-                );
-                if (!active()) return;
-                if (currentDrafts.isEmpty) {
-                  feedback('原站题目或答题状态已变化，请返回原站核对。');
-                  return;
-                }
-                final hasSequence = accepted.answers.any(
-                  (suggestion) => suggestion.blank.sequence,
-                );
-                final live = {
-                  for (final draft in currentDrafts) draft.blank.id: draft,
-                };
-                final verifiedSequences = {
-                  for (final group in sequences.values)
-                    if (group.every(
-                      (draft) =>
-                          live[draft.blank.id]?.sameSource(draft) == true,
-                    ))
-                      for (final draft in group) draft.blank.id,
-                };
-                var added = 0;
-                var stale = false;
-                setState(() {
-                  _reconcileWorksheet(sheet, currentDrafts);
-                  final targets = {
-                    for (final draft in sheet.drafts)
-                      if (draft.canUseSuggestion) draft.blank.id: draft,
-                  };
-                  for (final suggestion in accepted.answers) {
-                    final blank = suggestion.blank;
-                    if (blank.sequence &&
-                        !verifiedSequences.contains(blank.id)) {
-                      stale = true;
-                      continue;
-                    }
-                    final draft = targets[blank.id];
-                    if (draft != null &&
-                        draft.useSuggestion(suggestion) &&
-                        draft.changed) {
-                      added++;
-                    }
-                  }
-                  sheet.status = added > 0
-                      ? '已添加 $added 项 AI 草稿，可以修改后写入原站。'
-                      : hasSequence && !stale
-                      ? 'AI 给出的配对与当前排列一致。'
-                      : null;
-                });
-                if (stale) feedback('原站配对已变化，请重新打开统一作答后重试。');
-              },
-      );
+      await offer(preview);
     } on AiProblem catch (problem) {
-      if (active()) feedback(problem.message);
+      if (active()) {
+        await offer(const AnswerPreview([], {}), note: problem.message);
+      }
     } on TimeoutException {
-      if (active()) feedback('读取题目或 AI 配置超时，请重试。');
+      if (active()) {
+        await offer(const AnswerPreview([], {}), note: '读取题目或 AI 配置超时，请重试。');
+      }
     } catch (_) {
-      if (active()) feedback('无法生成答案，请检查当前题目或 AI 服务连接。');
+      if (active()) {
+        await offer(
+          const AnswerPreview([], {}),
+          note: '无法生成 AI 答案，请检查当前题目或服务连接。',
+        );
+      }
     } finally {
       _finishAnswer(request);
     }
+  }
+
+  Set<String> _suggestibleWorksheetIds(List<WorksheetDraft> drafts) {
+    final protectedGroups = {
+      for (final draft in drafts)
+        if (draft.sequence && !draft.canUseSuggestion) draft.blank.questionKey,
+    };
+    return {
+      for (final draft in drafts)
+        if (draft.canUseSuggestion &&
+            !protectedGroups.contains(draft.blank.questionKey))
+          draft.blank.id,
+    };
   }
 
   AppBar? _worksheetAppBar(_Worksheet? sheet, bool compact) {
@@ -4686,9 +4844,6 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         title != widget.site.title &&
         MediaQuery.textScalerOf(context).scale(16) <= 22;
     final canAnswer = !loading && !busy && _currentWorksheet(sheet);
-    final readPublished = canAnswer
-        ? () => _publishedAnswers(sheet: sheet)
-        : null;
     return AppBar(
       backgroundColor: color.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
@@ -4736,49 +4891,6 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 : _returnToSource,
             icon: const Icon(Icons.open_in_browser_outlined),
           ),
-        if (widget.site == Site.chaoxing)
-          compact
-              ? IconButton(
-                  tooltip: '获取答案',
-                  onPressed: readPublished,
-                  icon: const Icon(Icons.assignment_turned_in_outlined),
-                )
-              : Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Tooltip(
-                    message: '获取答案',
-                    child: OutlinedButton.icon(
-                      onPressed: readPublished,
-                      icon: const Icon(
-                        Icons.assignment_turned_in_outlined,
-                        size: 17,
-                      ),
-                      label: const Text('获取答案'),
-                    ),
-                  ),
-                ),
-        if (supportsAnswerBank(widget.site) && sheet.drafts.isNotEmpty)
-          compact
-              ? IconButton(
-                  tooltip: '从题库获取答案',
-                  onPressed: canAnswer
-                      ? () => _retrieveAnswerBank(sheet)
-                      : null,
-                  icon: const Icon(Icons.library_books_outlined),
-                )
-              : Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Tooltip(
-                    message: '从题库获取答案',
-                    child: OutlinedButton.icon(
-                      onPressed: canAnswer
-                          ? () => _retrieveAnswerBank(sheet)
-                          : null,
-                      icon: const Icon(Icons.library_books_outlined, size: 17),
-                      label: const Text('题库'),
-                    ),
-                  ),
-                ),
         if (sheet.drafts.any((draft) => draft.blank.clips.isNotEmpty))
           IconButton(
             tooltip: '题目转写',
@@ -4791,8 +4903,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: IconButton.filledTonal(
-              tooltip: 'AI 填答',
-              onPressed: canAnswer ? _answer : null,
+              tooltip: '智能作答',
+              onPressed: canAnswer ? _smartAnswer : null,
               icon: const Icon(Icons.auto_awesome_rounded, size: 20),
             ),
           )
@@ -4800,14 +4912,47 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton.tonalIcon(
-              onPressed: canAnswer ? _answer : null,
+              onPressed: canAnswer ? _smartAnswer : null,
               icon: const Icon(Icons.auto_awesome_rounded, size: 18),
-              label: const Text('AI 填答'),
+              label: const Text('智能作答'),
             ),
           ),
+        if (!oral) _answerTools(enabled: canAnswer, sheet: sheet),
       ],
     );
   }
+
+  Widget _answerTools({
+    required bool enabled,
+    _Worksheet? sheet,
+    _WorksheetSubmission? result,
+  }) => PopupMenuButton<VoidCallback>(
+    enabled: enabled,
+    tooltip: '更多作答选项',
+    onSelected: (run) => run(),
+    itemBuilder: (_) => [
+      if (result == null)
+        PopupMenuItem(value: () => _answer(), child: const Text('仅 AI 填答')),
+      if (sheet != null && supportsAnswerBank(widget.site))
+        PopupMenuItem(
+          value: () => _retrieveAnswerBank(sheet),
+          child: const Text('从题库获取答案'),
+        ),
+      if (widget.site == Site.chaoxing &&
+          (result == null || result.page?.quiz != null))
+        PopupMenuItem(
+          value: result == null
+              ? () => _publishedAnswers(sheet: sheet)
+              : () => _saveDisplayedReview(result),
+          child: const Text('获取答案'),
+        ),
+      if (sheet == null && _canReadHistoricalBank)
+        PopupMenuItem(
+          value: _previewHistoricalBank,
+          child: const Text('补录到题库'),
+        ),
+    ],
+  );
 
   bool get _showCatalogStatus =>
       widget.preferWorksheet &&
@@ -4931,20 +5076,6 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           OutlinedButton(
             onPressed: run(secondary.$1),
             child: Text(secondary.$2),
-          ),
-        if (widget.site == Site.chaoxing &&
-            page?.phase == WorksheetPhase.review &&
-            page?.quiz != null)
-          OutlinedButton(
-            onPressed: ready ? () => _saveDisplayedReview(flow) : null,
-            child: const Text('获取答案'),
-          ),
-        if (_canReadHistoricalBank && page?.phase == WorksheetPhase.review)
-          OutlinedButton(
-            onPressed: ready && !busy && !flow.bankSyncing
-                ? _previewHistoricalBank
-                : null,
-            child: const Text('补录到题库'),
           ),
         if (classvivaForbidden) ...[
           TextButton(
@@ -5214,25 +5345,6 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           icon: const Icon(Icons.fact_check_outlined),
           onPressed: loading || busy ? null : _checkMath,
         ),
-      if (widget.site == Site.chaoxing)
-        if (compact)
-          IconButton(
-            tooltip: '获取答案',
-            icon: const Icon(Icons.assignment_turned_in_outlined),
-            onPressed: loading || busy ? null : _publishedAnswers,
-          )
-        else
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: Tooltip(
-              message: '获取答案',
-              child: OutlinedButton.icon(
-                onPressed: loading || busy ? null : _publishedAnswers,
-                icon: const Icon(Icons.assignment_turned_in_outlined, size: 17),
-                label: const Text('获取答案'),
-              ),
-            ),
-          ),
     ];
     final scaffold = Scaffold(
       appBar:
@@ -5277,6 +5389,20 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                     WorksheetPhase.confirm => '确认提交',
                     _ => '统一作答',
                   }),
+                  actions: [
+                    if (submission.page?.phase == WorksheetPhase.review &&
+                        (_canReadHistoricalBank ||
+                            widget.site == Site.chaoxing &&
+                                submission.page?.quiz != null))
+                      _answerTools(
+                        enabled:
+                            !submission.waiting &&
+                            !busy &&
+                            !loading &&
+                            !submission.bankSyncing,
+                        result: submission,
+                      ),
+                  ],
                 )) ??
           AppBar(
             leading: IconButton(
@@ -5335,12 +5461,6 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                   icon: const Icon(Icons.file_download_outlined),
                   onPressed: loading || busy ? null : _exportAssignment,
                 ),
-              if (!compact && _canReadHistoricalBank)
-                IconButton(
-                  tooltip: '补录到题库',
-                  icon: const Icon(Icons.playlist_add_rounded),
-                  onPressed: loading || busy ? null : _previewHistoricalBank,
-                ),
               IconButton(
                 tooltip: '填入已保存的登录信息',
                 icon: const Icon(Icons.key_outlined),
@@ -5377,17 +5497,18 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: FilledButton.tonalIcon(
-                    onPressed: loading || busy ? null : _answer,
+                    onPressed: loading || busy ? null : _smartAnswer,
                     icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-                    label: const Text('AI 填答'),
+                    label: const Text('智能作答'),
                   ),
                 ),
               if (supportsAi && compact)
                 IconButton(
-                  tooltip: 'AI 填答',
+                  tooltip: '智能作答',
                   icon: const Icon(Icons.auto_awesome_rounded),
-                  onPressed: loading || busy ? null : _answer,
+                  onPressed: loading || busy ? null : _smartAnswer,
                 ),
+              if (supportsAi) _answerTools(enabled: !loading && !busy),
               if (compact)
                 Builder(
                   builder: (anchor) => IconButton(
@@ -5963,10 +6084,14 @@ class _AnswerReview extends StatelessWidget {
     this.preview, {
     this.worksheet = false,
     this.thinking = '',
+    this.previewOnly = false,
+    this.note = '',
   });
   final AnswerPreview preview;
   final bool worksheet;
   final String thinking;
+  final bool previewOnly;
+  final String note;
 
   @override
   Widget build(BuildContext context) {
@@ -5995,6 +6120,8 @@ class _AnswerReview extends StatelessWidget {
         child: ListView(
           shrinkWrap: true,
           children: [
+            if (previewOnly) const Text('这些题已有答案或草稿，当前仅供核对，不会覆盖。'),
+            if (note.isNotEmpty) Text(note),
             if (thinking.isNotEmpty) _ThinkingPanel(text: thinking),
             for (final entry in skipped.entries)
               ExpansionTile(
@@ -6109,9 +6236,9 @@ class _AnswerReview extends StatelessWidget {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: Text(count > 0 ? '取消' : '关闭'),
+          child: Text(count > 0 && !previewOnly ? '取消' : '关闭'),
         ),
-        if (count > 0)
+        if (count > 0 && !previewOnly)
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
             child: Text(worksheet ? '添加到草稿' : '填入原站'),

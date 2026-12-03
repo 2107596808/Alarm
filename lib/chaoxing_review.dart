@@ -316,6 +316,7 @@ AnswerPreview publishedAnswers(
   List<Blank> blanks,
   Map<String, PublishedReview> reviews, {
   bool allowLetterMatch = false,
+  bool previewFilled = false,
 }) {
   final drafts = <DraftAnswer>[];
   final skipped = <Blank, String>{};
@@ -354,7 +355,7 @@ AnswerPreview publishedAnswers(
       final selected = useLetters
           ? _matchChoiceLetters(blank.options, choice.text)
           : _matchChoiceContents(blank.options, choice);
-      if (blank.choiceFilled ||
+      if (!previewFilled && blank.choiceFilled ||
           selected.isEmpty ||
           (blank.kind != 'multiple' && selected.length != 1)) {
         skipped[blank] = '原站公布答案：${choice.text}。请核对当前选项。';
@@ -376,13 +377,13 @@ AnswerPreview publishedAnswers(
       skipped[blank] = '这道题尚无匹配的已公布答案。';
       continue;
     }
-    if (options.contains(blank.existing.trim())) continue;
+    if (!previewFilled && options.contains(blank.existing.trim())) continue;
     drafts.add(
       DraftAnswer(
         blank,
         options.first,
         publishedOptions: options,
-        previousValue: blank.existing,
+        previousValue: previewFilled ? null : blank.existing,
       ),
     );
   }
