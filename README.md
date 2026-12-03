@@ -108,6 +108,14 @@ flutter build apk --release
 
 原生集成测试用虚构 Cookie 验证 WebView 会话读取，用本机模拟 AI 服务验证填入、题图、PDF 页码和留空行为。超星重做测试验证批阅答案自动保存、重开后自动填入、保护手动输入、选项换序和跨次旧草稿拒绝。简答测试复现章节内切换测验、隐藏 textarea 对应 UEditor、图片题干、取消保留空白、确认同步写入和跨题旧草稿拒绝。启动测试通过隔离的快照与凭据验证课表变化、临期提醒去重和独立配置。可运行 `flutter test integration_test -d windows` 或 `flutter test integration_test -d <安卓设备ID>`。可通过 `ALARM_HAR_STEM` 构建变量传入 Base64 编码的纯题干，以替换离线测试的默认题干。
 
+Windows 上可按套件分别运行 `flutter test --no-pub integration_test/study_app_test.dart -d windows --dart-define=ALARM_NATIVE_SUITE=worksheet`，避免同一进程累积大量 WebView2 环境。依次使用 `answers`、`sessions`、`login`、`startup`、`unipus`、`worksheet` 即覆盖该入口的全部用例。
+
+### 统一作答审计
+
+使用 Node.js 22+ 和 `jsdom`，运行 `node tools/audit-worksheets.mjs <HAR目录>`。可通过 `ALARM_JSDOM` 指定现有 `jsdom` 的绝对路径。工具不执行抓包里的脚本、不请求原站、不写入答案。它使用应用的采集代码比较页面控件、题组、材料和流程入口，输出 `build/worksheet-jev-audit/pages.json`。只含应用外壳的记录会跳过；超星未初始化的富文本控件另用离线替身采集并标记。写回、提交和重做仍由原生回归验证。
+
+工具另生成 `requests.jsonl`。发送前请检查脱敏后的题干、选项和材料，确认允许交给 TypeSafe；不要分享含课程内容的审计文件。设置 `TYPESAFE_API_KEY` 后，运行 `pwsh -File tools/review-worksheet-audit.ps1 -Directory build/worksheet-jev-audit`，结果写入 `decisions.jsonl`。Jev 只判断题目是否引用材料、给定文字是否提供证据、哪份候选更相关；不生成答案，也不替代对控件和流程的检查。
+
 ## 发布检查
 
 - 从包含版本号和锁文件的干净提交构建，记录 Git SHA、Flutter 版本和双端包 SHA-256。GitHub Actions 运行格式、静态分析、单测、扩展测试、Windows 原生回归和双端 Release 检查，不上传或发布安装包；真实 HAR 只在本机回放。

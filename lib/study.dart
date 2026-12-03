@@ -961,8 +961,9 @@ class StudyStore {
   static Future<void> _pendingSecureAccess = Future.value();
   final Directory? supportDirectory;
   final String storageKeyPrefix;
-  late final Directory directory;
+  late Directory directory;
   Future<void> _pendingWrite = Future.value();
+  Future<void> get writesSettled => _pendingWrite;
   String? _savedChapterLinks;
   String get _chapterLinksKey =>
       '${storageKeyPrefix}chaoxing.links.$_profileKey';

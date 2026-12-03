@@ -424,4 +424,24 @@ void main() {
       isNull,
     );
   });
+
+  test('阅读理解自定义长 UUID 子题可以保存批阅答案', () {
+    final question = PublishedQuestion.fromJson({
+      'questionId': 'a123456789abcdef0-b234-c345-d456-e56789012345',
+      'questionSignature': '1234abcd',
+      'questionStemSignature': '1234abcd',
+      'answers': [
+        {
+          'number': 1,
+          'values': ['a'],
+        },
+      ],
+      'choice': {
+        'text': 'question',
+        'options': ['a'],
+        'selected': ['a'],
+      },
+    });
+    expect(question?.id, 'a123456789abcdef0-b234-c345-d456-e56789012345');
+  });
 }

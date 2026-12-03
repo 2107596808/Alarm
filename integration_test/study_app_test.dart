@@ -12,10 +12,24 @@ import 'worksheet_cases.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
-  registerAnswerWebViewTests();
-  registerSessionTests();
-  registerLoginTests();
-  registerStartupTests();
-  registerUnipusTests();
-  registerWorksheetTests();
+  const suite = String.fromEnvironment('ALARM_NATIVE_SUITE');
+  final suites = {
+    'answers': registerAnswerWebViewTests,
+    'sessions': registerSessionTests,
+    'login': registerLoginTests,
+    'startup': registerStartupTests,
+    'unipus': registerUnipusTests,
+    'worksheet': registerWorksheetTests,
+  };
+  if (suite.isEmpty) {
+    for (final register in suites.values) {
+      register();
+    }
+  } else {
+    final register = suites[suite];
+    if (register == null) {
+      throw ArgumentError.value(suite, 'ALARM_NATIVE_SUITE');
+    }
+    register();
+  }
 }

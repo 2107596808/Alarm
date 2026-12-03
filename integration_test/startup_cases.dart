@@ -243,6 +243,7 @@ void registerStartupTests() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(fixture.classvivaReads, 1);
+    await _waitForBrowserLoad(tester);
     Navigator.of(tester.element(find.byType(SchoolBrowser))).pop();
     await _waitFor(tester, () => fixture.classvivaReads == 2, '返回后的同步');
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
@@ -332,6 +333,7 @@ void registerStartupTests() {
         settle: false,
       );
       expect(tester.widget<SchoolBrowser>(browser).entry, item.url);
+      await _waitForBrowserLoad(tester);
       Navigator.of(tester.element(browser)).pop();
       await _waitFor(
         tester,
@@ -423,6 +425,7 @@ void registerStartupTests() {
     );
     expect(tester.widget<SchoolBrowser>(browser).entry, task.url);
     expect(reads, ['full']);
+    await _waitForBrowserLoad(tester);
     Navigator.of(tester.element(browser)).pop();
     await _waitFor(
       tester,
@@ -503,6 +506,7 @@ void registerStartupTests() {
       tester.widget<SchoolBrowser>(find.byType(SchoolBrowser)).entry,
       task.url,
     );
+    await _waitForBrowserLoad(tester);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -526,12 +530,10 @@ void registerStartupTests() {
     );
     snapshot.mergeWork([work]);
     await seed.save(snapshot);
+    late StudyStore currentStore;
     Future<void> launch() async {
-      await tester.pumpWidget(
-        StudyApp(
-          home: StudyHome(store: StudyStore(supportDirectory: profile)),
-        ),
-      );
+      currentStore = StudyStore(supportDirectory: profile);
+      await tester.pumpWidget(StudyApp(home: StudyHome(store: currentStore)));
       await _tap(
         tester,
         find.descendant(
@@ -550,6 +552,7 @@ void registerStartupTests() {
     await _tap(tester, find.text('保存'));
     final displayed = find.textContaining('本地截止 ');
     expect(displayed, findsOneWidget);
+    await currentStore.writesSettled;
     await tester.pumpWidget(const SizedBox.shrink());
     await launch();
     await _waitFor(tester, () => displayed.evaluate().isNotEmpty, '重启后的截止时间');
@@ -634,12 +637,18 @@ void registerStartupTests() {
     expect(tester.getSize(find.text(upcoming.title)).height, greaterThan(48));
     expect(find.text('临期 · 待完成'), findsOneWidget);
 
-    await navigate(Shelf.timetable);
-    expect(find.text('今天'), findsOneWidget);
-    await _tap(tester, find.byTooltip('下一周'));
-    expect(find.text('今天'), findsNothing);
-    await _tap(tester, find.byTooltip('上一周'));
-    expect(find.text('今天'), findsOneWidget);
+    final todayHeader = find.bySemanticsLabel(RegExp(r' 今天$'));
+    final semantics = tester.ensureSemantics();
+    try {
+      await navigate(Shelf.timetable);
+      expect(todayHeader, findsOneWidget);
+      await _tap(tester, find.byTooltip('下一周'));
+      expect(todayHeader, findsNothing);
+      await _tap(tester, find.byTooltip('上一周'));
+      expect(todayHeader, findsOneWidget);
+    } finally {
+      semantics.dispose();
+    }
 
     await navigate(Shelf.catalog);
     await tester.enterText(find.byType(TextField), '分部积分');
@@ -739,6 +748,7 @@ void registerStartupTests() {
     expect(browser.entry, chapter);
     expect(browser.targetQuizKey, '11:22:33:44');
     expect(gate.isCompleted, isFalse);
+    await _waitForBrowserLoad(tester);
     await tester.pumpWidget(const SizedBox.shrink());
     gate.complete();
   });
@@ -777,11 +787,13 @@ void registerStartupTests() {
     );
     await seed.save(original);
 
+    late StudyStore currentStore;
     Future<void> launch() async {
+      currentStore = StudyStore(supportDirectory: profile);
       await tester.pumpWidget(
         StudyApp(
           home: StudyHome(
-            store: StudyStore(supportDirectory: profile),
+            store: currentStore,
             siteClient: fixture.connect,
             unipusReader: fixture.unipus,
           ),
@@ -819,6 +831,7 @@ void registerStartupTests() {
     );
     await show();
     await _tap(tester, find.text('全部已读'));
+    await currentStore.writesSettled;
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
 
@@ -1163,6 +1176,20 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
   await tester.ensureVisible(finder);
   await tester.tap(finder);
   await tester.pumpAndSettle(const Duration(milliseconds: 100));
+}
+
+Future<void> _waitForBrowserLoad(WidgetTester tester) async {
+  final browser = find.byType(SchoolBrowser);
+  await _waitFor(
+    tester,
+    () {
+      final element = browser.evaluate().firstOrNull;
+      return element != null && SchoolBrowser.hasNativeController(element);
+    },
+    '作业页原生 WebView 初始化',
+    settle: false,
+  );
+  await tester.pump();
 }
 
 WebResourceResponse _browserPage() => WebResourceResponse(

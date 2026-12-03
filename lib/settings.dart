@@ -1267,7 +1267,7 @@ class _AiPageState extends State<AiPage> {
   List<Widget> _remoteAudioFields() => [
     const SizedBox(height: 12),
     DropdownButtonFormField<TranscriptionProvider>(
-      key: ValueKey(audioProvider),
+      key: const ValueKey('transcription-provider'),
       initialValue: audioProvider,
       isExpanded: true,
       decoration: const InputDecoration(labelText: '转写服务'),

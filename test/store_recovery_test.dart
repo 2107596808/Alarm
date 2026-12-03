@@ -7,6 +7,21 @@ import 'package:study_alarm/study.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('启动失败后同一存储实例可以重新打开并保留数据', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final directory = await Directory.systemTemp.createTemp('study-retry-');
+    addTearDown(() => directory.delete(recursive: true));
+    final file = File('${directory.path}/study.json');
+    await file.writeAsString('{invalid');
+    final store = StudyStore(supportDirectory: directory);
+    await expectLater(
+      store.open(recoverCorruption: false),
+      throwsFormatException,
+    );
+    await file.writeAsString('{"read":["previous-notice"]}');
+    expect((await store.open()).read, {'previous-notice'});
+  });
+
   test('损坏的学习数据会先备份再以空数据启动', () async {
     FlutterSecureStorage.setMockInitialValues({});
     final directory = await Directory.systemTemp.createTemp('study-store-');

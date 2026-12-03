@@ -42,6 +42,12 @@ import 'worksheet_flow.dart';
 export 'web_value.dart' show parseWebValue;
 
 class SchoolBrowser extends StatefulWidget {
+  @visibleForTesting
+  static bool hasNativeController(BuildContext context) =>
+      context is StatefulElement &&
+      context.state is _SchoolBrowserState &&
+      (context.state as _SchoolBrowserState).controller != null;
+
   const SchoolBrowser({
     super.key,
     required this.site,
@@ -1312,6 +1318,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             widget.targetQuizKey != null;
     final deadline =
         readTimeout ?? (waitForChapterEditor ? _questionReadTimeout : null);
+    final editorWait = deadline ?? _questionReadTimeout;
     Duration remaining(Duration fallback) =>
         deadline == null ? fallback : deadline - elapsed.elapsed;
     bool active() =>
@@ -1395,8 +1402,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         }, currentPage: !fromCatalog).timeout(remaining(_questionReadTimeout));
         if (!active()) return;
         status = result is List ? result.firstOrNull : result;
-        if (!waitForChapterEditor ||
-            status is Map && status['review'] == true) {
+        if (status case {'review': true} || {'optional': true}) break;
+        final pendingEditor =
+            status is Map && status['waitingForEditor'] == true;
+        if ((!waitForChapterEditor && !pendingEditor) ||
+            elapsed.elapsed >= editorWait) {
           break;
         }
         await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -1498,7 +1508,10 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         {'optional': true} => '此任务为非必修，请从统一目录打开一个必修任务。',
         {'oral': true} => '未读到此录音练习的操作控件。请重新读取，或查看原站题目。',
         {'mediaOnly': true} => '当前任务是视频或听力材料，没有可填写的题目。可在原站观看完成。',
-        _ => '当前题页没有可在统一页编辑的题目。请确认原站题目已加载。',
+        {'waitingForEditor': true} => '已读到原站题目，但答题编辑器还没就绪。请重新读取或查看原站。',
+        {'pageReady': false} => '原站题页仍在加载。请稍后重试。',
+        {'hasQuestions': true} => '已读到原站题目，但没有识别到可写入的控件。可查看原站核对题型或作答状态。',
+        _ => '当前未读到原站题目。请确认打开了对应的作业或章节任务。',
       }, fromCatalog: fromCatalog);
     } on TimeoutException {
       if (active()) {
@@ -4455,6 +4468,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                     if (live[original.blank.id]?.sameSource(original) != true)
                       original.blank.questionKey,
                 };
+                final staleSequence = accepted.answers.any(
+                  (item) =>
+                      item.blank.sequence &&
+                      changedGroups.contains(item.blank.questionKey),
+                );
                 var added = 0;
                 var stale = false;
                 setState(() {
@@ -4478,7 +4496,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                     }
                   }
                   liveSheet.status = added > 0
-                      ? '已添加 $added 项${matched.isEmpty ? ' AI' : ''}草稿，可以修改后写入原站。'
+                      ? '已添加 $added 项${matched.isEmpty ? ' AI ' : ''}草稿，可以修改后写入原站。'
+                      : staleSequence
+                      ? '原站配对已变化，已保留现有答案。请重新生成草稿。'
                       : accepted.answers.any((item) => item.blank.sequence) &&
                             !stale
                       ? '建议配对与当前排列一致。'

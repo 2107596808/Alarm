@@ -20,6 +20,7 @@ class SchoolSession {
   final Set<String> _pendingRestore = {};
   bool _backupReadable = true;
   Timer? _saveTimer;
+  static const _restoreTimeout = Duration(seconds: 10);
   static const _webViewChannel = MethodChannel('study_alarm/web_view');
 
   Future<List<Cookie>> _read(Uri url) async {
@@ -119,9 +120,22 @@ class SchoolSession {
       }
       final profile = io.Directory('${directory.path}/WebView');
       await profile.create(recursive: true);
-      environment = await WebViewEnvironment.create(
-        settings: WebViewEnvironmentSettings(userDataFolder: profile.path),
-      );
+      try {
+        environment = await WebViewEnvironment.create(
+          settings: WebViewEnvironmentSettings(userDataFolder: profile.path),
+        );
+      } on PlatformException catch (error) {
+        final details = error.message ?? '';
+        final inUse = RegExp(
+          r'0x800700aa|resource.+in use|资源[^\n]*使用中',
+          caseSensitive: false,
+        ).hasMatch(details);
+        throw SiteProblem(
+          inUse
+              ? 'WebView2 报告当前档案被占用。请退出其他学习台窗口（含托盘），再重试。'
+              : 'WebView2 无法初始化。请退出并重新打开学习台；若仍失败，请检查 WebView2 Runtime。',
+        );
+      }
     }
     final session = SchoolSession._(environment, store);
     await session.restore();
@@ -129,9 +143,10 @@ class SchoolSession {
   }
 
   Future<void> restore() async {
+    final elapsed = Stopwatch()..start();
     final List values;
     try {
-      values = await store?.sessionCookies() ?? [];
+      values = await store?.sessionCookies().timeout(_restoreTimeout) ?? [];
     } catch (_) {
       _backupReadable = false;
       return;
@@ -142,14 +157,17 @@ class SchoolSession {
         .take(256)
         .map(SessionCookie.fromJson)
         .nonNulls
+        .where((cookie) => !cookie.expired)
         .toList();
     for (final cookie in cookies) {
       _saved[cookie.key] = cookie;
       _pendingRestore.add(cookie.key);
     }
     for (final cookie in cookies) {
+      var remaining = _restoreTimeout - elapsed.elapsed;
+      if (remaining <= Duration.zero) break;
       try {
-        final current = await _read(cookie.url);
+        final current = await _read(cookie.url).timeout(remaining);
         final existing = current
             .where(
               (value) =>
@@ -161,13 +179,20 @@ class SchoolSession {
         if (existing != null) {
           _pendingRestore.remove(cookie.key);
           _remember(cookie.url, current);
-        } else if (await _write(cookie.url, cookie)) {
-          _pendingRestore.remove(cookie.key);
+        } else {
+          remaining = _restoreTimeout - elapsed.elapsed;
+          if (remaining <= Duration.zero) break;
+          if (await _write(cookie.url, cookie).timeout(remaining)) {
+            _pendingRestore.remove(cookie.key);
+          }
         }
+      } on TimeoutException {
+        break;
       } catch (_) {}
     }
     try {
-      await persist();
+      final remaining = _restoreTimeout - elapsed.elapsed;
+      if (remaining > Duration.zero) await persist().timeout(remaining);
     } catch (_) {}
   }
 

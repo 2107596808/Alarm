@@ -514,7 +514,7 @@ void registerAnswerWebViewTests() {
       final directory = Directory(
         '${profile.path}${Platform.pathSeparator}学习台作业',
       );
-      File? exported;
+      Uint8List? exported;
       await _waitUntil(tester, () async {
         if (Platform.isAndroid) return savedOnAndroid != null;
         if (!await directory.exists()) return false;
@@ -522,12 +522,16 @@ void registerAnswerWebViewTests() {
             .list()
             .where((file) => file.path.endsWith('.zip'))
             .toList();
-        exported = files.whereType<File>().firstOrNull;
+        final archive = files.whereType<File>().firstOrNull;
+        if (archive == null) return false;
+        try {
+          exported = await archive.readAsBytes();
+        } on FileSystemException catch (error) {
+          if (!Platform.isWindows || error.osError?.errorCode != 32) rethrow;
+        }
         return exported != null;
       }, '作业导出文件');
-      final contents = ZipDecoder().decodeBytes(
-        savedOnAndroid ?? await exported!.readAsBytes(),
-      );
+      final contents = ZipDecoder().decodeBytes(savedOnAndroid ?? exported!);
       final json = utf8.decode(contents.findFile('assignment.json')!.content);
       expect(json, contains('Inspect this unsupported exercise layout.'));
       expect(json, contains('Visible option'));

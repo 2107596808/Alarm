@@ -1,0 +1,45 @@
+[
+  {
+    "id": "reading-two-passages",
+    "site": "chaoxing",
+    "url": "https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?courseId=1&classId=2&knowledgeid=3&workId=4&workAnswerId=5&jobid=6",
+    "html": "<main id='RightCon'><form id='form1'><section class='TiMu readComprehensionQues' data='31'><div class='Zy_TItle'><p>When the storm knocked out the power, the neighbors brought Lara a lantern.</p></div><div class='readingItem31' itemid='311' data='311' qtype='0'><div class='Zy_TItle'>According to the passage, how did the neighbors help Lara?</div><input type='hidden' id='answer311'><ul class='Zy_ulTop'><li qid='311' onclick='addChoice(this)'><i data='A' class='num_option choice311'>A</i>They brought a lantern.</li><li qid='311' onclick='addChoice(this)'><i data='B' class='num_option choice311'>B</i>They brought food.</li></ul></div></section><section class='TiMu'><div class='Zy_TItle'><p>Ravi left early to feed the birds before taking the bus to school.</p></div><div class='readComprehensionQues' data='32' hidden></div></section><div class='readingItem32' itemid='321' data='321' qtype='0'><div class='Zy_TItle'>According to the passage, what did Ravi do before taking the bus?</div><input type='hidden' id='answer321'><ul class='Zy_ulTop'><li qid='321' onclick='addChoice(this)'><i data='A' class='num_option choice321'>A</i>He fed the birds.</li><li qid='321' onclick='addChoice(this)'><i data='B' class='num_option choice321'>B</i>He bought a ticket.</li></ul></div></form></main>",
+    "expected": {"groups": 2, "fields": 2, "shared": ["a lantern", "feed the birds"], "options": [["They brought a lantern.", "They brought food."], ["He fed the birds.", "He bought a ticket."]], "evidence": ["neighbors_after_storm", "ravi_before_school"]},
+    "candidates": {
+      "neighbors_after_storm": "When the storm knocked out the power, the neighbors brought Lara a lantern.",
+      "ravi_before_school": "Ravi left early to feed the birds before taking the bus to school.",
+      "public_library_hours": "The library is open until six on weekdays."
+    }
+  },
+  {
+    "id": "unipus-listening-with-player",
+    "site": "unipus",
+    "url": "https://ucontent.unipus.cn/fixture/pc.html",
+    "html": "<header class='pc-header-task-activity'>Listening</header><main class='question-abs-question'><section class='uls-sc'><div class='uls-sc__material-audio'><audio controls src='/fixture/speech.mp3'></audio></div><div class='uls-sc__content-label'>Listen to the recording.</div><div class='uls-sc__question'><div class='uls-sc__stem-card'>What does the woman say she lost in the recording?</div><button class='uls-sc__option'><span class='uls-sc__option-text'>Her keys.</span></button><button class='uls-sc__option'><span class='uls-sc__option-text'>Her phone.</span></button></div></section></main><button type='button'>提交</button>",
+    "expected": {"groups": 1, "fields": 1, "evidence": ["woman_reporting_loss"], "materials": [{"clips": 1}]},
+    "candidates": {"woman_reporting_loss": "I left my keys at the station. I still have my phone.", "platform_announcement": "The next train arrives at ten."}
+  },
+  {
+    "id": "chaoxing-missing-passage",
+    "site": "chaoxing",
+    "url": "https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?courseId=1&classId=2&knowledgeid=3&workId=44&workAnswerId=5&jobid=6",
+    "html": "<main id='RightCon'><form id='form1'><div class='TiMu'><div class='Zy_TItle'>According to Text B, why did the explorers postpone their voyage?</div><div class='blankItemDiv'><textarea id='answerEditor211'></textarea></div></div></form></main>",
+    "expected": {"groups": 1, "fields": 1, "evidence": ["none"]},
+    "candidates": {"voyage_dates": "The ship was built in 1854 and spent ten years at sea.", "bird_migration": "Arctic terns migrate long distances each year."}
+  },
+  {
+    "id": "classviva-equation-dropdown",
+    "site": "classviva",
+    "url": "https://classviva.hkust-gz.edu.cn/mod/quiz/attempt.php?attempt=7",
+    "html": "<form id='responseform'><div class='que' id='question-1'><div class='qtext'>Given \\(f(x)=x^2\\), choose its derivative and enter its value at x=3.</div><div class='local_testopaqueqe'><select name='q1:1_answer_AnSwEr0001'><option value=''>?</option><option value='2'>2x</option><option value='3'>x</option></select><input type='text' name='q1:1_answer_AnSwEr0002'></div></div></form>",
+    "expected": {"groups": 1, "fields": 2, "options": [["2x", "x"]]}
+  },
+  {
+    "id": "chaoxing-video-handout-diagram",
+    "site": "chaoxing",
+    "url": "https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?courseId=1&classId=2&knowledgeid=3&workId=45&workAnswerId=5&jobid=6",
+    "html": "<main id='RightCon'><form id='form1'><div class='TiMu'><div class='Zy_TItle'><p>According to the video, which arrow in the diagram shows heat moving away from the lamp?</p><svg width='160' height='100' viewBox='0 0 160 100'><rect x='8' y='8' width='130' height='80'/></svg><video controls src='/fixture/lesson.mp4'></video><a href='/fixture/worksheet.pdf'>Read the handout</a></div><div class='blankItemDiv'><textarea id='answerEditor221'></textarea></div></div></form></main>",
+    "expected": {"groups": 1, "fields": 1, "evidence": ["lesson_transcript"], "materials": [{"images": 1, "clips": 1, "files": 1}]},
+    "candidates": {"lesson_transcript": "Arrow C, the red arrow from the lamp to surrounding air, represents heat leaving the lamp.", "drawing_notes": "Use a ruler and label the diagram with the current date."}
+  }
+]

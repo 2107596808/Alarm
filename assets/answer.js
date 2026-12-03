@@ -257,6 +257,7 @@
   const mediaExclusions = excluded + ', .blankItemDiv, .edui-editor';
   const frameResults = window.studyAlarmMediaFrames ??= new WeakMap();
   const choiceRows = '.Zy_ulTop > li, .Zy_ulBottom > li, .answerList > li';
+  const readingChoiceLabels = '.answerBg, .answerLabel, .option-label, .num_option, .num_option_dx';
   const unipusMediaHosts = new Set(['ucontent.unipus.cn', 'ucontent.cdn.unipus.cn',
     'ucontent-obs.unipus.cn', 'course.media.unipus.cn']);
   const chaoxingMediaHosts = new Set(['s2.cldisk.com', 's3.cldisk.com']);
@@ -741,18 +742,95 @@
     return true;
   }
 
+  const readingQuestionId = /^(?:\d{1,20}|[0-9a-f]{8,40}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+
+  function readingItem(node) {
+    const id = node.getAttribute('data');
+    const parentIds = [...node.classList].flatMap(name => name.match(/^readingItem(\d{1,20})$/)?.[1] ?? []);
+    if (!readingQuestionId.test(id ?? '') || parentIds.length !== 1 || id === parentIds[0] ||
+        !node.hasAttribute('itemid') || !/^[0-4]$/.test(node.getAttribute('qtype') ?? '')) return null;
+    const selector = `.readComprehensionQues[data="${parentIds[0]}"]`;
+    const enclosing = node.parentElement?.closest(selector);
+    const root = node.closest('form#form1, #ZyBottom, #recordDetail, #RightCon');
+    const matches = enclosing ? [enclosing] : [...(root?.querySelectorAll(selector) ?? [])];
+    if (matches.length !== 1) return null;
+    return {parent: matches[0].closest('.TiMu') ?? matches[0], id};
+  }
+
+  function chaoxingOwner(node, boundary) {
+    for (let parent = node; parent && parent !== boundary; parent = parent.parentElement) {
+      if (parent.matches('.TiMu, .readComprehensionQues, [itemid][qtype][data]')) return parent;
+    }
+    return null;
+  }
+
+  function ownedQuestionNodes(question, selector) {
+    return [...question.querySelectorAll(selector)].filter(node =>
+      chaoxingOwner(node, question.parentElement) === question);
+  }
+
+  function chaoxingQuestions(container) {
+    const nodes = [...(container?.querySelectorAll('.TiMu, [itemid][qtype][data]') ?? [])];
+    const items = new Map(nodes.filter(node => node.hasAttribute('itemid')).map(node => [node, readingItem(node)]));
+    const parents = new Set([...items.values()].filter(Boolean).map(item => item.parent));
+    return nodes.filter(node => visible(node) && !node.matches('.readComprehensionQues') &&
+      !parents.has(node) && (node.matches('.TiMu') || items.get(node)));
+  }
+
+  function readingStem(question) {
+    const title = ownedQuestionNodes(question, '.Zy_TItle, .qtContent').find(visible);
+    let nodes = title ? [title] : ownedQuestionNodes(question, ':scope > p');
+    const wrapper = question.parentElement;
+    const reading = readingItem(question);
+    if (reading && question.matches('ul[itemid][qtype][data]') &&
+        wrapper?.matches('.readCompreHensionItem') &&
+        wrapper.querySelectorAll('[itemid][qtype][data]').length === 1) {
+      const marker = [...wrapper.children].find(node => node.matches('.newZy_TItle'));
+      const start = marker ? [...wrapper.children].indexOf(marker) :
+        [...wrapper.children].indexOf(question);
+      const before = [...wrapper.children].slice(start);
+      const end = before.findIndex((node, index) => {
+        if (index === 0) return false;
+        return node.matches('.readCompreHensionItem') ||
+          [...node.querySelectorAll('.newZy_TItle')].some(title =>
+            /^(?:\(\d+\)|（\d+）|\d+[.)、．])/.test(title.textContent.trim()));
+      });
+      if (end > 0) before.length = end;
+      const context = before.filter(node =>
+        !node.matches('input, button, script, style, ul, ol') &&
+        !node.querySelector('[qid], input:not([type=hidden]), select, textarea'));
+      if (context.length) nodes = [...nodes.slice(0, title ? 1 : 0), ...context];
+    }
+    return nodes.filter(node => visible(node) &&
+      !node.matches('.correctAnswer, .rightAnswer, .standardAnswer, .myAnswer, .analysis'));
+  }
+
+  function readingEmphasis(passage) {
+    return [...new Set(passage.flatMap(node => [...node.querySelectorAll('strong, b, u, mark')]
+      .filter(mark => visible(mark) && !mark.closest(bankDecorations))
+      .map(mark => bankText(mark.textContent))
+      .filter(text => text && text.length <= 120)))].slice(0, 12);
+  }
+
+  function readingClick(node, id) {
+    return node.getAttribute('qid') === id &&
+      /^\s*(?:return\s+)?(?:addChoice|addMultipleChoice)\s*\(\s*this\s*\)\s*;?\s*$/.test(node.getAttribute('onclick') ?? '');
+  }
+
   function questionIdentity(question) {
+    const reading = readingItem(question);
     const size = question.querySelector('input[name^="tiankongsize"]')?.name;
-    const questionId = size?.match(/^tiankongsize(\d+)$/)?.[1] ||
+    const questionId = reading?.id || size?.match(/^tiankongsize(\d+)$/)?.[1] ||
       question.closest('[id^="question"]')?.id.match(/^question(\d+)$/)?.[1] ||
       question.querySelector('input[name^="answertype"]')?.name.match(/^answertype(\d+)$/)?.[1] ||
       question.getAttribute('data-questionid') ||
       question.getAttribute('data-question-id') ||
       question.getAttribute("data") || "";
     const titled = question.querySelector('.Zy_TItle');
-    const stems = titled ? [titled] : [...question.querySelectorAll(':scope > p')]
+    const stems = reading ? [...readingStem(reading.parent), ...readingStem(question)] :
+      titled ? [titled] : [...question.querySelectorAll(':scope > p')]
       .filter(node => !node.matches('.correctAnswer, .rightAnswer, .standardAnswer, .myAnswer, .analysis'));
-    if (!/^\d+$/.test(questionId) || !stems.length) return {};
+    if (!(reading ? readingQuestionId : /^\d+$/).test(questionId) || !stems.length) return {};
     const copies = stems.map(stem => {
       const clone = stem.cloneNode(true);
       clone.querySelectorAll('i.fl, .newZy_TItle, script, style').forEach(node => node.remove());
@@ -840,18 +918,19 @@
   }
 
   function reviewChoiceOptions(question) {
-    const rows = [...question.querySelectorAll(choiceRows)].filter(row => visible(row) &&
-      row.closest('.TiMu') === question &&
+    const reading = readingItem(question);
+    const rows = ownedQuestionNodes(question, choiceRows).filter(row => visible(row) &&
       !row.closest(`.correctAnswerBx, .myAnswerBx, .myAnswer, .analysis, ${correctNodes}`));
     if (!rows.length) {
       for (const input of question.querySelectorAll('input[type=radio], input[type=checkbox]')) {
-        if (input.closest('.TiMu') !== question || input.closest('.newAnswerBx, .correctAnswerBx, .myAnswerBx')) continue;
+        if (chaoxingOwner(input, question.parentElement) !== question || input.closest('.newAnswerBx, .correctAnswerBx, .myAnswerBx')) continue;
         const row = [...input.labels].find(label => question.contains(label) && visible(label)) ||
           input.closest('li, .answerList, .option, [role=radio], [role=checkbox]');
         if (row && visible(row) && !rows.includes(row)) rows.push(row);
       }
     }
-    return rows.map((row, index) => choiceOption(row, String.fromCharCode(65 + index)));
+    return rows.map((row, index) => choiceOption(row, String.fromCharCode(65 + index),
+      reading ? readingChoiceLabels : undefined));
   }
 
   function publishedChoice(question, kind, options = reviewChoiceOptions(question), allowGradedSelection = false) {
@@ -918,7 +997,7 @@
   }
 
   function publishedQuestions(panel) {
-    return [...panel.querySelectorAll(".TiMu")].filter(visible).flatMap(question => {
+    return chaoxingQuestions(panel).flatMap(question => {
       const identity = questionIdentity(question);
       if (!identity.questionId) return [];
       const {type, label} = chaoxingQuestionType(question);
@@ -1096,7 +1175,8 @@
           }
         }
         if (event.isTrusted && doc.location.pathname === editPath) {
-          const question = event.target.closest?.(choiceRows)?.closest('.TiMu');
+          const option = event.target.closest?.(`${choiceRows}, [qid][onclick]`);
+          const question = option && chaoxingOwner(option, doc.querySelector('#RightCon'));
           if (question) quizState(doc).touched.add(question);
         }
       }, {capture: true, signal});
@@ -1104,7 +1184,7 @@
         doc.addEventListener(name, event => {
           if (!event.isTrusted) return;
           const target = event.target;
-          const question = target.closest?.('#RightCon .TiMu');
+          const question = target.closest?.('#RightCon') && chaoxingOwner(target, target.closest('#RightCon'));
           if (question && doc.location.pathname === editPath) {
             quizState(doc).touched.add(target.matches('textarea') ? target : question);
           } else if (target.closest?.('[contenteditable]')) {
@@ -1401,12 +1481,13 @@
   }
 
   function chaoxingQuestionType(question) {
-    const input = question.querySelector('input[id^="answertype"]');
+    const input = ownedQuestionNodes(question, 'input[id^="answertype"]')[0];
     const data = question.getAttribute('data');
-    const raw = input?.value || question.getAttribute('data-type') ||
+    const raw = readingItem(question) ? question.getAttribute('qtype') :
+      input?.value || question.getAttribute('data-type') ||
       (!question.matches('.singleQuesId') && /^\d{1,2}$/.test(data ?? '') ? data : null);
     const type = raw == null || !raw.trim() ? -1 : Number(raw);
-    return { type, label: question.querySelector(".newZy_TItle")?.textContent?.trim() || "" };
+    return { type, label: ownedQuestionNodes(question, '.newZy_TItle')[0]?.textContent?.trim() || '' };
   }
 
   function choiceOption(row, fallbackLabel = '', labelSelector = '.answerBg, .answerLabel, .option-label') {
@@ -1435,8 +1516,8 @@
   function choicesFor(question, type, typeLabel) {
     const form = question.closest('form#form1');
     const judgment = /判断/.test(typeLabel) || type === 3;
-    const fields = [...question.querySelectorAll('input[type=radio], input[type=checkbox]')].filter(input =>
-      input.closest('.TiMu') === question && !input.closest(mediaExclusions) && input.form === form);
+    const fields = ownedQuestionNodes(question, 'input[type=radio], input[type=checkbox]').filter(input =>
+      !input.closest(mediaExclusions) && input.form === form);
     if (fields.length) {
       if (fields.some(input => input.type !== fields[0].type || input.matches(':disabled')) ||
           fields[0].type === 'radio' && (!fields[0].name || fields.some(input => input.name !== fields[0].name))) return null;
@@ -1462,15 +1543,33 @@
     }
     if (![0, 1, 3].includes(type)) return null;
     const id = questionIdentity(question).questionId;
-    const answer = id && [...form.querySelectorAll('input[type=hidden][name]')].find(input => input.name === 'answer' + id);
-    if (!answer || answer.disabled) return null;
-    const rows = [...question.querySelectorAll(choiceRows)].filter(visible);
+    const reading = readingItem(question);
+    const answerId = `answer${id}`;
+    const answer = id && form && (reading
+      ? question.ownerDocument.getElementById(answerId)
+      : [...form.querySelectorAll('input[type=hidden]')].find(input => input.name === answerId));
+    if (reading && (!answer?.matches('input[type=hidden]') ||
+        question.ownerDocument.querySelectorAll(`[id="${answerId}"]`).length !== 1)) return null;
+    if (!answer || answer.form !== form || answer.disabled) return null;
+    let rows = ownedQuestionNodes(question, choiceRows).filter(visible);
+    if (reading && !rows.length) {
+      rows = ownedQuestionNodes(question, '[qid][onclick]').filter(row => visible(row) && readingClick(row, id));
+    }
     const options = rows.map((row, index) => {
-      const clickable = row.matches('[onclick], [role=radio], [role=checkbox]')
-        ? row : row.querySelector('[onclick], [role=radio], [role=checkbox]') || row;
+      const clickable = reading
+        ? [row, ...row.querySelectorAll('[qid][onclick]')].find(node => readingClick(node, id))
+        : row.matches('[onclick], [role=radio], [role=checkbox]')
+          ? row : row.querySelector('[onclick], [role=radio], [role=checkbox]') || row;
+      if (!clickable) return null;
       if (clickable.matches('button:not([type=button]), input[type=submit], input[type=image], [aria-disabled=true], :disabled')) return null;
-      return {...choiceOption(row, String.fromCharCode(65 + index)), control: clickable};
+      const marker = `.choice${id}[data]`;
+      const code = reading && (row.matches(marker) ? row : row.querySelector(marker))?.getAttribute('data');
+      return {...choiceOption(row, String.fromCharCode(65 + index),
+        reading ? readingChoiceLabels : undefined),
+        control: clickable, code: /^[A-Z]$/i.test(code || '') ? code.toUpperCase() : null};
     });
+    if (reading && options.some(option => option?.code) &&
+        new Set(options.map(option => option?.code).filter(Boolean)).size !== options.length) return null;
     return checkedChoices(options, type === 1 ? 'multiple' : judgment ? 'boolean' : 'single', {
       empty: () => !answer.value.trim(),
       selected: () => hiddenSelection(answer.value, options, judgment),
@@ -1506,7 +1605,7 @@
     }
     if (!/^[A-Z](?:[\s,;|]*[A-Z])*$/.test(code)) return null;
     const letters = code.match(/[A-Z]/g);
-    const matches = options.filter(option => letters.includes(option.label));
+    const matches = options.filter(option => letters.includes(option.code ?? option.label));
     return new Set(letters).size === letters.length && matches.length === letters.length
       ? matches.map(option => option.key) : null;
   }
@@ -1857,13 +1956,13 @@
         scopes.push({
           root: panel, extra: material.nodes, references: material.references,
           title: textOf(panel.querySelector('.ceyan_name h3')),
-          selector: '.TiMu'
+          questions: chaoxingQuestions(panel)
         });
       }
       if (!scopes.length) {
         for (const {doc} of documents) {
           if (/\/knowledge\/cards\/?$/.test(doc.location.pathname) && visible(doc.body)) {
-            scopes.push({root: doc.body, title: doc.title, selector: '.TiMu'});
+            scopes.push({root: doc.body, title: doc.title, questions: chaoxingQuestions(doc.body)});
           }
         }
       }
@@ -1875,20 +1974,23 @@
           doc.querySelector('#region-main, [role=main]') ?? doc.body;
         if (visible(root) && [...root.querySelectorAll('.que')].some(visible)) {
           scopes.push({
-            root, title: textOf(doc.querySelector('#page-header h1')) || doc.title, selector: '.que'
+            root, title: textOf(doc.querySelector('#page-header h1')) || doc.title,
+            questions: [...root.querySelectorAll('.que:not(.description)')].filter(visible)
           });
         }
       }
     } else if (site === 'unipus') {
       for (const {doc} of documents) {
         if (unipusStatus(doc) && visible(doc.body)) {
-          scopes.push({root: doc.body, title: doc.title, selector: `${unipusQuestion}, .uls-sc, .uls-bc, .uls-ds`});
+          const parts = [...doc.querySelectorAll(`${unipusQuestion}, ${unipusParts}`)].filter(visible);
+          const questions = parts.filter(part => !parts.some(child => child !== part && part.contains(child)));
+          scopes.push({root: doc.body, title: doc.title, questions});
         }
       }
     }
 
     const result = [];
-    for (const [index, {root, title, selector, extra = [], references = []}] of scopes.entries()) {
+    for (const [index, {root, title, questions, extra = [], references = []}] of scopes.entries()) {
       if (root.querySelector('input[type=password]')) continue;
       const nodes = [root, ...extra];
       const section = `inspection:${index}`;
@@ -1904,7 +2006,6 @@
           ? readImage(details.images[position])
           : {source: details.documentPages[position - details.images.length], documentPage: true};
       }
-      const questions = [...root.querySelectorAll(selector)].filter(visible);
       const textLimit = 60000;
       const pageText = nodes.map(node => node.innerText?.trim()).filter(Boolean).join('\n\n');
       if (!pageText && !details.media.length && !clips.length && !details.files.length) continue;
@@ -2610,22 +2711,27 @@
       const chapterTask = quiz && taskId && !/^(?:0|null|undefined)$/i.test(taskId);
       const form = review?.panel.querySelector('#ZyBottom') ?? review?.panel ?? doc.querySelector("#RightCon form#form1");
       const binding = worksheetBinding(doc, form);
-      const questions = [...(form?.querySelectorAll(".TiMu") ?? [])].filter(visible);
+      const questions = chaoxingQuestions(form);
       const retryState = quizInstance && doc.studyAlarmQuiz;
       const sharedTargets = sharedQuestionTargets(form, questions);
       const material = chapterMaterials(doc);
       const chapterMediaMatchesTitle = material.targets.some(({clip}) => clip.kind === 'video'
         ? /\bwatching\b|观看|视频/i.test(workTitle) : /\blistening\b|听力/i.test(workTitle));
       questions.forEach((question, index) => {
+        const reading = readingItem(question);
+        const passage = reading ? readingStem(reading.parent) : [];
+        if (reading && !passage.length) return;
         if (retryState && retryState.touched.has(question)) return;
         const { type, label: typeLabel } = chaoxingQuestionType(question);
         const essay = essayTypes.has(type);
         const matching = !review && type === 11 && chapterTask ? matchingQuestion(question, form) : null;
         const historicalText = review && (type === 2 || /填空/.test(typeLabel)) ? reviewedText(question) : [];
         const fields = review || type === 11 ? [] : essay
-          ? [...question.querySelectorAll('textarea[id^="answer"]')]
-          : [...question.querySelectorAll('.blankItemDiv textarea[id^="answerEditor"]')];
-        const blankCount = retryState && Number(question.querySelector('input[name^="tiankongsize"]')?.value);
+          ? ownedQuestionNodes(question, 'textarea[id^="answer"]')
+          : ownedQuestionNodes(question, reading ? `textarea[id^="answerEditor${reading.id}"]` : '.blankItemDiv textarea[id^="answerEditor"]');
+        const blankCount = reading && type === 2
+          ? Number(doc.getElementById(`blankNum${reading.id}`)?.value)
+          : retryState && Number(question.querySelector('input[name^="tiankongsize"]')?.value);
         if (!essay && blankCount > 0 && fields.length < blankCount) return;
         const reviewOptions = review && !historicalText.length ? reviewChoiceOptions(question) : [];
         const reviewKind = /判断/.test(typeLabel) || type === 3 ? 'boolean' : /多选/.test(typeLabel) || type === 1 ? 'multiple'
@@ -2637,13 +2743,14 @@
           empty: () => false, selected: () => reviewOptions.filter(option => chosen.includes(option.reviewKey)).map(option => option.key)
         }) : fields.length || type === 11 ? null : choicesFor(question, type, typeLabel);
         if (!fields.length && !choice && !matching && !historicalText.length) return;
-        const stem = question.querySelector(".Zy_TItle") ?? question;
+        const stem = ownedQuestionNodes(question, '.Zy_TItle')[0] ?? question;
+        const readingNodes = reading ? readingStem(question) : [];
         const alternateStem = stem === question
           ? [...question.querySelectorAll(':scope > p')].filter(node => visible(node) &&
             !node.matches(`${correctNodes}, ${bankDecorations}`)) : null;
-        if (review && alternateStem && !alternateStem.length) return;
+        if (review && alternateStem && !alternateStem.length && !readingNodes.length) return;
         const group = `${trail}:${quizState(doc).id}:${courseId || ""}:${chapterId || ""}:${workId || ""}:${attemptId}:${index}`;
-        const clips = questionClipTargets(question);
+        const clips = [...questionClipTargets(question), ...passage.flatMap(node => questionClipTargets(node))];
         const mediaStem = textOf(question.querySelector('.Zy_TItle, :scope > p') ?? stem);
         const needsMedia = chapterMediaMatchesTitle || mediaInstruction.test(mediaStem) ||
           mediaInstruction.test(material.instruction) &&
@@ -2660,9 +2767,9 @@
         const useChapterMedia = !localTargets.length &&
           (needsMedia || imageExerciseWithMaterial);
         const targets = useChapterMedia ? [...material.targets] : localTargets;
-        const nearby = formMaterial(form, question);
-        const extra = [...new Set([...nearby, ...(useChapterMaterial ? materialBlocks(material.nodes) : [])])];
-        const references = [...chapterDocuments([stem, ...nearby]), ...(useChapterMaterial ? material.references : [])];
+        const nearby = formMaterial(form, reading?.parent ?? question);
+        const extra = [...new Set([...passage, ...nearby, ...(useChapterMaterial ? materialBlocks(material.nodes) : [])])];
+        const references = [...chapterDocuments([stem, ...passage, ...nearby]), ...(useChapterMaterial ? material.references : [])];
         let missingReferencedTable = false;
         if (usesAboveTable && ![stem, ...extra].some(node =>
           node.matches('table') && visible(node) || [...node.querySelectorAll('table')].some(visible))) {
@@ -2702,8 +2809,18 @@
           });
           return;
         }
-        const details = questionDetails(fields, alternateStem?.length ? alternateStem : [stem],
+        const details = questionDetails(fields, readingNodes.length ? readingNodes : alternateStem?.length ? alternateStem : [stem],
           group, targets.map(target => target.clip), choice?.options, extra, references);
+        if (reading) {
+          details.boundReadingPassage = passage.some(node =>
+            questionText([], [node], [], false, []).trim().length > 0);
+          details.prompt = details.prompt.replace('\n题组配套材料：', '\n题组配套材料：阅读材料：');
+          const emphasis = readingEmphasis(passage);
+          if (emphasis.length) {
+            details.prompt += `\n原文标注的词语：${emphasis.join('；')}`;
+            if (details.bankIdentity) details.bankIdentity = JSON.stringify([details.bankIdentity, emphasis]);
+          }
+        }
         const identity = questionIdentity(question);
         if (retryState && !identity.questionId) return;
         if (choice) {
@@ -2719,7 +2836,7 @@
           });
           return;
         }
-        const appendedBlankMarkers = !essay && (stem !== question || alternateStem?.length) && Boolean(details.prompt);
+        const appendedBlankMarkers = !essay && (stem !== question || alternateStem?.length || readingNodes.length) && Boolean(details.prompt);
         if (appendedBlankMarkers) {
           details.prompt += `\n${(review ? historicalText : fields).map((_, fieldIndex) => `【第 ${fieldIndex + 1} 空】`).join(" ")}`;
         }
@@ -2779,6 +2896,8 @@
   }
   if (operation === "status") {
     if (site === 'classviva') return {
+      pageReady: document.readyState === 'complete',
+      hasQuestions: [...document.querySelectorAll('#responseform .que:not(.description)')].some(visible),
       review: document.location.pathname === '/mod/quiz/review.php',
       editable: projected.length,
       filled: projected.length > 0 && projected.every(field => !field.editor.empty())
@@ -2786,6 +2905,9 @@
     if (site === 'unipus') {
       const current = documents.filter(({doc}) => activeDocument(doc));
       return {
+        pageReady: document.readyState === 'complete',
+        hasQuestions: current.some(({doc}) => unipusStatus(doc) &&
+          [...doc.querySelectorAll(`${unipusQuestion}, ${unipusParts}`)].some(visible)),
         editable: projected.length,
         filled: projected.length > 0 && projected.every(field => !field.editor.empty()),
         reorderableSequence: projected.some(field => field.editor.mode === 'sequence' && field.editor.reorder),
@@ -2804,13 +2926,20 @@
         return [];
       }
       const fields = projected.filter(field => field.group.startsWith(`${trail}:`));
+      const questions = chaoxingQuestions(panel);
+      const review = doc.location.pathname === reviewPath;
       return [{
         quizKey: quizKey(doc),
         title: panel.querySelector(".ceyan_name h3")?.textContent.trim().slice(0, 180) || "",
-        review: doc.location.pathname === "/mooc-ans/work/selectWorkQuestionYiPiYue",
+        review,
+        pageReady: doc.readyState === 'complete',
+        hasQuestions: questions.length > 0,
+        waitingForEditor: !review && questions.some(question =>
+          ownedQuestionNodes(question, 'textarea[id^="answerEditor"]').some(field =>
+            !field.matches(':disabled, [readonly]') && !editorValue(field))),
         editable: fields.length,
         filled: fields.length > 0 && fields.every(field => !field.editor.empty()),
-        essay: [...panel.querySelectorAll(".TiMu")].filter(visible).some(question =>
+        essay: questions.some(question =>
           essayTypes.has(chaoxingQuestionType(question).type))
       }];
     });

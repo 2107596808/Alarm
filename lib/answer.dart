@@ -77,6 +77,7 @@ class Blank {
     this.documents = const [],
     this.missingReferencedTable = false,
     this.appendedBlankMarkers = false,
+    this.boundReadingPassage = false,
     this.courseId,
     this.chapter = '',
     this.workTitle = '',
@@ -104,6 +105,7 @@ class Blank {
   final List<QuestionDocument> documents;
   final bool missingReferencedTable;
   final bool appendedBlankMarkers;
+  final bool boundReadingPassage;
   final String? courseId;
   final String chapter;
   final String workTitle;
@@ -149,6 +151,7 @@ class Blank {
         ],
         missingReferencedTable: data['missingReferencedTable'] == true,
         appendedBlankMarkers: data['appendedBlankMarkers'] == true,
+        boundReadingPassage: data['boundReadingPassage'] == true,
         courseId: validCourseId(data['courseId'] as String?),
         chapter: chapter,
         workTitle: data['workTitle'] as String? ?? '',
@@ -324,6 +327,10 @@ final _passageCue = RegExp(
 );
 final _audioCue = RegExp(
   r'\b(?:listen(?:ing)?|hear|heard|said|says?|speaker|dialogue|conversation|recording|lyrics?)\b|听力|录音|对话|歌词|说话人',
+  caseSensitive: false,
+);
+final _videoCue = RegExp(
+  r'\b(?:watch(?:ing)?|video|footage)\b|观看|视频|短片',
   caseSensitive: false,
 );
 final _videoVisualCue = RegExp(
@@ -692,6 +699,10 @@ Future<AnswerPreview> draftAnswers(
     final promptParts = blank.prompt.split('\n题组配套材料：');
     final stem = promptParts.first;
     final groupContext = promptParts.skip(1);
+    final hasReadingEvidence =
+        blank.boundReadingPassage &&
+        !_audioCue.hasMatch(stem) &&
+        !_videoCue.hasMatch(stem);
     final refersToTextbook =
         _textbookCue.hasMatch(stem) ||
         _passageCue.hasMatch(stem) ||
@@ -712,6 +723,7 @@ Future<AnswerPreview> draftAnswers(
         !documentEvidence &&
         refersToTextbook &&
         !(_localExercise.hasMatch(stem) && !_passageCue.hasMatch(stem)) &&
+        !blank.boundReadingPassage &&
         !_includesClozePassage(blank) &&
         !_hasEmbeddedPassage(stem, groupContext);
     final refs = [
@@ -768,7 +780,8 @@ Future<AnswerPreview> draftAnswers(
       _
           when transcriptionIssue != null &&
               !documentEvidence &&
-              !visualExercise =>
+              !visualExercise &&
+              !hasReadingEvidence =>
         transcriptionIssue,
       _
           when speech.fold(

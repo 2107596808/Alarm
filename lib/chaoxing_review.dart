@@ -69,7 +69,10 @@ class PublishedQuestion {
     final stemSignature = data['questionStemSignature'];
     final rows = data['answers'];
     if (id is! String ||
-        !RegExp(r'^\d{1,20}$').hasMatch(id) ||
+        !RegExp(
+          r'^(?:\d{1,20}|[0-9a-f]{8,40}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$',
+          caseSensitive: false,
+        ).hasMatch(id) ||
         signature is! String ||
         !RegExp(r'^[0-9a-f]{8}$').hasMatch(signature) ||
         rows is! List ||

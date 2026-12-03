@@ -17,6 +17,60 @@ void main() {
     'https://mooc1.chaoxing.com',
   );
 
+  test('绑定的阅读原文可用，只有依赖音视频的小题因转写失败而跳过', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <Map>[];
+    server.listen((request) async {
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final body = payload['messages'][1]['content'] as String;
+      requests.addAll((jsonDecode(body) as List).cast<Map>());
+      request.response.write(
+        '{"choices":[{"message":{"content":"[{\\"id\\":1,\\"answer\\":\\"island\\"}]"}}]}',
+      );
+      await request.response.close();
+    });
+    const reading = Blank(
+      'reading',
+      '第 1 题',
+      'Where did she go in paragraph 1?\n题组配套材料：阅读材料：She visited the island.',
+      1,
+      1,
+      boundReadingPassage: true,
+      clips: [clip],
+    );
+    const listening = Blank(
+      'listening',
+      '第 2 题',
+      'What did the woman say in the recording?\n题组配套材料：阅读材料：She visited the island.',
+      1,
+      1,
+      boundReadingPassage: true,
+      clips: [clip],
+    );
+    const watching = Blank(
+      'watching',
+      '第 3 题',
+      'What happens in the video?\n题组配套材料：阅读材料：She visited the island.',
+      1,
+      1,
+      boundReadingPassage: true,
+      clips: [clip],
+    );
+    final result = await draftAnswers(
+      AiSettings('http://127.0.0.1:${server.port}', 'test-model', ''),
+      Site.chaoxing,
+      [reading, listening, watching],
+      mediaErrors: {clip.key: '录音转写未成功。'},
+    );
+    expect(result.answers.single.blank, reading);
+    expect(result.answers.single.transcriptionIssue, '录音转写未成功。');
+    expect(result.skipped, {listening: '录音转写未成功。', watching: '录音转写未成功。'});
+    expect(requests.single['question'], contains('She visited the island.'));
+    expect(requests.single.containsKey('needsSource'), isFalse);
+  });
+
   test('同一视频的小题共享画面和转写，漏答时只重试缺项', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));

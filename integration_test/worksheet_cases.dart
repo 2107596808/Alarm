@@ -1579,6 +1579,177 @@ void registerWorksheetTests() {
     expect(await _read(browser, picked), ['a']);
   });
 
+  testWidgets('超星阅读理解按子题采集与写回，AI 读取对应原文', (tester) async {
+    final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => api.close(force: true));
+    final requests = <Map>[];
+    api.listen((request) async {
+      final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final content = (body['messages'] as List).last['content'];
+      final groups = (jsonDecode(content as String) as List).cast<Map>();
+      requests.addAll(groups);
+      final answers = [
+        for (final group in groups)
+          for (final field in (group['fields'] as List).cast<Map>())
+            {
+              'id': field['id'],
+              'optionIds': [1],
+            },
+      ];
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': jsonEncode(answers)},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy');
+    final quiz = chapter.replace(
+      path: '/mooc-ans/work/doHomeWorkNew',
+      queryParameters: {
+        'courseId': '11',
+        'classId': '22',
+        'knowledgeid': '33',
+        'workId': '44',
+        'workAnswerId': '51',
+        'jobid': '61',
+      },
+    );
+    const passage = 'The tide brought new life to the island.';
+    const otherPassage =
+        'The narrator takes a train through the mountains and describes the changing colors of the surrounding forest.';
+    const readingId = 'a123456789abcdef0-b234-c345-d456-e56789012345';
+    String child(
+      int parent,
+      int question,
+      String prompt, {
+      String existing = '',
+    }) =>
+        '''
+      <div class="readingItem$parent" data="$question" itemId="$question" qtype="0">
+        <div class="Zy_TItle"><span class="newZy_TItle">【单选题】</span><p>$prompt</p></div>
+        <input type="hidden" id="answer$question" value="$existing">
+        <ul class="Zy_ulTop">
+          <li qid="$question" onclick="addChoice(this)"><i class="num_option choice$question" data="C">A</i> The coast</li>
+          <li qid="$question" onclick="addChoice(this)"><i class="num_option choice$question" data="A">B</i> The desert</li>
+        </ul>
+      </div>''';
+    final browser = await _open(
+      tester,
+      Site.chaoxing,
+      chapter,
+      {
+        chapter:
+            '<iframe id="quiz" src="$quiz" style="width:100%;height:520px"></iframe>',
+        quiz:
+            '''
+        <div id="RightCon"><div class="ceyan_name"><h3>U5 reading skill</h3></div>
+        <form id="form1" action="/mooc-ans/work/addStudentWorkNewWeb" method="post">
+          <div class="TiMu readComprehensionQues" data="301">
+            <div class="Zy_TItle"><i class="fl">1</i><span class="newZy_TItle">【阅读理解】</span><p>${passage.replaceFirst('tide', '<strong>tide</strong>')}</p></div>
+            <input type="hidden" id="answer301" value="parent">
+            ${child(301, 311, 'According to the passage, what does the writer observe in paragraph 1?')}
+            ${child(301, 312, 'Which place has an island?', existing: 'A')}
+          </div>
+          <div class="TiMu">
+            <div class="Zy_TItle"><p>$otherPassage</p></div>
+            <div class="readComprehensionQues" data="302">
+              <div class="readcomprehension_content"><div class="readCompreHensionItem">
+                <div class="newZy_TItle">(1) [单选题] 2 (2分)</div>
+                <div>What does the narrator see in the passage?</div>
+                <div class="next-section"><div class="newZy_TItle">(2) [单选题]</div><p>Next child passage should not be attached.</p></div>
+                <ul class="Cy_ulTop choice Zy_ulTop readingItem302" data="$readingId" itemId="321" qtype="0">
+                  <li qid="$readingId" qtype="15" onclick="addChoice(this)"><i class="num_option choice$readingId" data="C">A</i> The mountains</li>
+                  <li qid="$readingId" qtype="15" onclick="addChoice(this)"><i class="num_option choice$readingId" data="A">B</i> The city</li>
+                </ul>
+                <input type="hidden" id="answer$readingId" name="answer$readingId">
+              </div></div>
+            </div>
+          </div>
+          <button type="submit" class="btnSubmit">提交</button>
+        </form></div>
+        <script>
+          window.submissions=0;
+          document.forms[0].onsubmit=event=>{event.preventDefault();window.submissions++;};
+          function addChoice(row) {
+            document.getElementById('answer'+row.getAttribute('qid')).value=row.querySelector('i').getAttribute('data');
+          }
+        </script>''',
+      },
+      aiPort: api.port,
+      targetQuizKey: '11:22:33:44',
+    );
+    await _startWorksheet(tester);
+    final initial = tester
+        .widget<WorksheetView>(find.byType(WorksheetView))
+        .drafts;
+    expect(initial.map((draft) => draft.blank.questionId), [
+      '311',
+      '312',
+      readingId,
+    ]);
+    expect(initial.every((draft) => draft.blank.kind == 'single'), isTrue);
+    expect(initial[1].selection.single, initial[1].blank.options[1].key);
+    expect(initial.first.blank.options.first.display, 'A. The coast');
+    expect(initial.first.blank.prompt, contains(passage));
+    expect(initial.first.blank.boundReadingPassage, isTrue);
+    expect(initial.first.blank.prompt, isNot(contains(otherPassage)));
+    expect(initial.last.blank.prompt, contains(otherPassage));
+    expect(initial.last.blank.prompt, contains('What does the narrator see'));
+    expect(initial.last.blank.prompt, isNot(contains('The city')));
+    expect(initial.last.blank.prompt, isNot(contains('Next child passage')));
+    final script = await rootBundle.loadString('assets/answer.js');
+    final inspection = await _read(
+      browser,
+      '($script)({operation: "inspectAssignment", site: "chaoxing"})',
+    );
+    final questions = ((inspection as List).single as Map)['questions'] as List;
+    expect(questions.map((question) => question['text']), [
+      contains('what does the writer observe in paragraph 1?'),
+      contains('Which place has an island?'),
+      contains('The mountains'),
+    ]);
+    await _tapWorksheetAi(tester);
+    await _press(tester, '添加到草稿');
+    expect(requests, hasLength(2));
+    expect(requests.first['question'], contains(passage));
+    expect(requests.first.containsKey('needsSource'), isFalse);
+    expect(requests.first['question'], contains('原文标注的词语：tide'));
+    expect(requests.last['question'], contains(otherPassage));
+    expect(
+      requests.any(
+        (question) => question['question'].toString().contains(
+          'Which place has an island?',
+        ),
+      ),
+      isFalse,
+    );
+    const frame = 'document.querySelector("#quiz")';
+    Future<Object?> values() => _read(
+      browser,
+      '[...$frame.contentDocument.querySelectorAll("input[id^=answer]")].map(input => input.value)',
+    );
+    await _until(tester, () {
+      final view = tester.widget<WorksheetView>(find.byType(WorksheetView));
+      return view.drafts.where((draft) => draft.changed).length == 2;
+    }, '两道未答子题加入草稿');
+    expect(await values(), ['parent', '', 'A', '']);
+    await _write(tester, 2);
+    expect(await values(), ['parent', 'C', 'A', 'C']);
+    expect(await _read(browser, '$frame.contentWindow.submissions'), 0);
+    expect(
+      tester
+          .widget<WorksheetView>(find.byType(WorksheetView))
+          .drafts
+          .every((draft) => draft.answered && !draft.changed),
+      isTrue,
+    );
+  });
+
   testWidgets('超星统一作答和 AI 核对不重复显示选项编号', (tester) async {
     final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => api.close(force: true));
@@ -1828,7 +1999,7 @@ void registerWorksheetTests() {
             const query = form.querySelectorAll.bind(form);
             window.editorRead = false;
             form.querySelectorAll = selector => {
-              if (selector === '.TiMu') window.editorRead = true;
+              if (selector.startsWith('.TiMu')) window.editorRead = true;
               return query(selector);
             };
           </script>
@@ -1883,6 +2054,57 @@ void registerWorksheetTests() {
     expect(question['question'], contains('from the above table'));
     expect(question['question'], contains('题组配套材料：'));
     expect(content.last['image_url']['url'], startsWith('data:image/png'));
+  });
+
+  testWidgets('手动打开超星统一作答时区分未识别题型和延迟编辑器', (tester) async {
+    final quiz = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/doHomeWorkNew',
+      {'courseId': '11', 'classId': '22', 'knowledgeid': '33', 'workId': '44'},
+    );
+    final browser = await _open(tester, Site.chaoxing, quiz, {
+      quiz: '''
+        <div id="RightCon"><form id="form1">
+          <div class="TiMu"><div class="Zy_TItle">An unsupported exercise.</div>
+            <button type="button">Original control</button>
+          </div>
+        </form></div>
+      ''',
+    });
+    await _openWorksheetView(tester);
+    await _until(
+      tester,
+      () => find.textContaining('没有识别到可写入的控件').evaluate().isNotEmpty,
+      '已载入但无法识别的题型提示',
+    );
+    await _read(browser, '''
+      document.querySelector('.TiMu').innerHTML = `
+        <div class="Zy_TItle">Complete this sentence.</div>
+        <div class="blankItemDiv"><textarea hidden id="answerEditor7"></textarea></div>`;
+      const form = document.getElementById('form1');
+      const originalQuery = form.querySelectorAll.bind(form);
+      form.querySelectorAll = selector => {
+        if (selector.startsWith('.TiMu')) window.readEditor = true;
+        return originalQuery(selector);
+      };
+    ''');
+    await _openWorksheetView(tester);
+    await _until(
+      tester,
+      () async => await _read(browser, 'window.readEditor === true') == true,
+      '正在等待延迟编辑器',
+    );
+    expect(find.byType(WorksheetView), findsNothing);
+    await _read(
+      browser,
+      'document.getElementById("answerEditor7").hidden=false',
+    );
+    await _until(
+      tester,
+      () => find.byType(WorksheetView).evaluate().isNotEmpty,
+      '编辑器就绪后自动进入统一作答',
+    );
+    expect(find.byType(TextFormField), findsOneWidget);
   });
 
   for (final withQuiz in [false, true]) {
@@ -2379,6 +2601,19 @@ void registerWorksheetTests() {
       () => find.textContaining('已添加 3 项 AI 草稿').evaluate().isNotEmpty,
       '重排后的草稿写回统一页',
     );
+    final drafts = tester
+        .widget<WorksheetView>(find.byType(WorksheetView))
+        .drafts;
+    expect(drafts.where((draft) => draft.changed), hasLength(3));
+    final choices = drafts.where((draft) => draft.blank.isChoice).toList();
+    expect(choices.map((draft) => draft.blank.prompt), [
+      contains('Choose the newly loaded item.'),
+      contains('Choose the correct answer.'),
+    ]);
+    expect(choices.map((draft) => draft.selection.single), [
+      choices[0].blank.options.first.key,
+      choices[1].blank.options.first.key,
+    ]);
     expect(await _read(browser, 'window.submissions ?? 0'), 0);
   });
 
