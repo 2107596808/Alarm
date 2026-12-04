@@ -88,7 +88,7 @@ Classviva 作业条目、统一作答和批阅页可显示剩余作答次数。�
 
 学习台默认在每次启动时检查更新，发现新版时提示。打开顶栏「检查更新」，可关闭「启动时自动检查更新」，也可随时手动检查，查看当前版本、新版说明和下载进度。Android 用系统下载任务处理更新。息屏、关闭弹窗或重开应用后，在「检查更新」里可以查看同一任务的进度。系统因网络或省电暂停下载时，会在条件允许后继续。下载完成后，学习台校验 APK，再交给系统安装器确认覆盖安装。首次安装时，可在系统设置中允许学习台安装未知应用，然后返回继续。Windows 便携版会在安装器校验并解压 ZIP 后关闭程序，替换文件并重启。替换或启动失败时会尝试恢复原文件。应用数据目录中的 `windows-update.log` 记录安装和恢复结果。
 
-应用通过 OpenList 匿名文件接口读取 `/releases/StudyAlarm/stable.json`。Android 清单使用与 APK 一致的 `version_code`，多架构 APK 标记为 `universal`。Windows 使用 `windows/x86_64` 和 SemVer，ZIP 的根目录包含 `study_alarm.exe`、DLL 和 `data/`。构建时可通过 `--dart-define=ALARM_UPDATE_SITE=https://…` 或 `--dart-define=ALARM_UPDATE_PATH=/…/stable.json` 指定测试更新源。
+应用通过 OpenList 匿名文件接口读取 `/releases/StudyAlarm/stable.json`。Android 发布按设备 ABI 提供 `aarch64`、`armv7` 和 `x86_64` 独立 APK，每个清单项使用与 APK 一致的 `version_code`，客户端优先选择设备对应 ABI。旧清单中的 `universal` 项仍可作为兼容回退。Windows 使用 `windows/x86_64` 和 SemVer，ZIP 的根目录包含 `study_alarm.exe`、DLL 和 `data/`。构建时可通过 `--dart-define=ALARM_UPDATE_SITE=https://…` 或 `--dart-define=ALARM_UPDATE_PATH=/…/stable.json` 指定测试更新源。
 
 ## 从源码构建
 
@@ -99,7 +99,7 @@ flutter pub get
 flutter analyze
 flutter test
 flutter build windows --release
-flutter build apk --release
+flutter build apk --release --split-per-abi
 ```
 
 应用图标以 Android 的 `ic_launcher_foreground.xml` 和 `ic_launcher_background.xml` 为源。在 Windows 上运行 `./tools/build-app-icons.ps1` 可重新生成 Windows ICO、旧版 Android PNG 和 `build/branding/` 中的预览图。Android 主题图标使用独立的 `ic_launcher_monochrome.xml`。

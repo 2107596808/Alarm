@@ -9,7 +9,7 @@
 
 - 依次执行 `flutter pub get --offline`、`flutter analyze --no-pub`、`flutter test --no-pub`。本机 Flutter SDK 位于 `D:/flutter`，Windows 构建使用 Visual Studio 的 C++ 桌面工具和 Windows SDK。
 - Windows 使用 `flutter build windows --release --no-pub`，将 `build/windows/x64/runner/Release/` 的内容打包为 ZIP，ZIP 根目录直接包含程序、DLL 和 `data/`。用 `study_alarm.exe` 的 `ProductVersion` 核对成品版本。运行 `flutter test integration_test/app_update_native_test.dart -d windows` 验证原生版本读取。
-- Android 使用 `flutter build apk --release`，APK 在 `build/app/outputs/flutter-apk/app-release.apk`。单测后避免紧接着用 `--no-pub` 构建 APK，测试插件注册可能残留在生成文件里。用 SDK 的 `aapt2 dump badging` 和 `apksigner verify --print-certs` 核对版本、ABI 与证书，再用 `adb install -r` 在模拟器验证覆盖安装。
+- Android 使用 `flutter build apk --release --split-per-abi`，产出 `app-arm64-v8a-release.apk`、`app-armeabi-v7a-release.apk` 和 `app-x86_64-release.apk`。发布清单分别使用 `aarch64`、`armv7` 和 `x86_64`，不再把新版本合并成 universal APK。单测后避免紧接着用 `--no-pub` 构建 APK，测试插件注册可能残留在生成文件里。用 SDK 的 `aapt2 dump badging` 和 `apksigner verify --print-certs` 核对每个 APK 的版本、ABI 与证书，再用 `adb install -r` 在对应设备验证覆盖安装。
 
 ## Classviva 作答
 
@@ -33,5 +33,5 @@
 ## OpenList 更新
 
 - 顶栏「检查更新」匿名查找 `/releases/StudyAlarm/stable.json`，再从 `fs/get` 返回的 `raw_url` 读取清单。`ALARM_UPDATE_SITE` 和 `ALARM_UPDATE_PATH` 是 Flutter 构建变量。
-- 发布规格使用 `app: StudyAlarm` 和 `channel: stable`。Windows 便携包使用 `windows/x86_64`，Android 多 ABI APK 用 `android/universal` 并填写 APK 实际 `version_code`。使用 OpenList 发布技能先上传到版本目录并回下载校验，最后上传稳定版清单。
+- 发布规格使用 `app: StudyAlarm` 和 `channel: stable`。Windows 便携包使用 `windows/x86_64`，Android 按 ABI 分别使用 `android/aarch64`、`android/armv7` 和 `android/x86_64`，每项填写 APK 实际 `version_code`。使用 OpenList 发布技能先上传版本目录中的所有产物并回下载校验，最后上传稳定版清单。
 - 版本号来自 `pubspec.yaml`。发布前核对 Windows ZIP 与 Android APK 的真实版本和 SHA-256。APK 沿用旧版证书，Windows ZIP 保持根目录结构。

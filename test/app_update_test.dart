@@ -70,6 +70,24 @@ void main() {
     expect(AppUpdate.fromManifest(manifest('0.1.12', [old]), android), isNull);
   });
 
+  test('Android 可分别匹配 armv7 和 x86_64 分包', () {
+    final armv7 = InstalledRelease('android', 'armv7', '0.1.11', build: 15);
+    final x86_64 = InstalledRelease('android', 'x86_64', '0.1.11', build: 15);
+    final artifacts = [
+      artifact('android', 'aarch64', build: 16),
+      artifact('android', 'armv7', build: 17),
+      artifact('android', 'x86_64', build: 18),
+    ];
+    expect(
+      AppUpdate.fromManifest(manifest('0.1.12', artifacts), armv7)?.build,
+      17,
+    );
+    expect(
+      AppUpdate.fromManifest(manifest('0.1.12', artifacts), x86_64)?.build,
+      18,
+    );
+  });
+
   test('按 fs/get 返回地址获取稳定清单，拒绝同大小损坏包', () async {
     final dir = await Directory.systemTemp.createTemp('alarm-update-test-');
     addTearDown(() => dir.delete(recursive: true));
