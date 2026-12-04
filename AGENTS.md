@@ -24,6 +24,11 @@
 
 - 超星作业页有明确截止时间时优先使用。只在作业或章节标题标日期时，按北京时间于截止日当天显示临期，页面只显示日期。旧快照里的 `dateHint` 也能参与提醒，跨年以最近同步时间推定年份。
 
+## 超星视频任务点
+
+- 带任务点标记的视频可从统一作答页打开。`assets/answer.js` 会在同一登录 WebView 中隔离当前视频卡片，保留超星播放器和播放事件，返回时恢复页面并重新读取任务点完成标记。
+- 视频任务集成测试运行 `TEMP=I:/projects/Alarm/.tmp-video-test TMP=I:/projects/Alarm/.tmp-video-test flutter test integration_test/study_app_test.dart -d windows --plain-name '超星视频任务在统一作答页内播放'`。
+
 ## 题目识别完整性
 
 - `assets/answer.js` 的超星题目收集会归一化多选、判断、填空、连线、单选和简答题型。未知题型按页面控件形态回退识别，并在 `status` 返回 `parsed`、`expected`、`skipped`、`skippedReasons` 和截断信息。当前题目收集上限为 120 题，同源 iframe 文档遍历上限为 32 个，超过时会显式记录原因。

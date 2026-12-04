@@ -318,6 +318,60 @@
   }
   if (operation === 'chapterVideoTasks' && site === 'chaoxing') {
     const tokens = window.studyAlarmChapterVideos ??= new WeakMap();
+    const unifiedStyle = 'study-alarm-chapter-video-style';
+    const pathAttribute = 'data-study-alarm-video-path';
+    const paneAttribute = 'data-study-alarm-video-pane';
+    const clearUnifiedView = doc => {
+      doc.documentElement.removeAttribute('data-study-alarm-chapter-video');
+      doc.getElementById(unifiedStyle)?.remove();
+      for (const node of doc.querySelectorAll(`[${pathAttribute}], [${paneAttribute}]`)) {
+        node.removeAttribute(pathAttribute);
+        node.removeAttribute(paneAttribute);
+      }
+    };
+    const showUnifiedView = (doc, block) => {
+      clearUnifiedView(doc);
+      doc.documentElement.setAttribute('data-study-alarm-chapter-video', 'true');
+      const style = doc.createElement('style');
+      style.id = unifiedStyle;
+      style.textContent = `
+        html[data-study-alarm-chapter-video],
+        html[data-study-alarm-chapter-video] body {
+          margin: 0 !important;
+          min-height: 100% !important;
+          background: #111 !important;
+        }
+        html[data-study-alarm-chapter-video] body > :not([${pathAttribute}]) {
+          display: none !important;
+        }
+        html[data-study-alarm-chapter-video] [${pathAttribute}]:not([${paneAttribute}]) > :not([${pathAttribute}]) {
+          display: none !important;
+        }
+        html[data-study-alarm-chapter-video] [${paneAttribute}] {
+          display: block !important;
+          visibility: visible !important;
+          width: min(100%, 960px) !important;
+          margin: 0 auto !important;
+          padding: 12px !important;
+          box-sizing: border-box !important;
+          background: #111 !important;
+        }
+        html[data-study-alarm-chapter-video] [${paneAttribute}] > iframe {
+          display: block !important;
+          width: 100% !important;
+          height: min(72vh, 720px) !important;
+          min-height: 240px !important;
+          border: 0 !important;
+        }
+      `;
+      doc.head?.append(style);
+      block.setAttribute(paneAttribute, 'true');
+      block.setAttribute(pathAttribute, 'true');
+      for (let node = block.parentElement; node && node !== doc.body; node = node.parentElement) {
+        node.setAttribute(pathAttribute, 'true');
+      }
+      block.scrollIntoView({block: 'start'});
+    };
     const tasks = [];
     for (const {doc} of documents) {
       if (!/\/knowledge\/cards\/?$/.test(doc.location.pathname) || !activeDocument(doc)) continue;
@@ -333,7 +387,9 @@
           tokens.set(frame, token);
         }
         if (videoTask === token.id) {
-          block.scrollIntoView({block: 'start'});
+          if (videoView === 'restore') clearUnifiedView(doc);
+          else if (videoView === 'unified') showUnifiedView(doc, block);
+          else block.scrollIntoView({block: 'start'});
           return true;
         }
         tasks.push({id: token.id, completed: block.classList.contains('ans-job-finished')});

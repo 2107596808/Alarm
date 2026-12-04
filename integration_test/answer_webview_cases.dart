@@ -1906,7 +1906,7 @@ chunk.m4s
     expect(find.text('同章节另一份测验'), findsNothing);
     expect(find.text('historic；historical'), findsOneWidget);
     expect(find.text('oriental'), findsOneWidget);
-    expect(find.textContaining('最多 5 次（含首次）'), findsWidgets);
+    expect(find.textContaining('最多 5 次（含首次）'), findsNothing);
     expect(find.textContaining('剩余次数待确认'), findsWidgets);
     expect(find.textContaining('已在本机保存 2 个空'), findsOneWidget);
     expect(

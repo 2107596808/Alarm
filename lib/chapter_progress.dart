@@ -2,8 +2,6 @@ import 'dart:math';
 
 import 'package:html/dom.dart';
 
-const chaoxingAttemptLimit = 5;
-
 class ChaoxingChapterTasks {
   const ChaoxingChapterTasks._(this.remaining, this.completed, this.preview);
 
@@ -68,11 +66,9 @@ class ChapterProgress {
   final int? remaining;
   final bool retryAvailable;
 
-  bool get exhausted =>
-      remaining == 0 || (lastAttempt ?? 0) >= chaoxingAttemptLimit;
+  bool get exhausted => remaining == 0;
 
   String get label => [
-    '最多 $chaoxingAttemptLimit 次（含首次）',
     if (lastAttempt != null) '记录到第 $lastAttempt 次',
     if (remaining != null) '原站显示剩余 $remaining 次' else '剩余次数待确认',
   ].join(' · ');
@@ -90,7 +86,7 @@ class ChapterProgress {
       lastAttempt: attempt is int && attempt > 0 && attempt <= 100
           ? attempt
           : null,
-      remaining: remaining is int && remaining >= 0 && remaining <= 5
+      remaining: remaining is int && remaining >= 0 && remaining <= 100
           ? remaining
           : null,
       retryAvailable: data['retryAvailable'] == true,
@@ -147,7 +143,7 @@ class ChapterProgress {
         );
     return ChapterProgress(
       lastAttempt: attempts.isEmpty ? null : attempts.reduce(max),
-      remaining: remaining != null && remaining >= 0 && remaining <= 5
+      remaining: remaining != null && remaining >= 0 && remaining <= 100
           ? remaining
           : null,
       retryAvailable: retry,

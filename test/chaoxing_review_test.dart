@@ -79,7 +79,7 @@ void main() {
     expect(restored.chapterTasks?.label, '章节还有 3 个待完成任务点');
   });
 
-  test('五次包含首次；历史作答序号不被当作完整的剩余次数', () {
+  test('原站未显示剩余次数时不推断固定上限', () {
     final progress = ChapterProgress.fromDocument(
       parse('''
         <div id="RightCon">
@@ -91,11 +91,10 @@ void main() {
         </div>
       '''),
     );
-    expect(chaoxingAttemptLimit, 5);
     expect(progress.lastAttempt, 2);
     expect(progress.remaining, isNull);
     expect(progress.retryAvailable, isFalse);
-    expect(progress.label, contains('含首次'));
+    expect(progress.label, isNot(contains('最多')));
     expect(progress.label, contains('剩余次数待确认'));
     expect(progress.exhausted, isFalse);
   });
@@ -105,11 +104,11 @@ void main() {
       parse('''
         <div id="RightCon">
           <span class="ans_number">第4次作答</span>
-          <span>剩余重做次数：1 次</span><a href="#">重做</a>
+          <span>剩余重做次数：8 次</span><a href="#">重做</a>
         </div>
       '''),
     );
-    expect(progress.remaining, 1);
+    expect(progress.remaining, 8);
     expect(progress.retryAvailable, isTrue);
     expect(progress.exhausted, isFalse);
     final exhausted = ChapterProgress.fromDocument(

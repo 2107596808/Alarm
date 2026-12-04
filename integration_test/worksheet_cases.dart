@@ -2108,7 +2108,7 @@ void registerWorksheetTests() {
   });
 
   for (final withQuiz in [false, true]) {
-    testWidgets('超星视频任务使用原站播放器并刷新进度（${withQuiz ? '同页测验' : '仅视频'}）', (
+    testWidgets('超星视频任务在统一作答页内播放并刷新进度（${withQuiz ? '同页测验' : '仅视频'}）', (
       tester,
     ) async {
       final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy');
@@ -2177,11 +2177,15 @@ void registerWorksheetTests() {
       expect(find.text('请填写一个单词。'), withQuiz ? findsOneWidget : findsNothing);
       final instance = await _read(browser, '$player.playerInstance');
       expect(instance, isA<String>());
-      await tapButton('在原站播放');
+      await tapButton('在统一页播放');
       await _until(
         tester,
-        () async => await _read(browser, 'window.scrollY > 0') == true,
-        '同一 WebView 定位到原播放器',
+        () async => await _read(
+              browser,
+              'document.querySelector("#card").contentDocument.documentElement.hasAttribute("data-study-alarm-chapter-video")',
+            ) ==
+            true,
+        '统一页隔离并显示当前视频播放器',
       );
       expect(await _read(browser, '$player.playerInstance'), instance);
       expect(
@@ -2191,15 +2195,15 @@ void registerWorksheetTests() {
       final back = find.byTooltip('返回并刷新视频进度').hitTestable();
       await tester.tap(back);
       await _until(tester, () => initial.evaluate().isNotEmpty, '没有原站确认时仍未完成');
-      await tapButton('在原站播放');
-      await _until(tester, () => back.evaluate().isNotEmpty, '重新打开原站播放器');
+      await tapButton('在统一页播放');
+      await _until(tester, () => back.evaluate().isNotEmpty, '重新打开统一视频播放器');
       final completed = find.text('视频任务点 · 1/1 已完成').hitTestable();
       await _read(browser, '$taskNode.classList.add("ans-job-finished")');
       await tester.tap(back);
       await _until(tester, () => completed.evaluate().isNotEmpty, '读取原站的完成标记');
       expect(find.text('章节任务点已全部完成'), findsNothing);
-      await tapButton('在原站播放');
-      await _until(tester, () => back.evaluate().isNotEmpty, '再次核对右侧目录');
+      await tapButton('在统一页播放');
+      await _until(tester, () => back.evaluate().isNotEmpty, '再次核对视频任务状态');
       await _read(browser, '''
         document.getElementById('cur100').innerHTML = '<span class="icon_Completed"></span>';
       ''');

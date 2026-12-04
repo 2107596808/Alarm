@@ -232,6 +232,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   bool _chapterVideoOverview = false;
   bool _viewingChapterVideo = false;
   bool _refreshingChapterVideos = false;
+  String? _chapterVideoSelection;
   late final _chaoxingFrameKey = () {
     final random = Random.secure();
     return List<int>.generate(32, (_) => random.nextInt(256));
@@ -364,6 +365,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       if (_viewingChapterVideo) _showOriginalPage = true;
       _viewingChapterVideo = false;
       _refreshingChapterVideos = false;
+      _chapterVideoSelection = null;
       _thinking.value = '';
       if (_answerRequest case final request?) {
         request.cancel();
@@ -2009,7 +2011,10 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           );
     if (!mounted || generation != pageGeneration || selected == null) return;
     FocusManager.instance.primaryFocus?.unfocus();
-    setState(() => _viewingChapterVideo = true);
+    setState(() {
+      _viewingChapterVideo = true;
+      _chapterVideoSelection = selected.id;
+    });
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || generation != pageGeneration || !_viewingChapterVideo) {
       return;
@@ -2018,11 +2023,16 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       final located = await _operate(browser, {
         'operation': 'chapterVideoTasks',
         'videoTask': selected.id,
+        'videoView': 'unified',
       }, currentPage: true).timeout(const Duration(seconds: 2));
       if (located == true) return;
     } catch (_) {}
     if (mounted && generation == pageGeneration && _viewingChapterVideo) {
-      feedback('原站视频位置已变化，请在当前章节中找到任务点。');
+      setState(() {
+        _viewingChapterVideo = false;
+        _chapterVideoSelection = null;
+      });
+      feedback('当前视频任务点已变化，请重新读取章节。');
     }
   }
 
@@ -2032,6 +2042,15 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     if (browser == null) return;
     final generation = pageGeneration;
     setState(() => _refreshingChapterVideos = true);
+    if (_chapterVideoSelection case final id?) {
+      try {
+        await _operate(browser, {
+          'operation': 'chapterVideoTasks',
+          'videoTask': id,
+          'videoView': 'restore',
+        }, currentPage: true).timeout(const Duration(seconds: 2));
+      } catch (_) {}
+    }
     final (videos, tasks) = await (
       _readChapterVideos(browser),
       _readChapterTasks(browser),
@@ -2042,6 +2061,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       _viewingChapterVideo = false;
       _chapterVideos = videos;
       _chapterTasks = tasks;
+      _chapterVideoSelection = null;
       if (_chapterVideoOverview && videos.isEmpty) {
         _chapterVideoOverview = false;
         _showOriginalPage = true;
@@ -3940,7 +3960,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                     if (saved[review.quizKey]?.questions.isNotEmpty != true)
                       const Text(
                         '此测验尚未显示可读取的正确答案。若已经提交，请在原站打开「查看作答记录」中的批阅结果后重试。'
-                        '提交后是否公开答案由课程设置决定；每次提交或重做都请留意最多 5 次（含首次）的限制。',
+                        '提交后是否公开答案由课程设置决定；能否继续作答以原站显示为准。',
                       ),
                     if (saved[review.quizKey] case final PublishedReview cached)
                       for (final (index, question)
@@ -5175,7 +5195,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     final play = TextButton.icon(
       onPressed: busy || loading ? null : _openChapterVideo,
       icon: const Icon(Icons.play_circle_outline_rounded),
-      label: const Text('在原站播放'),
+      label: const Text('在统一页播放'),
     );
     if (!overview) {
       return Row(
@@ -5198,7 +5218,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           ],
           const Padding(
             padding: EdgeInsets.only(top: 8),
-            child: Text('请用原站播放器观看。统一作答里的材料预览不计入任务进度。'),
+            child: Text('视频会在统一页内播放，返回后自动刷新任务点进度。'),
           ),
           play,
         ],
@@ -5633,7 +5653,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 if (currentPage != null)
                   Text(
                     chapterStatus ??
-                        '${currentPage!.host}${widget.site == Site.chaoxing ? ' · 最多 5 次（含首次）' : ''}',
+                        currentPage!.host,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -5823,7 +5843,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             if (_viewingChapterVideo)
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                child: Text('请点击原站播放器。返回统一页时会核对任务进度。'),
+                child: Text('请在此播放视频。返回后会自动核对任务点进度。'),
               )
             else if (_chapterVideos.isNotEmpty &&
                 (sheet != null || submission != null && !submission.waiting))
