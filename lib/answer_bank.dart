@@ -230,23 +230,56 @@ class AnswerBankQuestion {
   }
 
   AnswerBankRecord? submitted() {
-    final values = <Object>[];
-    for (final (index, draft) in drafts.indexed) {
+    for (final draft in drafts) {
       if (!draft.answered || draft.changed || !draft.valid) return null;
-      if (!draft.blank.isChoice) {
-        values.add(draft.text);
-        continue;
+    }
+    return _recordForValues([
+      for (final draft in drafts)
+        if (draft.blank.isChoice) draft.selection else draft.text,
+    ]);
+  }
+
+  AnswerBankRecord? published(Iterable<DraftAnswer> suggestions) {
+    final byId = <String, DraftAnswer>{
+      for (final suggestion in suggestions) suggestion.blank.id: suggestion,
+    };
+    if (byId.length != drafts.length ||
+        drafts.any((draft) => !byId.containsKey(draft.blank.id))) {
+      return null;
+    }
+    return _recordForValues([
+      for (final draft in drafts)
+        if (draft.blank.isChoice)
+          byId[draft.blank.id]!.chosenOptions.map((option) => option.key)
+        else
+          byId[draft.blank.id]!.value,
+    ]);
+  }
+
+  AnswerBankRecord? _recordForValues(List<Object> rawValues) {
+    final values = <Object>[];
+    for (final (index, rawValue) in rawValues.indexed) {
+      final draft = drafts[index];
+      if (draft.blank.isChoice) {
+        if (rawValue is! Iterable<Object?>) return null;
+        final selected = [
+          for (final option in _options[index].entries)
+            if (rawValue.contains(option.value.key)) option.key,
+        ]..sort();
+        if (selected.length != rawValue.length ||
+            selected.isEmpty ||
+            (draft.blank.kind != 'multiple' && selected.length != 1)) {
+          return null;
+        }
+        values.add(selected);
+      } else {
+        if (rawValue is! String ||
+            rawValue.trim().isEmpty ||
+            rawValue.length > draft.blank.maxLength) {
+          return null;
+        }
+        values.add(rawValue);
       }
-      final selected = [
-        for (final option in _options[index].entries)
-          if (draft.selection.contains(option.value.key)) option.key,
-      ]..sort();
-      if (selected.length != draft.selection.length ||
-          selected.isEmpty ||
-          (draft.blank.kind != 'multiple' && selected.length != 1)) {
-        return null;
-      }
-      values.add(selected);
     }
     return AnswerBankRecord._(key, values, [
       for (final text in _fuzzyQuestionTexts(
@@ -360,12 +393,15 @@ bool isBankableSubmission(
   Site site,
   WorksheetFlowPage origin,
   WorksheetFlowPage result,
-  List<AnswerBankRecord> records,
-) {
+  List<AnswerBankRecord> records, {
+  bool hasPublishedAnswers = false,
+}) {
+  final gradeVerified =
+      result.explicitFullMarks || site == Site.chaoxing && hasPublishedAnswers;
   if (!supportsAnswerBank(site) ||
       records.isEmpty ||
       result.phase != WorksheetPhase.review ||
-      !result.explicitFullMarks ||
+      !gradeVerified ||
       result.rejected ||
       origin.phase != WorksheetPhase.editor ||
       origin.key != result.key ||
@@ -682,7 +718,7 @@ class AnswerBank {
         }
         if (code == 500 &&
             '${result?['message']}'.contains('object not found')) {
-          throw const AnswerBankProblem('更新站尚未建好题库目录，满分答案暂未同步。');
+          throw const AnswerBankProblem('更新站尚未建好题库目录，已核验答案暂未同步。');
         }
         throw AnswerBankProblem('更新站暂时无法写入题库（HTTP ${response.statusCode}）。');
       })().timeout(_timeout);
@@ -698,7 +734,7 @@ class AnswerBank {
   void _checkPermission(Object? status, {required bool write}) {
     if (status == 401 || status == 403) {
       throw AnswerBankProblem(
-        write ? '更新站未开放题库的游客上传权限，满分答案暂未同步。' : '更新站未开放题库的游客读取权限。',
+        write ? '更新站未开放题库的游客上传权限，已核验答案暂未同步。' : '更新站未开放题库的游客读取权限。',
         authorization: true,
       );
     }

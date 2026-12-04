@@ -33,5 +33,5 @@
 ## OpenList 更新
 
 - 顶栏「检查更新」匿名查找 `/releases/StudyAlarm/stable.json`，再从 `fs/get` 返回的 `raw_url` 读取清单。`ALARM_UPDATE_SITE` 和 `ALARM_UPDATE_PATH` 是 Flutter 构建变量。
-- 发布规格使用 `app: StudyAlarm` 和 `channel: stable`。Windows 便携包使用 `windows/x86_64`，Android 按 ABI 分别使用 `android/aarch64`、`android/armv7` 和 `android/x86_64`，每项填写 APK 实际 `version_code`。使用 OpenList 发布技能先上传版本目录中的所有产物并回下载校验，最后上传稳定版清单。
+- 发布规格使用 `app: StudyAlarm` 和 `channel: stable`。Windows 便携包使用 `windows/x86_64`，Android 按 ABI 分别使用 `android/aarch64`、`android/armv7` 和 `android/x86_64`，每项填写 APK 实际 `version_code`。使用 OpenList 发布技能先上传版本目录中的所有产物并回下载校验，最后上传稳定版清单。超星提交后若批阅页已展示逐题正确答案，自动同步可完整匹配的客观题答案，不要求整份成绩满分；U 校园仍按明确满分结果同步。
 - 版本号来自 `pubspec.yaml`。发布前核对 Windows ZIP 与 Android APK 的真实版本和 SHA-256。APK 沿用旧版证书，Windows ZIP 保持根目录结构。

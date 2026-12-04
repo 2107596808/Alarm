@@ -107,6 +107,23 @@ void main() {
     expect(AnswerBankQuestion.read(Site.classviva, 'task', [next]), isEmpty);
   });
 
+  test('超星批阅页公布正确答案时可收录题库，不要求满分', () {
+    final question = AnswerBankQuestion.read(Site.chaoxing, 'test-task', [
+      _blank(existing: 'user answer'),
+    ]).single;
+    final published = question.published([
+      DraftAnswer(question.drafts.single.blank, 'published answer'),
+    ]);
+    expect(published?.values, ['published answer']);
+    final origin = _page(phase: 'editor', instance: 'editor-document');
+    expect(
+      isBankableSubmission(Site.chaoxing, origin, _page(grade: 'incomplete'), [
+        published!,
+      ], hasPublishedAnswers: true),
+      isTrue,
+    );
+  });
+
   test('只有与当前提交对应的明确满分结果可以收录题库', () {
     final records = [
       AnswerBankQuestion.read(Site.chaoxing, 'test-task', [

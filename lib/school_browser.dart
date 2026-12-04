@@ -160,6 +160,7 @@ class _WorksheetSubmission {
   int? httpStatus;
   String? problem;
   List<AnswerBankRecord> bankSubmitted = const [];
+  List<AnswerBankQuestion> bankQuestions = const [];
   List<AnswerBankRecord> bankPending = const [];
   String? bankStatus;
   bool bankSyncing = false;
@@ -2211,20 +2212,52 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     }
   }
 
+  List<AnswerBankRecord> _publishedAnswerBankRecords(
+    _WorksheetSubmission flow,
+    WorksheetFlowPage page,
+  ) {
+    final published = page.published;
+    if (published == null ||
+        published.questions.isEmpty ||
+        flow.bankQuestions.isEmpty ||
+        published.quizKey != page.answerBankScope) {
+      return const [];
+    }
+    final blanks = [
+      for (final question in flow.bankQuestions)
+        for (final draft in question.drafts) draft.blank,
+    ];
+    final preview = publishedAnswers(
+      blanks,
+      {published.quizKey: published},
+      allowLetterMatch: true,
+      previewFilled: true,
+    );
+    return [
+      for (final question in flow.bankQuestions)
+        ?question.published(preview.answers),
+    ];
+  }
+
   bool _queueAnswerBankResult(
     _WorksheetSubmission flow,
     WorksheetFlowPage page,
   ) {
+    final publishedRecords = _publishedAnswerBankRecords(flow, page);
+    final records = publishedRecords.isNotEmpty
+        ? publishedRecords
+        : flow.bankSubmitted;
     if (!flow.sentForGrading ||
         !isBankableSubmission(
           widget.site,
           flow.origin,
           page,
-          flow.bankSubmitted,
+          records,
+          hasPublishedAnswers: publishedRecords.isNotEmpty,
         )) {
       return false;
     }
-    flow.bankPending = flow.bankSubmitted;
+    flow.bankPending = records;
     flow.bankSubmitted = const [];
     unawaited(_syncWorksheetAnswerBank(flow));
     return true;
@@ -2451,17 +2484,17 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     final records = flow.bankPending;
     setState(() {
       flow.bankSyncing = true;
-      flow.bankStatus = '正在同步满分答案…';
+      flow.bankStatus = '正在同步已核验答案…';
     });
     String status;
     try {
       await _answerBank.sync(records);
       flow.bankPending = const [];
-      status = '已同步 ${records.length} 组满分答案到题库。';
+      status = '已同步 ${records.length} 组已核验答案到题库。';
     } on AnswerBankProblem catch (problem) {
       status = problem.message;
     } catch (_) {
-      status = '满分答案暂未同步，请稍后重试。';
+      status = '已核验答案暂未同步，请稍后重试。';
     }
     if (mounted) {
       setState(() {
@@ -2819,13 +2852,16 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                   WorksheetAction.previous,
                   WorksheetAction.step,
                 }.contains(action);
-        final bankPage = captureBank && sheet?.drafts.isNotEmpty == true
+        final bankQuestions = captureBank && sheet?.drafts.isNotEmpty == true
+            ? AnswerBankQuestion.read(
+                widget.site,
+                before.answerBankScope,
+                sheet!.drafts,
+              )
+            : const <AnswerBankQuestion>[];
+        final bankPage = bankQuestions.isNotEmpty
             ? {
-                for (final question in AnswerBankQuestion.read(
-                  widget.site,
-                  before.answerBankScope,
-                  sheet!.drafts,
-                ))
+                for (final question in bankQuestions)
                   question.key: question.submitted(),
               }
             : null;
@@ -2879,6 +2915,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           return;
         }
         if (bankPage != null) {
+          if (widget.site == Site.chaoxing) {
+            flow.bankQuestions = bankQuestions;
+          }
           if (widget.site == Site.unipus) {
             if (action == WorksheetAction.submit) {
               _rememberUnipusBankPage(before, bankPage);
@@ -2896,6 +2935,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           WorksheetAction.redo,
         }.contains(action)) {
           flow.bankSubmitted = const [];
+          flow.bankQuestions = const [];
         }
       }
       final elapsed = Stopwatch()..start();
@@ -3049,6 +3089,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 flow.sentForGrading = false;
                 flow.redo = null;
                 flow.bankSubmitted = const [];
+                flow.bankQuestions = const [];
               }
               flow.page = result;
               await _showWorksheetResult(flow);
