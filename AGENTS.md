@@ -24,6 +24,12 @@
 
 - 超星作业页有明确截止时间时优先使用。只在作业或章节标题标日期时，按北京时间于截止日当天显示临期，页面只显示日期。旧快照里的 `dateHint` 也能参与提醒，跨年以最近同步时间推定年份。
 
+## 题目识别完整性
+
+- `assets/answer.js` 的超星题目收集会归一化多选、判断、填空、连线、单选和简答题型。未知题型按页面控件形态回退识别，并在 `status` 返回 `parsed`、`expected`、`skipped`、`skippedReasons` 和截断信息。当前题目收集上限为 120 题，同源 iframe 文档遍历上限为 32 个，超过时会显式记录原因。
+- `lib/school_browser.dart` 会把原站识别数量和未识别原因显示在统一作答状态中。连续两次结构性识别失败时暂停目录自动识别，切换页面或手动查看原站后可重试。
+- `lib/answer_bank.dart` 保留严格题目键匹配，并对带题干指纹的新记录提供高置信度模糊匹配。模糊匹配要求最高相似度至少 0.85 且领先第二候选至少 0.08，题库候选读取通过 OpenList `/api/fs/list` 限制在 200 条以内。
+
 ## OpenList 更新
 
 - 顶栏「检查更新」匿名查找 `/releases/StudyAlarm/stable.json`，再从 `fs/get` 返回的 `raw_url` 读取清单。`ALARM_UPDATE_SITE` 和 `ALARM_UPDATE_PATH` 是 Flutter 构建变量。

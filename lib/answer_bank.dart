@@ -19,13 +19,98 @@ String _digest(Object value) =>
 String _normalized(String value) =>
     value.replaceAll(RegExp(r'\s+'), ' ').trim();
 
+const _minimumFuzzyTextLength = 12;
+
+String _fuzzyNormalized(String value) {
+  var text = value
+      .replaceAll(RegExp(r'[\u200b\u2060\ufeff]'), '')
+      .toLowerCase()
+      .trim();
+  text = text.replaceFirst(
+    RegExp(
+      r'^(?:(?:question|q|no|item)\.?\s*)?(?:第\s*)?[\(\[]?\d{1,3}\s*(?:题|question)?\s*[\)\]\.、:：\-]?\s*',
+      caseSensitive: false,
+    ),
+    '',
+  );
+  text = text.replaceAll(RegExp(r'_+'), ' ');
+  text = text.replaceAll(RegExp(r'[\p{P}\p{S}]', unicode: true), ' ');
+  return text.replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+String _fuzzyMediaKey(Blank blank) {
+  final prefix = blank.group == null ? '' : '${blank.group}:';
+  return blank.mediaKey
+      .split('|')
+      .map(
+        (part) => prefix.isNotEmpty && part.startsWith(prefix)
+            ? part.substring(prefix.length)
+            : part,
+      )
+      .map(_fuzzyNormalized)
+      .where((part) => part.isNotEmpty)
+      .join('|');
+}
+
+List<String> _fuzzyQuestionTexts(Iterable<Blank> blanks) => [
+  for (final blank in blanks)
+    [
+      _fuzzyNormalized(blank.prompt),
+      ...blank.options.map((option) => _fuzzyNormalized(option.text)).toList()
+        ..sort(),
+      if (blank.bankIdentity.isNotEmpty) _fuzzyNormalized(blank.bankIdentity),
+      if (blank.mediaKey.isNotEmpty) _fuzzyMediaKey(blank),
+    ].where((part) => part.isNotEmpty).join(' | '),
+];
+
+Set<String> _bigrams(String value) {
+  final runes = value.runes.toList();
+  return {
+    for (var index = 0; index + 1 < runes.length; index++)
+      String.fromCharCodes(runes.sublist(index, index + 2)),
+  };
+}
+
+double _jaccard(String left, String right) {
+  final leftBigrams = _bigrams(left);
+  final rightBigrams = _bigrams(right);
+  if (leftBigrams.isEmpty || rightBigrams.isEmpty) return 0;
+  final intersection = leftBigrams.intersection(rightBigrams).length;
+  final union = leftBigrams.union(rightBigrams).length;
+  return union == 0 ? 0 : intersection / union;
+}
+
+double _fuzzySimilarity(List<String> left, List<String> right) {
+  if (left.length != right.length || left.isEmpty) return 0;
+  final scores = <double>[];
+  for (final (index, text) in left.indexed) {
+    final other = right[index];
+    final stem = text.split(' | ').first;
+    final otherStem = other.split(' | ').first;
+    if (stem.runes.length < _minimumFuzzyTextLength ||
+        otherStem.runes.length < _minimumFuzzyTextLength ||
+        text.runes.length < _minimumFuzzyTextLength ||
+        other.runes.length < _minimumFuzzyTextLength) {
+      return 0;
+    }
+    scores.add(_jaccard(text, other));
+  }
+  return scores.reduce((sum, score) => sum + score) / scores.length;
+}
+
 class AnswerBankRecord {
-  AnswerBankRecord._(this.key, this.values);
+  AnswerBankRecord._(this.key, this.values, this.fuzzy);
 
   final String key;
   final List<Object> values;
+  final List<Map<String, Object>> fuzzy;
 
-  Map<String, Object> toJson() => {'version': 1, 'key': key, 'answers': values};
+  Map<String, Object> toJson() => {
+    'version': 1,
+    'key': key,
+    'answers': values,
+    if (fuzzy.isNotEmpty) 'fuzzy': fuzzy,
+  };
 }
 
 class AnswerBankQuestion {
@@ -163,13 +248,24 @@ class AnswerBankQuestion {
       }
       values.add(selected);
     }
-    return AnswerBankRecord._(key, values);
+    return AnswerBankRecord._(key, values, [
+      for (final text in _fuzzyQuestionTexts(
+        drafts.map((draft) => draft.blank),
+      ))
+        {'text': text},
+    ]);
   }
 
-  List<DraftAnswer> suggestions(Object? record, {bool previewFilled = false}) {
+  List<DraftAnswer> suggestions(
+    Object? record, {
+    bool previewFilled = false,
+    bool allowKeyMismatch = false,
+  }) {
     if (record is! Map ||
         record['version'] != 1 ||
-        (record['key'] != key && record['key'] != _legacyKey) ||
+        (!allowKeyMismatch &&
+            record['key'] != key &&
+            record['key'] != _legacyKey) ||
         record['answers'] is! List) {
       return [];
     }
@@ -185,9 +281,9 @@ class AnswerBankQuestion {
       final value = values[index];
       final blank = draft.blank;
       if (blank.isChoice) {
-        final options = record['key'] == key
-            ? _options[index]
-            : _legacyOptions[index];
+        final options = record['key'] == _legacyKey && record['key'] != key
+            ? _legacyOptions[index]
+            : _options[index];
         if (value is! List ||
             value.isEmpty ||
             value.length != value.toSet().length ||
@@ -225,6 +321,38 @@ class AnswerBankQuestion {
       return [];
     }
     return matches;
+  }
+
+  double fuzzyScore(Object? record) {
+    if (record is! Map || record['fuzzy'] is! List) return 0;
+    final candidate = [
+      for (final item in (record['fuzzy'] as List).whereType<Map>())
+        if (item['text'] is String) item['text'] as String,
+    ];
+    if (candidate.length != drafts.length) return 0;
+    return _fuzzySimilarity(
+      _fuzzyQuestionTexts(drafts.map((draft) => draft.blank)),
+      candidate,
+    );
+  }
+
+  List<DraftAnswer> fuzzySuggestions(
+    Iterable<Object?> records, {
+    bool previewFilled = false,
+  }) {
+    final scored = [
+      for (final record in records)
+        if (fuzzyScore(record) > 0) (record: record, score: fuzzyScore(record)),
+    ]..sort((left, right) => right.score.compareTo(left.score));
+    if (scored.isEmpty || scored.first.score < 0.85) return [];
+    if (scored.length > 1 && scored.first.score - scored[1].score < 0.08) {
+      return [];
+    }
+    return suggestions(
+      scored.first.record,
+      previewFilled: previewFilled,
+      allowKeyMismatch: true,
+    );
   }
 }
 
@@ -327,6 +455,7 @@ class AnswerBank {
     bool previewFilled = false,
   }) async {
     final matches = <String, List<DraftAnswer>>{};
+    Future<List<Object?>>? fuzzyCandidateFuture;
     var failed = 0;
     await _batch(questions, (client, question) async {
       try {
@@ -339,6 +468,14 @@ class AnswerBank {
             question._legacyKey != question.key) {
           suggestions = question.suggestions(
             await _request(client, 'GET', question._legacyKey),
+            previewFilled: previewFilled,
+          );
+        }
+        if (suggestions.isEmpty) {
+          fuzzyCandidateFuture ??= _fuzzyCandidates(client);
+          final candidates = await fuzzyCandidateFuture!;
+          suggestions = question.fuzzySuggestions(
+            candidates,
             previewFilled: previewFilled,
           );
         }
@@ -405,6 +542,60 @@ class AnswerBank {
       );
     } finally {
       client.close(force: true);
+    }
+  }
+
+  Future<List<Object?>> _fuzzyCandidates(HttpClient client) async {
+    final keys = await _listCandidateKeys(client);
+    if (keys.isEmpty) return [];
+    final candidates = <Object?>[];
+    for (final key in keys.take(200)) {
+      try {
+        final value = await _request(client, 'GET', key);
+        if (value is Map && value['fuzzy'] is List) candidates.add(value);
+      } on AnswerBankProblem catch (problem) {
+        if (problem.authorization) rethrow;
+      }
+    }
+    return candidates;
+  }
+
+  Future<List<String>> _listCandidateKeys(HttpClient client) async {
+    try {
+      final request = await client.postUrl(_site.resolve('/api/fs/list'));
+      request.followRedirects = false;
+      request.headers
+        ..set(HttpHeaders.cacheControlHeader, 'no-cache')
+        ..contentType = ContentType.json;
+      request.write(
+        jsonEncode({
+          'path': '${studyUpdateDirectory}answer-bank/v1',
+          'password': '',
+          'page': 1,
+          'per_page': 200,
+        }),
+      );
+      final response = await request.close();
+      if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>();
+        return [];
+      }
+      final result = await _readJson(response);
+      if (result?['code'] != 200) return [];
+      final data = result?['data'];
+      final content = data is Map ? data['content'] ?? data['files'] : null;
+      if (content is! List) return [];
+      return [
+        for (final item in content.whereType<Map>())
+          if (item['name'] is String &&
+              (item['name'] as String).endsWith('.json'))
+            (item['name'] as String).substring(
+              0,
+              (item['name'] as String).length - '.json'.length,
+            ),
+      ];
+    } on Exception {
+      return [];
     }
   }
 

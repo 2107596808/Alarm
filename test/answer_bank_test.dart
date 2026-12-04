@@ -187,6 +187,61 @@ void main() {
     expect((await bank.lookup(query)).answers.single.value, 'legacy');
   });
 
+  test('规范化题干后可按高置信度模糊命中', () {
+    final recorded = AnswerBankQuestion.read(Site.unipus, 'task', [
+      _blank(existing: 'fuzzy answer', prompt: '1. Complete__ the   sentence.'),
+    ]).single.submitted()!;
+    final query = AnswerBankQuestion.read(Site.unipus, 'other-task', [
+      _blank(prompt: 'Question 2: Complete the sentence!'),
+    ]).single;
+    expect(query.key, isNot(recorded.key));
+    expect(
+      query.fuzzySuggestions([recorded.toJson()]).single.value,
+      'fuzzy answer',
+    );
+  });
+
+  test('严格键未命中时扫描候选并按相似度复用', () async {
+    final fixture = await AnswerBankFixture.start();
+    addTearDown(fixture.close);
+    final bank = AnswerBank(site: fixture.site);
+    final recorded = AnswerBankQuestion.read(Site.unipus, 'task-a', [
+      _blank(
+        existing: 'scanned answer',
+        prompt: '1. Complete__ the   sentence.',
+      ),
+    ]).single.submitted()!;
+    await bank.sync([recorded]);
+    final query = AnswerBankQuestion.read(Site.unipus, 'task-b', [
+      _blank(prompt: 'Question 2: Complete the sentence!'),
+    ]);
+    expect(query.single.key, isNot(recorded.key));
+    expect((await bank.lookup(query)).answers.single.value, 'scanned answer');
+  });
+
+  test('近似题并列时拒绝模糊答案，短题干也拒绝', () {
+    final query = AnswerBankQuestion.read(Site.unipus, 'task', [
+      _blank(prompt: 'Question 3: Complete the sentence!'),
+    ]).single;
+    final first = AnswerBankQuestion.read(Site.unipus, 'task-a', [
+      _blank(existing: 'first', prompt: '1. Complete the sentence.'),
+    ]).single.submitted()!;
+    final second = AnswerBankQuestion.read(Site.unipus, 'task-b', [
+      _blank(existing: 'second', prompt: '第 2 题：Complete the sentence'),
+    ]).single.submitted()!;
+    expect(query.fuzzySuggestions([first.toJson(), second.toJson()]), isEmpty);
+
+    final shortQuery = AnswerBankQuestion.read(Site.unipus, 'short-query', [
+      _blank(prompt: 'Short?'),
+    ]).single;
+    final shortCandidate = AnswerBankQuestion.read(
+      Site.unipus,
+      'short-answer',
+      [_blank(existing: 'unsafe', prompt: '1. Short!')],
+    ).single.submitted()!;
+    expect(shortQuery.fuzzySuggestions([shortCandidate.toJson()]), isEmpty);
+  });
+
   test('题库复用更新站游客接口，不覆盖已有答案，保留部分命中', () async {
     final fixture = await AnswerBankFixture.start();
     addTearDown(fixture.close);
@@ -209,6 +264,9 @@ void main() {
       'version': 1,
       'key': recorded.key,
       'answers': ['recorded answer'],
+      'fuzzy': [
+        {'text': 'complete the sentence'},
+      ],
     });
     final questions = AnswerBankQuestion.read(Site.chaoxing, 'task', [
       _blank(id: 'new-instance'),

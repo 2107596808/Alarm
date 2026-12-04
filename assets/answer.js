@@ -69,8 +69,40 @@
   }
 
   const documents = [];
+  const skipped = [];
+  const skippedReasons = new Map();
+  function recordSkipped(reason, context = {}) {
+    const question = context.question;
+    const record = {
+      reason,
+      ...(context.trail ? {trail: context.trail} : {}),
+      ...(Number.isInteger(context.index) ? {index: context.index} : {}),
+      ...(question ? {
+        questionId: question.getAttribute('data-questionid') || question.getAttribute('data-question-id') ||
+          question.getAttribute('data') || question.id || ''
+      } : {}),
+      ...(context.detail ? {detail: String(context.detail).slice(0, 240)} : {})
+    };
+    const duplicate = skipped.some(item => JSON.stringify(item) === JSON.stringify(record));
+    if (!duplicate) skipped.push(record);
+    skippedReasons.set(reason, (skippedReasons.get(reason) || 0) + (duplicate ? 0 : 1));
+  }
+  function skippedFor(trail) {
+    return skipped.filter(item => !item.trail || !trail || item.trail === trail ||
+      item.reason === 'iframes-truncated');
+  }
+  function skippedReasonCounts(records) {
+    return Object.fromEntries(records.reduce((counts, item) => {
+      counts.set(item.reason, (counts.get(item.reason) || 0) + 1);
+      return counts;
+    }, new Map()));
+  }
+  let iframeTruncated = false;
   function visit(doc, trail) {
-    if (documents.length >= 32) return;
+    if (documents.length >= 32) {
+      iframeTruncated = true;
+      return;
+    }
     documents.push({ doc, trail });
     [...doc.querySelectorAll("iframe")].forEach((frame, index) => {
       try {
@@ -82,6 +114,7 @@
     });
   }
   visit(document, "root");
+  if (iframeTruncated) recordSkipped('iframes-truncated', {trail: 'root', detail: 'iframe document limit 32'});
 
   function visible(element) {
     return !!element?.isConnected && !!element.getClientRects().length &&
@@ -1000,11 +1033,11 @@
     return chaoxingQuestions(panel).flatMap(question => {
       const identity = questionIdentity(question);
       if (!identity.questionId) return [];
-      const {type, label} = chaoxingQuestionType(question);
-      const fill = type === 2 || /填空/.test(label);
-      const kind = fill ? null : /判断/.test(label) || type === 3 ? 'boolean'
-        : /多选/.test(label) || type === 1 ? 'multiple'
-        : /单选/.test(label) || type === 0 ? 'single' : null;
+      const {type, label, normalized} = chaoxingQuestionType(question);
+      const fill = normalized === 'blank' || type === 2 || /填空|完型|完形/.test(label);
+      const kind = fill ? null : normalized === 'boolean' ? 'boolean'
+        : normalized === 'multiple' ? 'multiple'
+        : normalized === 'single' ? 'single' : null;
       const choice = kind ? publishedChoice(question, kind) : null;
       const fields = kind ? [] : publishedFill(question, visibleAnswerNodes(question), fill);
       return fields.length || choice ? [{ ...identity, answers: fields, choice }] : [];
@@ -1480,6 +1513,17 @@
     };
   }
 
+  function normalizeQuestionType(label, type = -1) {
+    const text = String(label || '').normalize('NFKC').replace(/[\s:：.．、()（）\[\]{}]/g, '').toLowerCase();
+    if (/(?:连线|匹配|matching)/i.test(text) || type === 11) return 'matching';
+    if (/(?:多选|多项选择|不定项|x型|multiple)/i.test(text) || type === 1) return 'multiple';
+    if (/(?:判断|是非|正误|truefalse|boolean)/i.test(text) || type === 3) return 'boolean';
+    if (/(?:填空|完型|完形|fill)/i.test(text) || type === 2) return 'blank';
+    if (/(?:单选|单项选择|a1|a2|a3|single)/i.test(text) || type === 0) return 'single';
+    if (/(?:简答|问答|论述|作文|essay|subjective)/i.test(text) || essayTypes.has(type)) return 'essay';
+    return null;
+  }
+
   function chaoxingQuestionType(question) {
     const input = ownedQuestionNodes(question, 'input[id^="answertype"]')[0];
     const data = question.getAttribute('data');
@@ -1487,7 +1531,8 @@
       input?.value || question.getAttribute('data-type') ||
       (!question.matches('.singleQuesId') && /^\d{1,2}$/.test(data ?? '') ? data : null);
     const type = raw == null || !raw.trim() ? -1 : Number(raw);
-    return { type, label: ownedQuestionNodes(question, '.newZy_TItle')[0]?.textContent?.trim() || '' };
+    const label = ownedQuestionNodes(question, '.newZy_TItle')[0]?.textContent?.trim() || '';
+    return { type, label, normalized: normalizeQuestionType(label, type) };
   }
 
   function choiceOption(row, fallbackLabel = '', labelSelector = '.answerBg, .answerLabel, .option-label') {
@@ -1513,12 +1558,37 @@
       labelNode: markedLabel ? mark : null, inlinePrefix: prefix?.[0].trim()};
   }
 
-  function choicesFor(question, type, typeLabel) {
+  function selectChoicesFor(question, select, kind = 'single') {
+    const options = [...select.options].filter(option => !option.disabled && option.value.trim() &&
+      !/^(?:请选择|选择|select|choose)/i.test(option.textContent.trim()));
+    if (options.length < 2 || options.length > 26 || select.matches(':disabled, [aria-disabled=true]')) return null;
+    const choices = options.map((option, index) => ({
+      ...choiceOption(option, String.fromCharCode(65 + index)), control: option
+    }));
+    return checkedChoices(choices, kind, {
+      empty: () => !select.selectedOptions.length || !options.includes(select.selectedOptions[0]),
+      selected: () => {
+        const selected = choices.find(option => option.control === select.selectedOptions[0]);
+        return selected ? [selected.key] : [];
+      },
+      apply([option], replace = false) {
+        if (!replace && !this.empty() || !select.isConnected || select.matches(':disabled')) return false;
+        select.value = option.control.value;
+        select.dispatchEvent(new Event('input', {bubbles: true}));
+        select.dispatchEvent(new Event('change', {bubbles: true}));
+        return select.selectedOptions[0] === option.control;
+      }
+    });
+  }
+
+  function choicesFor(question, type, typeLabel, normalizedType = normalizeQuestionType(typeLabel, type)) {
     const form = question.closest('form#form1');
-    const judgment = /判断/.test(typeLabel) || type === 3;
+    const knownKind = normalizedType && ['single', 'multiple', 'boolean'].includes(normalizedType)
+      ? normalizedType : null;
+    const judgment = knownKind === 'boolean' || /判断|是非/.test(typeLabel) || type === 3;
     const fields = ownedQuestionNodes(question, 'input[type=radio], input[type=checkbox]').filter(input =>
       !input.closest(mediaExclusions) && input.form === form);
-    if (fields.length) {
+    if (fields.length && (!normalizedType || knownKind)) {
       if (fields.some(input => input.type !== fields[0].type || input.matches(':disabled')) ||
           fields[0].type === 'radio' && (!fields[0].name || fields.some(input => input.name !== fields[0].name))) return null;
       const options = fields.map((input, index) => {
@@ -1527,7 +1597,9 @@
         if (!row || !visible(row)) return null;
         return {...choiceOption(row, String.fromCharCode(65 + index)), control: input};
       });
-      return checkedChoices(options, fields[0].type === 'checkbox' ? 'multiple' : judgment ? 'boolean' : 'single', {
+      const kind = knownKind || (fields[0].type === 'checkbox' ? 'multiple' :
+        fields.length === 2 ? 'boolean' : 'single');
+      return checkedChoices(options, kind, {
         empty: () => fields.every(input => !input.checked),
         selected: () => options.filter(option => option.control.checked).map(option => option.key),
         apply(selected, replace = false) {
@@ -1541,7 +1613,13 @@
         }
       });
     }
-    if (![0, 1, 3].includes(type)) return null;
+    if (!normalizedType) {
+      const selects = ownedQuestionNodes(question, 'select').filter(select => select.form === form && visible(select));
+      if (selects.length === 1) return selectChoicesFor(question, selects[0], 'single');
+    }
+    if (!knownKind && !['single', 'multiple', 'boolean'].includes(normalizedType) &&
+        (normalizedType === 'blank' || normalizedType === 'essay')) return null;
+    if (![0, 1, 3].includes(type) && !knownKind) return null;
     const id = questionIdentity(question).questionId;
     const reading = readingItem(question);
     const answerId = `answer${id}`;
@@ -2711,7 +2789,12 @@
       const chapterTask = quiz && taskId && !/^(?:0|null|undefined)$/i.test(taskId);
       const form = review?.panel.querySelector('#ZyBottom') ?? review?.panel ?? doc.querySelector("#RightCon form#form1");
       const binding = worksheetBinding(doc, form);
-      const questions = chaoxingQuestions(form);
+      const allQuestions = chaoxingQuestions(form);
+      const questions = allQuestions.slice(0, 120);
+      const expectedCount = allQuestions.length;
+      if (expectedCount > 120) {
+        recordSkipped('questions-truncated', {trail, detail: `question limit 120, found ${expectedCount}`});
+      }
       const retryState = quizInstance && doc.studyAlarmQuiz;
       const sharedTargets = sharedQuestionTargets(form, questions);
       const material = chapterMaterials(doc);
@@ -2720,35 +2803,50 @@
       questions.forEach((question, index) => {
         const reading = readingItem(question);
         const passage = reading ? readingStem(reading.parent) : [];
-        if (reading && !passage.length) return;
+        if (reading && !passage.length) {
+          recordSkipped('reading-no-material', {question, trail, index});
+          return;
+        }
         if (retryState && retryState.touched.has(question)) return;
-        const { type, label: typeLabel } = chaoxingQuestionType(question);
-        const essay = essayTypes.has(type);
-        const matching = !review && type === 11 && chapterTask ? matchingQuestion(question, form) : null;
-        const historicalText = review && (type === 2 || /填空/.test(typeLabel)) ? reviewedText(question) : [];
-        const fields = review || type === 11 ? [] : essay
+        const { type, label: typeLabel, normalized: normalizedType } = chaoxingQuestionType(question);
+        const essay = normalizedType === 'essay' || essayTypes.has(type);
+        const matching = !review && (normalizedType === 'matching' || type === 11) && chapterTask ? matchingQuestion(question, form) : null;
+        const historicalText = review && (normalizedType === 'blank' || type === 2 || /填空|完型|完形/.test(typeLabel)) ? reviewedText(question) : [];
+        const fields = review || normalizedType === 'matching' || type === 11 ? [] : essay
           ? ownedQuestionNodes(question, 'textarea[id^="answer"]')
-          : ownedQuestionNodes(question, reading ? `textarea[id^="answerEditor${reading.id}"]` : '.blankItemDiv textarea[id^="answerEditor"]');
-        const blankCount = reading && type === 2
+          : normalizedType === 'blank' || !normalizedType
+            ? ownedQuestionNodes(question, reading ? `textarea[id^="answerEditor${reading.id}"]` : '.blankItemDiv textarea[id^="answerEditor"], textarea, input[type=text]')
+            : ownedQuestionNodes(question, '.blankItemDiv textarea[id^="answerEditor"]');
+        const blankCount = reading && (normalizedType === 'blank' || type === 2)
           ? Number(doc.getElementById(`blankNum${reading.id}`)?.value)
           : retryState && Number(question.querySelector('input[name^="tiankongsize"]')?.value);
-        if (!essay && blankCount > 0 && fields.length < blankCount) return;
+        if (!essay && blankCount > 0 && fields.length < blankCount) {
+          recordSkipped('fill-controls-insufficient', {question, trail, index, detail: `expected ${blankCount}, found ${fields.length}`});
+          return;
+        }
         const reviewOptions = review && !historicalText.length ? reviewChoiceOptions(question) : [];
-        const reviewKind = /判断/.test(typeLabel) || type === 3 ? 'boolean' : /多选/.test(typeLabel) || type === 1 ? 'multiple'
-          : /单选/.test(typeLabel) || type === 0 ? 'single'
+        const reviewKind = normalizedType === 'boolean' ? 'boolean' : normalizedType === 'multiple' ? 'multiple'
+          : normalizedType === 'single' ? 'single'
           : reviewOptions.every(option => option.row.querySelector('input[type=checkbox]')) ? 'multiple'
+          : reviewOptions.length === 2 && reviewOptions.every(option => option.row.querySelector('input[type=radio]')) ? 'boolean'
           : reviewOptions.every(option => option.row.querySelector('input[type=radio]')) ? 'single' : null;
         const chosen = reviewKind && reviewOptions.length ? publishedChoice(question, reviewKind, reviewOptions, true)?.selected : null;
         const choice = review ? chosen && checkedChoices(reviewOptions, reviewKind, {
           empty: () => false, selected: () => reviewOptions.filter(option => chosen.includes(option.reviewKey)).map(option => option.key)
-        }) : fields.length || type === 11 ? null : choicesFor(question, type, typeLabel);
-        if (!fields.length && !choice && !matching && !historicalText.length) return;
+        }) : fields.length || normalizedType === 'matching' || type === 11 ? null : choicesFor(question, type, typeLabel, normalizedType);
+        if (!fields.length && !choice && !matching && !historicalText.length) {
+          recordSkipped('no-writable-control', {question, trail, index, detail: normalizedType || String(type)});
+          return;
+        }
         const stem = ownedQuestionNodes(question, '.Zy_TItle')[0] ?? question;
         const readingNodes = reading ? readingStem(question) : [];
         const alternateStem = stem === question
           ? [...question.querySelectorAll(':scope > p')].filter(node => visible(node) &&
             !node.matches(`${correctNodes}, ${bankDecorations}`)) : null;
-        if (review && alternateStem && !alternateStem.length && !readingNodes.length) return;
+        if (review && alternateStem && !alternateStem.length && !readingNodes.length) {
+          recordSkipped('review-stem-missing', {question, trail, index});
+          return;
+        }
         const group = `${trail}:${quizState(doc).id}:${courseId || ""}:${chapterId || ""}:${workId || ""}:${attemptId}:${index}`;
         const clips = [...questionClipTargets(question), ...passage.flatMap(node => questionClipTargets(node))];
         const mediaStem = textOf(question.querySelector('.Zy_TItle, :scope > p') ?? stem);
@@ -2789,14 +2887,20 @@
           const details = questionDetails([], [...common, ...matching.left], matchingGroup,
             targets.map(target => target.clip), matching.candidates, extra, references);
           const items = matching.left.map(item => questionText([], [item], details.images, false, []));
-          if (items.some(item => !item)) return;
+          if (items.some(item => !item)) {
+            recordSkipped('matching-item-text-missing', {question, trail, index});
+            return;
+          }
           const prompt = [
             questionText([], common, details.images, targets.length > 0, []),
             '连线题。按左栏序号为每项选择一个右栏选项。',
             ...items.map((item, ordinal) => `左栏第 ${ordinal + 1} 项：${item}`),
             details.prompt.split('\n').filter(line => line.startsWith('题组配套材料：') || line.startsWith('配套文档')).join('\n'),
           ].filter(Boolean).join('\n');
-          if (prompt.length > 7200) return;
+          if (prompt.length > 7200) {
+            recordSkipped('matching-prompt-too-long', {question, trail, index, detail: prompt.length});
+            return;
+          }
           const options = choiceItems(matching.candidates, details.images);
           matching.choices.forEach((row, ordinal) => {
             if (row) projected.push({
@@ -2822,7 +2926,10 @@
           }
         }
         const identity = questionIdentity(question);
-        if (retryState && !identity.questionId) return;
+        if (retryState && !identity.questionId) {
+          recordSkipped('retry-missing-id', {question, trail, index});
+          return;
+        }
         if (choice) {
           const id = group + ':choice:' + (identity.questionId || '');
           if (retryState && (retryState.filled.has(retryAnswerKey(identity, 1)) || question.contains(doc.activeElement))) return;
@@ -2895,19 +3002,34 @@
     });
   }
   if (operation === "status") {
-    if (site === 'classviva') return {
-      pageReady: document.readyState === 'complete',
-      hasQuestions: [...document.querySelectorAll('#responseform .que:not(.description)')].some(visible),
-      review: document.location.pathname === '/mod/quiz/review.php',
-      editable: projected.length,
-      filled: projected.length > 0 && projected.every(field => !field.editor.empty())
-    };
-    if (site === 'unipus') {
-      const current = documents.filter(({doc}) => activeDocument(doc));
+    const globalSkipped = skipped;
+    const globalReasons = skippedReasonCounts(globalSkipped);
+    const globalTruncated = globalSkipped.filter(item => /truncated$/.test(item.reason));
+    if (site === 'classviva') {
+      const questions = [...document.querySelectorAll('#responseform .que:not(.description)')].filter(visible);
+      const parsed = new Set(projected.map(field => field.group).filter(Boolean)).size;
       return {
         pageReady: document.readyState === 'complete',
-        hasQuestions: current.some(({doc}) => unipusStatus(doc) &&
-          [...doc.querySelectorAll(`${unipusQuestion}, ${unipusParts}`)].some(visible)),
+        hasQuestions: questions.length > 0,
+        review: document.location.pathname === '/mod/quiz/review.php',
+        editable: projected.length,
+        filled: projected.length > 0 && projected.every(field => !field.editor.empty()),
+        parsed,
+        expected: Math.max(questions.length, parsed),
+        skipped: globalSkipped,
+        skippedReasons: globalReasons,
+        truncated: globalTruncated
+      };
+    }
+    if (site === 'unipus') {
+      const current = documents.filter(({doc}) => activeDocument(doc));
+      const questionNodes = current.flatMap(({doc}) =>
+        [...doc.querySelectorAll(`${unipusQuestion}, ${unipusParts}`)].filter(node => visible(node) &&
+          !node.parentElement?.closest(`${unipusQuestion}, ${unipusParts}`)));
+      const parsed = new Set(projected.map(field => field.group).filter(Boolean)).size;
+      return {
+        pageReady: document.readyState === 'complete',
+        hasQuestions: questionNodes.length > 0,
         editable: projected.length,
         filled: projected.length > 0 && projected.every(field => !field.editor.empty()),
         reorderableSequence: projected.some(field => field.editor.mode === 'sequence' && field.editor.reorder),
@@ -2916,6 +3038,11 @@
         videoOnly: projected.length === 0 && current.some(({doc}) => unipusVideoTarget(doc)),
         mediaOnly: projected.length === 0 && current.some(({doc}) =>
           visible(doc.querySelector('video, audio, ' + unipusAudioBar))),
+        parsed,
+        expected: Math.max(questionNodes.length, parsed),
+        skipped: globalSkipped,
+        skippedReasons: globalReasons,
+        truncated: globalTruncated
       };
     }
     if (site !== "chaoxing") return [];
@@ -2926,21 +3053,29 @@
         return [];
       }
       const fields = projected.filter(field => field.group.startsWith(`${trail}:`));
-      const questions = chaoxingQuestions(panel);
+      const allQuestions = chaoxingQuestions(panel);
+      const questions = allQuestions.slice(0, 120);
+      const parsed = new Set(fields.map(field => field.group).filter(Boolean)).size;
+      const localSkipped = skippedFor(trail);
       const review = doc.location.pathname === reviewPath;
       return [{
         quizKey: quizKey(doc),
         title: panel.querySelector(".ceyan_name h3")?.textContent.trim().slice(0, 180) || "",
         review,
         pageReady: doc.readyState === 'complete',
-        hasQuestions: questions.length > 0,
+        hasQuestions: allQuestions.length > 0,
         waitingForEditor: !review && questions.some(question =>
           ownedQuestionNodes(question, 'textarea[id^="answerEditor"]').some(field =>
             !field.matches(':disabled, [readonly]') && !editorValue(field))),
         editable: fields.length,
         filled: fields.length > 0 && fields.every(field => !field.editor.empty()),
         essay: questions.some(question =>
-          essayTypes.has(chaoxingQuestionType(question).type))
+          chaoxingQuestionType(question).normalized === 'essay' || essayTypes.has(chaoxingQuestionType(question).type)),
+        parsed,
+        expected: Math.max(allQuestions.length, parsed),
+        skipped: localSkipped,
+        skippedReasons: skippedReasonCounts(localSkipped),
+        truncated: localSkipped.filter(item => /truncated$/.test(item.reason))
       }];
     });
   }

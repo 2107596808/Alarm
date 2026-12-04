@@ -255,6 +255,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   bool requestedAnswers = false;
   String? chapterStatus;
   int pageGeneration = 0;
+  int _structuralFailureCount = 0;
+  bool _structuralFailurePaused = false;
   Completer<Object?>? _unipusPageOperation;
   AnswerCancellation? _answerRequest;
   _Worksheet? _worksheet;
@@ -351,6 +353,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     _cancelMicrophoneRequest();
     setState(() {
       pageGeneration++;
+      _structuralFailureCount = 0;
+      _structuralFailurePaused = false;
       _unipusVideoTitle = null;
       _restoringUnipusVideo = false;
       _chapterVideos = const [];
@@ -1293,6 +1297,132 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     }
   }
 
+  int? _statusCount(Object? value) {
+    if (value is num && value.isFinite) return value.round().clamp(0, 1000000);
+    if (value is String) return int.tryParse(value.trim());
+    if (value is Iterable) return value.length;
+    if (value is Map) return value.length;
+    return null;
+  }
+
+  String? _statusSkippedReasons(Object? value) {
+    if (value is String && value.trim().isNotEmpty) return value.trim();
+    if (value is Map) {
+      final entries = value.entries
+          .where((entry) => '${entry.value}'.trim().isNotEmpty)
+          .take(3)
+          .map((entry) => '${entry.key}：${entry.value}')
+          .join('；');
+      return entries.isEmpty ? null : entries;
+    }
+    if (value is Iterable) {
+      final reasons = value
+          .map((reason) => '$reason'.trim())
+          .where((reason) => reason.isNotEmpty)
+          .take(3)
+          .join('；');
+      return reasons.isEmpty ? null : reasons;
+    }
+    return null;
+  }
+
+  String? _statusTruncation(Object? status) {
+    if (status is! Map) return null;
+    final value =
+        status['truncated'] ?? status['truncation'] ?? status['truncatedInfo'];
+    final reasons = status['skippedReasons'];
+    final hasReason =
+        reasons is Map &&
+        reasons.keys.any((key) => '$key'.toLowerCase().contains('truncat'));
+    final skipped = status['skipped'];
+    final hasSkippedRecord =
+        skipped is Iterable &&
+        skipped.any((row) => '$row'.toLowerCase().contains('truncat'));
+    if ((value == null || value == false) && !hasReason && !hasSkippedRecord) {
+      return null;
+    }
+    if (value == null || value == false) return '识别结果已截断';
+    if (value is String && value.trim().isNotEmpty) {
+      return '识别结果已截断：${value.trim()}';
+    }
+    if (value is num && value > 0) {
+      return '识别结果已截断（还有 ${value.round()} 项未返回）';
+    }
+    if (value is Map && value['count'] is num && (value['count'] as num) > 0) {
+      return '识别结果已截断（还有 ${(value['count'] as num).round()} 项未返回）';
+    }
+    return '识别结果已截断';
+  }
+
+  String? _statusRecognitionSummary(Object? status) {
+    if (status is! Map) return null;
+    final parsed = _statusCount(status['parsed']);
+    final expected = _statusCount(status['expected']);
+    final skipped = _statusCount(status['skipped']);
+    if (parsed == null && expected == null && skipped == null) return null;
+    final total = expected ?? ((parsed ?? 0) + (skipped ?? 0));
+    final recognized = parsed ?? (total - (skipped ?? 0)).clamp(0, total);
+    final unrecognized = (skipped ?? (total - recognized)).clamp(0, total);
+    final details = <String>['识别 $recognized/$total 题，$unrecognized 题未识别'];
+    final reasons = _statusSkippedReasons(status['skippedReasons']);
+    if (reasons != null) details.add('未识别原因：$reasons');
+    final truncation = _statusTruncation(status);
+    if (truncation != null) details.add(truncation);
+    return details.join('；');
+  }
+
+  String _worksheetStatusMessage(Object? status) {
+    final message = switch (status) {
+      {'review': true} => '当前是批阅页。原站允许重做时，可点「重做」再打开统一作答。',
+      {'optional': true} => '此任务为非必修，请从统一目录打开一个必修任务。',
+      {'oral': true} => '未读到此录音练习的操作控件。请重新读取，或查看原站题目。',
+      {'mediaOnly': true} => '当前任务是视频或听力材料，没有可填写的题目。可在原站观看完成。',
+      {'waitingForEditor': true} => '已读到原站题目，但答题编辑器还没就绪。请重新读取或查看原站。',
+      {'pageReady': false} => '原站题页仍在加载。请稍后重试。',
+      {'hasQuestions': true} => '已读到原站题目，但没有识别到可写入的控件。可查看原站核对题型或作答状态。',
+      _ => '当前未读到原站题目。请确认打开了对应的作业或章节任务。',
+    };
+    final summary = _statusRecognitionSummary(status);
+    return summary == null ? message : '$message $summary';
+  }
+
+  bool _isStructuralWorksheetFailure(Object? status) {
+    if (status is! Map ||
+        status['review'] == true ||
+        status['optional'] == true ||
+        status['oral'] == true ||
+        status['mediaOnly'] == true ||
+        status['videoOnly'] == true ||
+        status['waitingForEditor'] == true ||
+        status['pageReady'] == false) {
+      return false;
+    }
+    final parsed = _statusCount(status['parsed']);
+    final expected = _statusCount(status['expected']);
+    final editable = _statusCount(status['editable']);
+    if (expected != null && expected > 0 && parsed != null) {
+      return parsed == 0;
+    }
+    return status['hasQuestions'] == true &&
+        (editable == null || editable == 0);
+  }
+
+  bool _recordWorksheetStatus(Object? status) {
+    if (_isStructuralWorksheetFailure(status)) {
+      _structuralFailureCount++;
+      if (_structuralFailureCount >= 2) {
+        _structuralFailurePaused = true;
+        return true;
+      }
+      return false;
+    }
+    if (status is Map) {
+      _structuralFailureCount = 0;
+      _structuralFailurePaused = false;
+    }
+    return false;
+  }
+
   Future<void> _openWorksheet({
     bool fromCatalog = false,
     Duration? readTimeout,
@@ -1304,6 +1434,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         busy ||
         _worksheetSubmission != null ||
         !_canOpenWorksheet) {
+      return;
+    }
+    if (_structuralFailurePaused && fromCatalog) {
+      _worksheetMessage(
+        '连续两次未能识别原站题目，已暂停自动识别，平台页面可能改版。请查看原站或稍后重试。',
+        fromCatalog: fromCatalog,
+      );
       return;
     }
     final generation = pageGeneration;
@@ -1413,6 +1550,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       } while (active());
       if (!active()) return;
       if (drafts.isNotEmpty) {
+        _recordWorksheetStatus(status);
         final previous = _worksheet;
         final quizKey = widget.site == Site.chaoxing
             ? drafts.first.blank.quizKey
@@ -1478,11 +1616,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         return;
       }
       if (_chapterVideos.isNotEmpty) {
+        _recordWorksheetStatus(status);
         setState(() => _chapterVideoOverview = true);
         return;
       }
       if (status case {'editable': final int editable}
           when fromCatalog && widget.site == Site.unipus && editable > 0) {
+        _recordWorksheetStatus(status);
         return;
       }
       if (status case {'videoOnly': true} when widget.site == Site.unipus) {
@@ -1503,16 +1643,17 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           return;
         }
       }
-      _worksheetMessage(switch (status) {
-        {'review': true} => '当前是批阅页。原站允许重做时，可点「重做」再打开统一作答。',
-        {'optional': true} => '此任务为非必修，请从统一目录打开一个必修任务。',
-        {'oral': true} => '未读到此录音练习的操作控件。请重新读取，或查看原站题目。',
-        {'mediaOnly': true} => '当前任务是视频或听力材料，没有可填写的题目。可在原站观看完成。',
-        {'waitingForEditor': true} => '已读到原站题目，但答题编辑器还没就绪。请重新读取或查看原站。',
-        {'pageReady': false} => '原站题页仍在加载。请稍后重试。',
-        {'hasQuestions': true} => '已读到原站题目，但没有识别到可写入的控件。可查看原站核对题型或作答状态。',
-        _ => '当前未读到原站题目。请确认打开了对应的作业或章节任务。',
-      }, fromCatalog: fromCatalog);
+      if (_recordWorksheetStatus(status)) {
+        _worksheetMessage(
+          '连续两次未能识别原站题目，已暂停自动识别，平台页面可能改版。请查看原站或稍后重试。',
+          fromCatalog: fromCatalog,
+        );
+        return;
+      }
+      _worksheetMessage(
+        _worksheetStatusMessage(status),
+        fromCatalog: fromCatalog,
+      );
     } on TimeoutException {
       if (active()) {
         _worksheetMessage('读取题目超时，请重试。', fromCatalog: fromCatalog);

@@ -25,6 +25,17 @@ class AnswerBankFixture {
         request.headers.value(HttpHeaders.authorizationHeader) != null;
     final path = request.uri.path;
     switch ((request.method, path)) {
+      case ('POST', '/api/fs/list'):
+        response.write(
+          jsonEncode({
+            'code': 200,
+            'data': {
+              'content': [
+                for (final key in files.keys) {'name': key.split('/').last},
+              ],
+            },
+          }),
+        );
       case ('POST', '/api/fs/get'):
         final input =
             jsonDecode(await utf8.decoder.bind(request).join()) as Map;
