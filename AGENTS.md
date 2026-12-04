@@ -1,7 +1,7 @@
 # 学习台开发说明
 
 - 仓库 `I:/projects/Alarm` 是 Flutter 学习台，支持 Android 和 Windows x64。
-- `lib/` 是应用代码，`android/` 和 `windows/` 是原生宿主，`test/` 和 `integration_test/` 分别存放单元测试和集成测试。
+- `lib/` 是应用代码，`android/` 和 `windows/` 是原生宿主，`test/` 和 `integration_test/` 分别存放单元测试和集成测试。Classviva、超星学习通和 U 校园的课程选择保存在 `StudyData`，平台全量同步先读取原站课程目录，再按当前选择更新作业和 U 校园任务。
 - 构建产物统一收集到 `dist/`。Windows 发布包包含完整的 Release 目录内容。当前 Android APK 使用本机调试签名，覆盖升级需要沿用原签名。
 - 本机执行 Python 脚本走 `uv run python`。OpenList 发布凭据由环境变量或 `~/.trae-cn/secrets/openlist.env` 提供。
 

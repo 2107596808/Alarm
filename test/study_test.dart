@@ -38,6 +38,65 @@ Lesson lesson(String room) => Lesson(
 );
 
 void main() {
+  test('平台课程选择持久化，并只更新选中的课程', () {
+    final first = const Work(
+      id: 'first',
+      site: Site.classviva,
+      title: '作业一',
+      course: '课程甲',
+      state: WorkState.pending,
+    );
+    final second = const Work(
+      id: 'second',
+      site: Site.classviva,
+      title: '作业二',
+      course: '课程乙',
+      state: WorkState.pending,
+    );
+    final catalogFirst = const Work(
+      id: 'catalog-first',
+      site: Site.unipus,
+      title: '单元一',
+      course: '课程甲',
+      state: WorkState.pending,
+    );
+    final catalogSecond = const Work(
+      id: 'catalog-second',
+      site: Site.unipus,
+      title: '单元二',
+      course: '课程乙',
+      state: WorkState.pending,
+    );
+    final data = StudyData()
+      ..mergeWork([first, second])
+      ..mergeCatalog([catalogFirst, catalogSecond]);
+    data.availableCourses[Site.classviva] = {'课程甲', '课程乙'};
+    data.selectedCourses[Site.classviva] = {'课程甲'};
+    data.setSelectedCourses(Site.unipus, {'课程甲'});
+    data.updateWork(
+      Site.classviva,
+      [first],
+      complete: true,
+      scope: (item) => item.course == '课程甲',
+    );
+    data.updateCatalog(
+      [catalogFirst],
+      complete: true,
+      scope: (item) => item.course == '课程甲',
+    );
+    expect(data.work.keys, contains(second.key));
+    expect(data.catalog.keys, contains(catalogSecond.key));
+    final restored = StudyData.fromJson(
+      jsonDecode(jsonEncode(data.toJson())) as Map<String, dynamic>,
+    );
+    expect(restored.coursesFor(Site.classviva), {'课程甲'});
+    expect(restored.coursesFor(Site.unipus), {'课程甲'});
+    expect(
+      restored.courseOptions(Site.classviva),
+      unorderedEquals(['课程甲', '课程乙']),
+    );
+  });
+
   test('按北京时间选中缓存课表的实际周次', () {
     const timetable = Timetable('20261', '秋季', 12, {
       12: WeekSchedule(['2026-11-22'], []),

@@ -679,6 +679,7 @@ class UnipusReader {
       return SiteSync(
         work: work,
         catalog: catalog,
+        courses: books.map((book) => book.title).toSet(),
         workCount: work.length,
         failures: failures,
         excludedWork: excluded,

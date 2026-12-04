@@ -9,9 +9,9 @@ import 'chapter_progress.dart';
 
 enum Site {
   gdut('广工教务', '课表', 'https://jxfw.gdut.edu.cn/'),
-  classviva('Classviva', '高等数学', 'https://classviva.hkust-gz.edu.cn/my/'),
-  chaoxing('超星学习通', '章节测验', 'https://i.mooc.chaoxing.com/space/index'),
-  unipus('U校园 AI 版', '必修章节', 'https://uai.unipus.cn/home');
+  classviva('Classviva', '课程测验', 'https://classviva.hkust-gz.edu.cn/my/'),
+  chaoxing('超星学习通', '课程作业', 'https://i.mooc.chaoxing.com/space/index'),
+  unipus('U校园 AI 版', '课程任务', 'https://uai.unipus.cn/home');
 
   const Site(this.title, this.subtitle, this.entry);
   final String title;
@@ -372,12 +372,32 @@ class StudyData {
   final Map<String, Work> work = {};
   final Map<String, Work> catalog = {};
   final Map<Site, DateTime> synced = {};
+  final Map<Site, Set<String>> selectedCourses = {};
+  final Map<Site, Set<String>> availableCourses = {};
   final Map<String, DateTime> _localDeadlines = {};
   final List<Notice> notices = [];
   final Set<String> read = {};
 
   Iterable<Notice> get unread =>
       notices.where((notice) => !read.contains(notice.id));
+
+  List<String> courseOptions(Site site) => {
+    ...?availableCourses[site],
+    for (final item in [...work.values, ...catalog.values]
+        .where((item) => item.site == site))
+      if (item.course.trim().isNotEmpty) item.course.trim(),
+  }.toList()..sort();
+
+  Set<String> coursesFor(Site site) => {...?selectedCourses[site]};
+
+  void setSelectedCourses(Site site, Iterable<String> courses) {
+    final values = courses.map((course) => course.trim()).where((course) => course.isNotEmpty).toSet();
+    if (values.isEmpty) {
+      selectedCourses.remove(site);
+    } else {
+      selectedCourses[site] = values;
+    }
+  }
 
   void updateTimetable(Timetable next, DateTime now) {
     final previous = timetable;
@@ -465,9 +485,16 @@ class StudyData {
     }
   }
 
-  void updateCatalog(Iterable<Work> incoming, {required bool complete}) {
+  void updateCatalog(
+    Iterable<Work> incoming, {
+    required bool complete,
+    bool Function(Work)? scope,
+  }) {
     if (complete) {
-      catalog.removeWhere((key, value) => value.site == Site.unipus);
+      catalog.removeWhere(
+        (key, value) =>
+            value.site == Site.unipus && (scope == null || scope(value)),
+      );
     }
     mergeCatalog(incoming);
   }
@@ -635,6 +662,14 @@ class StudyData {
     'synced': synced.map(
       (site, date) => MapEntry(site.name, date.toIso8601String()),
     ),
+    if (availableCourses.isNotEmpty)
+      'availableCourses': {
+        for (final entry in availableCourses.entries) entry.key.name: entry.value.toList(),
+      },
+    if (selectedCourses.isNotEmpty)
+      'selectedCourses': {
+        for (final entry in selectedCourses.entries) entry.key.name: entry.value.toList(),
+      },
     if (_localDeadlines.isNotEmpty)
       'localDeadlines': _localDeadlines.map(
         (key, date) => MapEntry(key, date.toIso8601String()),
@@ -684,6 +719,23 @@ class StudyData {
     (data['synced'] as Map<String, dynamic>? ?? {}).forEach((name, value) {
       model.synced[Site.values.byName(name)] = DateTime.parse(value as String);
     });
+    if (data['availableCourses'] case final Map values) {
+      for (final entry in values.entries) {
+        final site = Site.values.where((item) => item.name == entry.key).firstOrNull;
+        if (site != null && entry.value is List) {
+          model.availableCourses[site] = entry.value.whereType<String>().toSet();
+        }
+      }
+    }
+    if (data['selectedCourses'] case final Map values) {
+      for (final entry in values.entries) {
+        final site = Site.values.where((item) => item.name == entry.key).firstOrNull;
+        final courses = entry.value;
+        if (site != null && courses is List) {
+          model.selectedCourses[site] = courses.whereType<String>().toSet();
+        }
+      }
+    }
     model.notices.addAll(
       (data['notices'] as List? ?? []).cast<Map<String, dynamic>>().map(
         Notice.fromJson,

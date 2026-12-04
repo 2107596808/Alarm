@@ -22,6 +22,9 @@ class PlatformsPage extends StatelessWidget {
     required this.synced,
     required this.running,
     required this.ready,
+    required this.courses,
+    required this.selectedCourses,
+    required this.onCoursesChanged,
     required this.onOpen,
     required this.onLogin,
     required this.onSync,
@@ -37,6 +40,9 @@ class PlatformsPage extends StatelessWidget {
   final Map<Site, DateTime> synced;
   final Set<Site> running;
   final bool ready;
+  final Map<Site, List<String>> courses;
+  final Map<Site, Set<String>> selectedCourses;
+  final Future<void> Function(Site, Set<String>) onCoursesChanged;
   final Future<void> Function(Site) onOpen;
   final Future<void> Function(Site) onLogin;
   final Future<void> Function(Site) onSync;
@@ -155,6 +161,68 @@ class PlatformsPage extends StatelessWidget {
     },
   );
 
+  String _courseLabel(Site site) {
+    final selected = selectedCourses[site] ?? const <String>{};
+    if (selected.isEmpty) return '同步全部课程';
+    return '已选 ${selected.length} 门课程';
+  }
+
+  Future<void> _selectCourses(BuildContext context, Site site) async {
+    final options = courses[site] ?? const <String>[];
+    final selected = {...(selectedCourses[site] ?? options)};
+    final result = await showDialog<Set<String>>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text('选择${site.title}课程'),
+          content: SizedBox(
+            width: 460,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CheckboxListTile(
+                    value: selected.length == options.length,
+                    title: const Text('全部课程'),
+                    subtitle: const Text('不限制同步课程'),
+                    onChanged: (value) => setDialogState(() {
+                      selected
+                        ..clear()
+                        ..addAll(value == true ? options : const <String>[]);
+                    }),
+                  ),
+                  const Divider(),
+                  for (final course in options)
+                    CheckboxListTile(
+                      value: selected.contains(course),
+                      title: Text(course),
+                      onChanged: (value) => setDialogState(() {
+                        if (value == true) {
+                          selected.add(course);
+                        } else {
+                          selected.remove(course);
+                        }
+                      }),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(context, selected), child: const Text('保存')),
+          ],
+        ),
+      ),
+    );
+    if (result != null) {
+      await onCoursesChanged(
+        site,
+        result.length == options.length ? const <String>{} : result,
+      );
+    }
+  }
+
   Widget _siteCard(BuildContext context, Site site) {
     final theme = Theme.of(context);
     final reading = running.contains(site);
@@ -201,6 +269,16 @@ class PlatformsPage extends StatelessWidget {
             status,
             icon: reading ? Icons.sync_rounded : Icons.history_rounded,
           ),
+          if (site != Site.gdut && courses[site]?.isNotEmpty == true) ...[
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: ready && !reading
+                  ? () => _selectCourses(context, site)
+                  : null,
+              icon: const Icon(Icons.filter_alt_outlined, size: 17),
+              label: Text(_courseLabel(site)),
+            ),
+          ],
           if (lastSync != null) ...[
             const SizedBox(height: 7),
             Text(

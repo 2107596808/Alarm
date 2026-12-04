@@ -198,6 +198,7 @@ class SiteSync {
     this.timetable,
     this.work = const [],
     this.catalog = const [],
+    this.courses = const {},
     this.failures = 0,
     this.workCount = 0,
     this.excludedWork = const {},
@@ -205,6 +206,7 @@ class SiteSync {
   final Timetable? timetable;
   final List<Work> work;
   final List<Work> catalog;
+  final Set<String> courses;
   final int failures;
   final int workCount;
   final Set<String> excludedWork;
@@ -734,6 +736,7 @@ Future<SiteSync> syncClassviva(SiteHttp http) async {
       for (var index = 0; index < tasks.length; index++)
         details[index] ?? tasks[index].markStale(),
     ],
+    courses: courses.values.toSet(),
     failures: failures,
     workCount: details.whereType<Work>().length,
   );

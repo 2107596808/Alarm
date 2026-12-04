@@ -167,6 +167,7 @@ Future<SiteSync> syncChaoxing(
   );
   return SiteSync(
     work: allWork.values.toList(),
+    courses: courses.values.map((course) => course.title).toSet(),
     failures: failures,
     workCount: allWork.values.where((item) => !item.stale).length,
     excludedWork: excludedWork,

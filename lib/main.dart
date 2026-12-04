@@ -465,6 +465,13 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _changeSelectedCourses(Site site, Set<String> courses) async {
+    if (!mounted || !ready) return;
+    setState(() => data.setSelectedCourses(site, courses));
+    await store.save(data);
+    await sync(site);
+  }
+
   Future<void> sync([Site? only, Work? target]) async {
     if (!mounted || !ready || _toolsOpen) return;
     final queue = only == null ? Site.values : [only];
@@ -620,10 +627,17 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     var added = 0;
     final target = run.target;
     final chapter = target == null ? null : chaoxingChapterKey(target);
+    final selectedCourses = data.coursesFor(site);
     bool inScope(Work item) => chapter != null
         ? chaoxingChapterKey(item) == chapter
         : item.key == target?.key;
     final chapterResults = <String, Work>{};
+    bool Function(Work)? updateScope;
+    if (target != null) {
+      updateScope = inScope;
+    } else if (selectedCourses.isNotEmpty) {
+      updateScope = (item) => selectedCourses.contains(item.course);
+    }
     try {
       Future<SiteSync> read() => switch (site) {
         Site.gdut => syncGdut(client),
@@ -638,10 +652,15 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           chapterPriority: _chapterPriority(now),
           onWork: (works) {
             if (!mounted || run.cancelled) return;
+            final visible = selectedCourses.isEmpty
+                ? works
+                : works
+                    .where((item) => selectedCourses.contains(item.course))
+                    .toList();
             chapterResults.addEntries(
-              works.map((item) => MapEntry(item.key, item)),
+              visible.map((item) => MapEntry(item.key, item)),
             );
-            setState(() => data.mergeWork(works));
+            setState(() => data.mergeWork(visible));
           },
         ),
         Site.unipus => widget.unipusReader.read(
@@ -672,13 +691,38 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       }
       if (!mounted || run.cancelled) return;
       login!.authenticated(site);
+      if (target == null && site != Site.gdut) {
+        data.availableCourses[site] = {
+          ...result.courses,
+          for (final item in [...result.work, ...result.catalog])
+            if (item.course.trim().isNotEmpty) item.course.trim(),
+        };
+        if (selectedCourses.isNotEmpty) {
+          final visibleWork = result.work
+              .where((item) => selectedCourses.contains(item.course))
+              .toList();
+          final visibleCatalog = result.catalog
+              .where((item) => selectedCourses.contains(item.course))
+              .toList();
+          result = SiteSync(
+            timetable: result.timetable,
+            work: visibleWork,
+            catalog: visibleCatalog,
+            failures: result.failures,
+            workCount: visibleWork.where((item) => !item.stale).length,
+            excludedWork: result.excludedWork,
+          );
+        }
+      }
       setState(() {
         final before = data.notices.length;
         final emptyChapterResult =
             site == Site.chaoxing &&
             result.workCount == 0 &&
             data.work.values.any(
-              (item) => item.site == site && (target == null || inScope(item)),
+              (item) =>
+                  item.site == site &&
+                  (updateScope == null || updateScope(item)),
             );
         final complete = result.failures == 0 && !emptyChapterResult;
         if (!complete) run.fail(SyncOutcome.partial);
@@ -690,12 +734,13 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             result.work,
             complete: complete,
             excluded: result.excludedWork,
-            scope: target == null ? null : inScope,
+            scope: updateScope,
           );
           if (site == Site.unipus) {
             data.updateCatalog(
               result.catalog,
               complete: target == null && complete,
+              scope: updateScope,
             );
           }
         }
@@ -726,7 +771,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
               site,
               chapterResults.values,
               complete: false,
-              scope: target == null ? null : inScope,
+              scope: updateScope,
             );
           }
           messages[site] = switch (error) {
@@ -1212,6 +1257,15 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                     synced: data.synced,
                                     running: running,
                                     ready: ready,
+                                    courses: {
+                                      for (final site in Site.values)
+                                        site: data.courseOptions(site),
+                                    },
+                                    selectedCourses: {
+                                      for (final site in Site.values)
+                                        site: data.coursesFor(site),
+                                    },
+                                    onCoursesChanged: _changeSelectedCourses,
                                     onOpen: openSite,
                                     onLogin: _showPlatformLogin,
                                     onSync: sync,

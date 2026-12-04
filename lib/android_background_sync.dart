@@ -65,10 +65,29 @@ bool applyBackgroundResults(StudyData data, Object? payload, DateTime now) {
                   (item.url == null || site.permits(item.url!)),
             )
             .toList();
-        final items = readWorks(row['work']);
-        final catalog = site == Site.unipus
+        final allItems = readWorks(row['work']);
+        final allCatalog = site == Site.unipus
             ? readWorks(row['catalog'])
             : const <Work>[];
+        final available = {
+          ...(row['courses'] as List? ?? const []).whereType<String>(),
+          for (final item in [...allItems, ...allCatalog])
+            if (item.course.trim().isNotEmpty) item.course.trim(),
+        };
+        if (available.isNotEmpty) {
+          data.availableCourses[site] = available;
+        }
+        final selected = data.coursesFor(site);
+        bool Function(Work)? scope;
+        if (selected.isNotEmpty) {
+          scope = (item) => selected.contains(item.course);
+        }
+        final items = selected.isEmpty
+            ? allItems
+            : allItems.where((item) => selected.contains(item.course)).toList();
+        final catalog = selected.isEmpty
+            ? allCatalog
+            : allCatalog.where((item) => selected.contains(item.course)).toList();
         if (site == Site.chaoxing &&
             items.isEmpty &&
             data.work.values.any((item) => item.site == site)) {
@@ -79,9 +98,14 @@ bool applyBackgroundResults(StudyData data, Object? payload, DateTime now) {
           items,
           complete: row['complete'] == true,
           excluded: (row['excluded'] as List).whereType<String>().toSet(),
+          scope: scope,
         );
         if (site == Site.unipus) {
-          data.updateCatalog(catalog, complete: row['complete'] == true);
+          data.updateCatalog(
+            catalog,
+            complete: row['complete'] == true,
+            scope: scope,
+          );
         }
       }
       if (row['complete'] == true) data.synced[site] = stamp;
@@ -140,6 +164,7 @@ Future<void> runAndroidBackgroundSync() async {
             'base': snapshot.synced[site]?.toIso8601String(),
             'updated': DateTime.now().toIso8601String(),
             'complete': result.failures == 0,
+            'courses': result.courses.toList(),
             'timetable': result.timetable?.toJson(),
             'work': result.work.map((work) => work.toJson()).toList(),
             if (site == Site.unipus)
