@@ -2403,7 +2403,9 @@ chunk.m4s
     final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy');
     final work = chapter.replace(path: '/mooc-ans/work/doHomeWorkNew');
     final choices = work.replace(queryParameters: {'workId': '77'});
-    const choiceFixture = '''
+    final choiceImage = base64Encode(_questionPng());
+    final choiceFixture =
+        '''
       <div id="RightCon"><form id="form1" onsubmit="window.submissions++;return false" action="/submit">
         <div class="TiMu" id="multi"><div class="Zy_TItle">选出所有元音。</div>
           <label><input type="checkbox" name="vowels" value="a">A. a</label>
@@ -2415,11 +2417,11 @@ chunk.m4s
           <input id="answertype29" name="answertype29" type="hidden" value="3">
           <input id="answer29" name="answer29" type="hidden">
           <ul class="Zy_ulBottom">
-            <li onclick="document.querySelector('#answer29').value='true'">正确</li>
+            <li onclick="document.querySelector('#answer29').value='true'">正确 <img src="data:image/png;base64,$choiceImage" width="240" height="120"></li>
             <li onclick="document.querySelector('#answer29').value='false'">错误</li>
           </ul>
         </div>
-        <div class="TiMu"><div class="Zy_TItle">选择颜色。</div>
+        <div class="TiMu" data-type="0"><div class="Zy_TItle">选择颜色。</div>
           <label><input id="red" type="radio" name="color" value="red">A good idea</label>
           <label><input id="blue" type="radio" name="color" value="blue"><span class="answerLabel">B</span> <span class="font-cxsecret">蓝色</span></label>
         </div>
@@ -2578,8 +2580,20 @@ chunk.m4s
       'boolean',
       'single',
     ]);
+    expect(
+      questions[1].options.first.images.single.key,
+      questions[1].images.single.key,
+    );
+    expect(questions[1].options.first.images.single.ready, isTrue);
+    expect(questions[1].options.last.images, isEmpty);
     expect(questions[2].options.first.display, 'A. A good idea');
+    expect(questions[2].options.first.images, isEmpty);
     expect(questions[2].options.last.display, 'B. [题图 1：原站显示的文字]');
+    expect(
+      questions[2].options.last.images.single.key,
+      questions[2].images.single.key,
+    );
+    expect(questions[2].options.last.images.single.ready, isTrue);
     DraftAnswer select(Blank question, List<int> picks) => DraftAnswer(
       question,
       '',

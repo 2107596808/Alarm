@@ -210,7 +210,7 @@ class _WorksheetViewState extends State<WorksheetView> {
   );
 
   late var _questions = _groupQuestions();
-  final _images = <int, Future<Map<String, Uint8List>>>{};
+  final _images = <String, Future<Map<String, Uint8List>>>{};
   final _blankAnchors = <WorksheetDraft, GlobalKey>{};
   final _blankFocus = <WorksheetDraft, FocusNode>{};
   int _index = 0;
@@ -491,9 +491,15 @@ class _WorksheetViewState extends State<WorksheetView> {
     final question = drafts.first.blank;
     final theme = Theme.of(context);
     final color = theme.colorScheme;
-    final figureData = question.images.isEmpty || widget.stale
+    final questionImages = question.images
+        .where((image) => !image.optionImage)
+        .toList();
+    final figureData = questionImages.isEmpty || widget.stale
         ? null
-        : _images.putIfAbsent(_index, () => widget.readImages(question.images));
+        : _images.putIfAbsent(
+            'question:$_index',
+            () => widget.readImages(questionImages),
+          );
     final hasMaterials =
         question.clips.isNotEmpty || question.documents.isNotEmpty;
     final answered = drafts.where((draft) => draft.answered).length;
@@ -548,7 +554,7 @@ class _WorksheetViewState extends State<WorksheetView> {
                     const SizedBox(height: 14),
                     _prompt(question, drafts),
                     if (figureData != null)
-                      _WorksheetFigures(question.images, figureData),
+                      _WorksheetFigures(questionImages, figureData),
                     if (hasMaterials && widget.showMaterials) ...[
                       const SizedBox(height: 16),
                       _WorksheetMaterials(
@@ -773,6 +779,21 @@ class _WorksheetViewState extends State<WorksheetView> {
     );
   }
 
+  Widget _optionContent(ChoiceOption option) {
+    final imageData = option.images.isEmpty || widget.stale
+        ? null
+        : _images.putIfAbsent(
+            'option:$_index:${option.key}',
+            () => widget.readImages(option.images),
+          );
+    final text = MathText(option.display);
+    if (imageData == null) return text;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [text, _WorksheetFigures(option.images, imageData)],
+    );
+  }
+
   Widget _optionTile(
     ChoiceOption option,
     WorksheetDraft draft,
@@ -794,7 +815,7 @@ class _WorksheetViewState extends State<WorksheetView> {
         clipBehavior: Clip.antiAlias,
         child: multiple
             ? CheckboxListTile(
-                title: MathText(option.display),
+                title: _optionContent(option),
                 value: selected,
                 controlAffinity: ListTileControlAffinity.leading,
                 onChanged: !enabled
@@ -809,7 +830,7 @@ class _WorksheetViewState extends State<WorksheetView> {
               )
             : RadioListTile<String>(
                 value: option.key,
-                title: MathText(option.display),
+                title: _optionContent(option),
                 enabled: enabled,
                 toggleable: draft.canClearSingle,
               ),

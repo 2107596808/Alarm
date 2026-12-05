@@ -16,17 +16,20 @@ class QuestionImage {
     this.ready, {
     this.documentPage = false,
     this.sharedMaterial = false,
+    this.optionImage = false,
   });
   final String key;
   final bool ready;
   final bool documentPage;
   final bool sharedMaterial;
+  final bool optionImage;
 
   factory QuestionImage.fromJson(Map row) => QuestionImage(
     row['key'] as String,
     row['ready'] == true,
     documentPage: row['documentPage'] == true,
     sharedMaterial: row['sharedMaterial'] == true,
+    optionImage: row['optionImage'] == true,
   );
 }
 
@@ -37,6 +40,7 @@ class ChoiceOption {
     this.label = '',
     this.reviewKey = '',
     this.bankIdentity = '',
+    this.images = const [],
   });
 
   final String key;
@@ -44,6 +48,7 @@ class ChoiceOption {
   final String label;
   final String reviewKey;
   final String bankIdentity;
+  final List<QuestionImage> images;
 
   String get display => label.isEmpty ? text : '$label. $text';
 
@@ -53,6 +58,10 @@ class ChoiceOption {
     label: row['label'] as String? ?? '',
     reviewKey: row['reviewKey'] as String? ?? '',
     bankIdentity: row['bankIdentity'] as String? ?? '',
+    images: [
+      for (final image in (row['images'] as List? ?? []).whereType<Map>())
+        QuestionImage.fromJson(image),
+    ],
   );
 }
 

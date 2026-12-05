@@ -618,6 +618,7 @@
     const optionRows = options.map(option => option.row);
     const optionImages = [...options].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
       .flatMap(option => [...option.images, ...renderedTextNodes(option.row)]);
+    const optionImageNodes = new Set(optionImages);
     const collect = nodes => nodes.filter(Boolean).flatMap(node =>
       [...(node.matches(figures) ? [node] : []), ...node.querySelectorAll(figures)].filter(image =>
         figureElement(image) && visible(image) && !optionRows.some(row => row.contains(image)))
@@ -628,7 +629,8 @@
     const media = images.map((image, index) => {
       if (!image.matches(figures)) return {
         key: `${group}:rendered:${index}:${fingerprint(image.textContent)}`,
-        ready: visible(image), sharedMaterial: !localImages.has(image)
+        ready: visible(image), sharedMaterial: !localImages.has(image),
+        optionImage: optionImageNodes.has(image)
       };
       const [width, height] = figureSize(image);
       const markup = image.tagName === 'IMG' ? image.currentSrc || image.getAttribute('src') :
@@ -636,7 +638,8 @@
       return {
         key: `${group}:${index}:${fingerprint(markup || '')}-${width}x${height}`,
         ready: visible(image) && (image.tagName !== 'IMG' || image.complete) && width > 0 && height > 0,
-        sharedMaterial: !localImages.has(image)
+        sharedMaterial: !localImages.has(image),
+        optionImage: optionImageNodes.has(image)
       };
     });
     const files = [...new Map([
@@ -1820,10 +1823,12 @@
     return choices.some(Boolean) ? {left, candidates, choices} : null;
   }
 
-  function choiceItems(options, images) {
+  function choiceItems(options, images, media) {
+    const imageMetadata = new Map(images.map((image, index) => [image, media[index]]));
     return options.map(({key, reviewKey, text, label, images: pictures, row, labelNode, inlinePrefix}) => {
       let content = [text, ...pictures.map(image => `[题图 ${images.indexOf(image) + 1}]`)].filter(Boolean).join(' ');
-      if (renderedTextNodes(row).some(node => images.includes(node))) {
+      const rendered = renderedTextNodes(row).filter(node => imageMetadata.has(node));
+      if (rendered.length) {
         content = questionText([], [row], images, false, labelNode ? [labelNode] : []);
         if (inlinePrefix && content.startsWith(inlinePrefix)) {
           content = content.slice(inlinePrefix.length).trimStart();
@@ -1833,7 +1838,11 @@
       const bankIdentity = (text || pictures.length) && assets.every(Boolean) &&
         !row.querySelector(`svg:not(.katex svg, ${excluded} svg), canvas`)
         ? JSON.stringify([bankText(text), assets]) : '';
-      return {key, label, ...(reviewKey ? {reviewKey} : {}), text: content, bankIdentity};
+      return {
+        key, label, ...(reviewKey ? {reviewKey} : {}), text: content, bankIdentity,
+        images: [...new Set([...pictures, ...rendered])].map(image => imageMetadata.get(image))
+          .filter(Boolean).map(({key, ready}) => ({key, ready})),
+      };
     });
   }
 
@@ -2266,7 +2275,7 @@
       if (!details.prompt || (!options.length && editor.mode !== 'inline')) return;
       fields.push({...details, id: `${details.group}:${slotKey}`, label: count > 1
         ? `第 ${index} 空 · 选填` : `第 ${groupNumber} 题`, number: index, total: count,
-        kind, options: choiceItems(options, details.images), editor, choice: {options, kind, editor}});
+        kind, options: choiceItems(options, details.images, details.media), editor, choice: {options, kind, editor}});
     }
 
     for (const question of doc.querySelectorAll(unipusChoices)) {
@@ -2957,7 +2966,7 @@
             recordSkipped('matching-prompt-too-long', {question, trail, index, detail: prompt.length});
             return;
           }
-          const options = choiceItems(matching.candidates, details.images);
+          const options = choiceItems(matching.candidates, details.images, details.media);
           matching.choices.forEach((row, ordinal) => {
             if (row) projected.push({
               ...details, ...binding, prompt, bankIdentity: details.bankIdentity && `${details.bankIdentity}:matching`, missingReferencedTable, id: `${matchingGroup}:${ordinal + 1}`,
@@ -2994,7 +3003,7 @@
             ...details, ...binding, prompt: details.prompt || '[选择题]', missingReferencedTable, id,
             label: '第 ' + (index + 1) + ' 题 · ' + kindLabels[choice.kind],
             courseId, chapterId, workTitle, quizKey: quiz, ...identity,
-            number: 1, total: 1, kind: choice.kind, options: choiceItems(choice.options, details.images),
+            number: 1, total: 1, kind: choice.kind, options: choiceItems(choice.options, details.images, details.media),
             editor: choice.editor, choice, targets
           });
           return;

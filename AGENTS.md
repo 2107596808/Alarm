@@ -11,6 +11,9 @@
 - Windows 使用 `flutter build windows --release --no-pub`，将 `build/windows/x64/runner/Release/` 的内容打包为 ZIP，ZIP 根目录直接包含程序、DLL 和 `data/`。用 `study_alarm.exe` 的 `ProductVersion` 核对成品版本。运行 `flutter test integration_test/app_update_native_test.dart -d windows` 验证原生版本读取。
 - Android 使用 `flutter build apk --release --split-per-abi`，产出 `app-arm64-v8a-release.apk`、`app-armeabi-v7a-release.apk` 和 `app-x86_64-release.apk`。发布清单分别使用 `aarch64`、`armv7` 和 `x86_64`，不再把新版本合并成 universal APK。单测后避免紧接着用 `--no-pub` 构建 APK，测试插件注册可能残留在生成文件里。用 SDK 的 `aapt2 dump badging` 和 `apksigner verify --print-certs` 核对每个 APK 的版本、ABI 与证书，再用 `adb install -r` 在对应设备验证覆盖安装。
 
+- Windows 全新构建需让原生 `PATH` 包含 `nuget.exe`。NuGet 默认缓存遇到访问拒绝时，在同一构建进程中将 `TEMP`、`TMP`、`NUGET_SCRATCH`、`NUGET_HTTP_CACHE_PATH` 和 `NUGET_PACKAGES` 指向可写的本地目录。
+- Android Release 若持续因生成的注册表引用 `integration_test` 而编译失败，可备份 `pubspec.yaml` 和 `pubspec.lock`，临时去掉 `integration_test` 开发依赖，重新运行离线依赖解析后打包。打包后恢复两个文件并重新解析依赖，再运行测试。
+
 ## Classviva 作答
 
 - 数学平台自动续登优先按 Moodle 登录页、学校认证页和跨域表单特征在应用内填写提交，只有页面无法识别或确实需要人工验证时才停止自动尝试。用户完成验证后，统一页检测到非登录页面会清除验证状态并恢复后续同步。
