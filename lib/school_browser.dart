@@ -730,10 +730,10 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     if (!mounted ||
         url == null ||
         signingIn ||
-        automaticLoginStopped ||
-        !isLoginUrl(widget.site, url)) {
+        automaticLoginStopped) {
       return;
     }
+    if (!isLoginUrl(widget.site, url)) return;
     setState(() => signingIn = true);
     try {
       final result = await _login.ensure(widget.site, browser: browser);

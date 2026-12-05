@@ -72,6 +72,7 @@ void main() {
       ..mergeCatalog([catalogFirst, catalogSecond]);
     data.availableCourses[Site.classviva] = {'课程甲', '课程乙'};
     data.selectedCourses[Site.classviva] = {'课程甲'};
+    data.nearDays = 3;
     data.setSelectedCourses(Site.unipus, {'课程甲'});
     data.updateWork(
       Site.classviva,
@@ -91,10 +92,28 @@ void main() {
     );
     expect(restored.coursesFor(Site.classviva), {'课程甲'});
     expect(restored.coursesFor(Site.unipus), {'课程甲'});
+    expect(restored.nearDays, 3);
     expect(
       restored.courseOptions(Site.classviva),
       unorderedEquals(['课程甲', '课程乙']),
     );
+  });
+
+  test('临期窗口按档案配置生效', () {
+    final due = DateTime.utc(2026, 12, 5);
+    final work = Work(
+      id: 'near-days',
+      site: Site.classviva,
+      title: '临期测试',
+      course: '课程甲',
+      state: WorkState.pending,
+      due: due,
+    );
+    final data = StudyData()..mergeWork([work]);
+    final now = DateTime.utc(2026, 12, 2);
+    expect(data.isDueSoon(work, now), isFalse);
+    data.nearDays = 3;
+    expect(data.isDueSoon(work, now), isTrue);
   });
 
   test('按北京时间选中缓存课表的实际周次', () {

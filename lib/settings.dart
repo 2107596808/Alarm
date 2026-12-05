@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
@@ -5,6 +7,7 @@ import 'ai_config.dart';
 import 'answer.dart';
 import 'backup_protection.dart';
 import 'local_speech_panel.dart';
+import 'model_discovery.dart';
 import 'question_media.dart';
 import 'school_login.dart';
 import 'school_session.dart';
@@ -12,6 +15,396 @@ import 'sites.dart';
 import 'study.dart';
 import 'study_ui.dart';
 import 'transfer_selection.dart';
+
+Future<Set<String>?> showCourseSelectionDialog(
+  BuildContext context,
+  Site site,
+  List<String> options,
+  Set<String> selectedCourses,
+) async {
+  final selected = {...(selectedCourses.isEmpty ? options : selectedCourses)};
+  return showDialog<Set<String>>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setDialogState) => AlertDialog(
+        title: Text('选择${site.title}课程'),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CheckboxListTile(
+                  value: selected.length == options.length,
+                  title: const Text('全部课程'),
+                  subtitle: const Text('不限制同步课程'),
+                  onChanged: (value) => setDialogState(() {
+                    selected
+                      ..clear()
+                      ..addAll(value == true ? options : const <String>[]);
+                  }),
+                ),
+                const Divider(),
+                for (final course in options)
+                  CheckboxListTile(
+                    value: selected.contains(course),
+                    title: Text(course),
+                    onChanged: (value) => setDialogState(() {
+                      if (value == true) {
+                        selected.add(course);
+                      } else {
+                        selected.remove(course);
+                      }
+                    }),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, selected),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({
+    super.key,
+    required this.ready,
+    required this.nearDays,
+    required this.courses,
+    required this.selectedCourses,
+    required this.onNearDaysChanged,
+    required this.onCoursesChanged,
+    required this.onReminders,
+    required this.onTools,
+    this.onPlatforms,
+    this.onAi,
+    this.onAppearance,
+    this.onUpdate,
+    this.onProfiles,
+    this.onPlatformBackup,
+    this.onHistoricalBank,
+    this.onDiagnostics,
+  });
+
+  final bool ready;
+  final int nearDays;
+  final Map<Site, List<String>> courses;
+  final Map<Site, Set<String>> selectedCourses;
+  final Future<void> Function(int) onNearDaysChanged;
+  final Future<void> Function(Site, Set<String>) onCoursesChanged;
+  final Future<void> Function() onReminders;
+  final Future<void> Function() onTools;
+  final Future<void> Function()? onPlatforms;
+  final Future<void> Function()? onAi;
+  final Future<void> Function()? onAppearance;
+  final Future<void> Function()? onUpdate;
+  final Future<void> Function()? onProfiles;
+  final Future<void> Function()? onPlatformBackup;
+  final Future<void> Function()? onHistoricalBank;
+  final Future<void> Function()? onDiagnostics;
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  late int nearDays = widget.nearDays;
+  late final selectedCourseState = {
+    for (final entry in widget.selectedCourses.entries)
+      entry.key: {...entry.value},
+  };
+
+  bool get ready => widget.ready;
+  Map<Site, List<String>> get courses => widget.courses;
+  Map<Site, Set<String>> get selectedCourses => selectedCourseState;
+  Future<void> Function(Site, Set<String>) get onCoursesChanged =>
+      widget.onCoursesChanged;
+  Future<void> Function() get onReminders => widget.onReminders;
+  Future<void> Function() get onTools => widget.onTools;
+  Future<void> Function()? get onPlatforms => widget.onPlatforms;
+  Future<void> Function()? get onAi => widget.onAi;
+  Future<void> Function()? get onAppearance => widget.onAppearance;
+  Future<void> Function()? get onUpdate => widget.onUpdate;
+  Future<void> Function()? get onProfiles => widget.onProfiles;
+  Future<void> Function()? get onPlatformBackup => widget.onPlatformBackup;
+  Future<void> Function()? get onHistoricalBank => widget.onHistoricalBank;
+  Future<void> Function()? get onDiagnostics => widget.onDiagnostics;
+
+  Future<void> _saveNearDays(int value) async {
+    setState(() => nearDays = value);
+    await widget.onNearDaysChanged(value);
+  }
+
+  Future<void> _saveCourses(Site site, Set<String> value) async {
+    setState(() {
+      if (value.isEmpty) {
+        selectedCourseState.remove(site);
+      } else {
+        selectedCourseState[site] = {...value};
+      }
+    });
+    await widget.onCoursesChanged(site, value);
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('设置')),
+    body: SafeArea(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 32),
+            children: [
+              Panel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SectionHeading(
+                      '学习与临期',
+                      icon: Icons.schedule_outlined,
+                    ),
+                    const SizedBox(height: 8),
+                    const Text('临期窗口会影响工作台统计、临期筛选和作业排序。系统通知提前时间在提醒设置中单独配置。'),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      initialValue: nearDays,
+                      decoration: const InputDecoration(
+                        labelText: '临期显示窗口',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [1, 2, 3, 7]
+                          .map(
+                            (days) => DropdownMenuItem(
+                              value: days,
+                              child: Text('提前 $days 天'),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: ready && nearDays > 0
+                          ? (value) {
+                              if (value != null) {
+                                _saveNearDays(value);
+                              }
+                            }
+                          : null,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Panel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SectionHeading(
+                      '课程同步',
+                      icon: Icons.menu_book_outlined,
+                    ),
+                    const SizedBox(height: 4),
+                    const Text('选择后，全量同步只更新选中的课程。未选择时同步全部课程。'),
+                    const SizedBox(height: 8),
+                    for (final site in [
+                      Site.classviva,
+                      Site.chaoxing,
+                      Site.unipus,
+                    ])
+                      _courseTile(context, site),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Panel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SectionHeading(
+                      '账号与平台',
+                      icon: Icons.hub_outlined,
+                    ),
+                    if (onPlatforms != null)
+                      _actionTile(
+                        Icons.hub_outlined,
+                        '平台账号与登录',
+                        '登录状态、账号密码和自动续登',
+                        onPlatforms!,
+                      ),
+                    if (onProfiles != null)
+                      _actionTile(
+                        Icons.switch_account_outlined,
+                        '账号与学期档案',
+                        '创建或切换独立学习档案',
+                        onProfiles!,
+                      ),
+                    if (onPlatformBackup != null)
+                      _actionTile(
+                        Icons.backup_outlined,
+                        '平台账号与会话备份',
+                        '按平台导出或恢复账号和登录会话',
+                        onPlatformBackup!,
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Panel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SectionHeading(
+                      '答题与题库',
+                      icon: Icons.auto_awesome_outlined,
+                    ),
+                    if (onAi != null)
+                      _actionTile(
+                        Icons.auto_awesome_outlined,
+                        'AI 配置',
+                        '答题模型、转写服务和导入导出',
+                        onAi!,
+                      ),
+                    if (onHistoricalBank != null)
+                      _actionTile(
+                        Icons.library_add_outlined,
+                        '批量补录历史作业',
+                        '读取可核验答案后补录到共享题库',
+                        onHistoricalBank!,
+                      ),
+                    if (onDiagnostics != null)
+                      _actionTile(
+                        Icons.monitor_heart_outlined,
+                        '同步诊断',
+                        '查看平台同步阶段和失败原因',
+                        onDiagnostics!,
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Panel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SectionHeading(
+                      '外观与更新',
+                      icon: Icons.palette_outlined,
+                    ),
+                    if (onAppearance != null)
+                      _actionTile(
+                        Icons.palette_outlined,
+                        '外观与主题',
+                        '浅色、深色和主题配色',
+                        onAppearance!,
+                      ),
+                    if (onUpdate != null)
+                      _actionTile(
+                        Icons.system_update_alt_outlined,
+                        '检查更新',
+                        '检查新版本和启动时自动检查',
+                        onUpdate!,
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Panel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SectionHeading(
+                      '提醒与数据维护',
+                      icon: Icons.tune_outlined,
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.notifications_outlined),
+                      title: const Text('系统提醒'),
+                      subtitle: const Text('上课通知、截止提醒、免打扰和后台同步'),
+                      enabled: ready,
+                      onTap: onReminders,
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.inventory_2_outlined),
+                      title: const Text('数据与工具'),
+                      subtitle: const Text('备份、恢复、导出和 AI 用量设置'),
+                      enabled: ready,
+                      onTap: onTools,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _actionTile(
+    IconData icon,
+    String title,
+    String subtitle,
+    Future<void> Function() action,
+  ) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    leading: Icon(icon),
+    title: Text(title),
+    subtitle: Text(subtitle),
+    trailing: const Icon(Icons.chevron_right),
+    enabled: ready,
+    onTap: ready ? action : null,
+  );
+
+  Widget _courseTile(BuildContext context, Site site) {
+    final options = courses[site] ?? const <String>[];
+    final selected = selectedCourses[site] ?? const <String>{};
+    final summary = options.isEmpty
+        ? '同步该平台后读取课程目录'
+        : selected.isEmpty
+        ? '同步全部课程 · 共 ${options.length} 门'
+        : '已选 ${selected.length} 门 · 共 ${options.length} 门';
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(switch (site) {
+        Site.classviva => Icons.functions_rounded,
+        Site.chaoxing => Icons.menu_book_outlined,
+        Site.unipus => Icons.translate_rounded,
+        Site.gdut => Icons.school_outlined,
+      }),
+      title: Text(site.title),
+      subtitle: Text(summary),
+      trailing: const Icon(Icons.chevron_right),
+      enabled: ready && options.isNotEmpty,
+      onTap: options.isEmpty
+          ? null
+          : () async {
+              final result = await showCourseSelectionDialog(
+                context,
+                site,
+                options,
+                selected,
+              );
+              if (result != null) {
+                await _saveCourses(
+                  site,
+                  result.length == options.length ? const <String>{} : result,
+                );
+              }
+            },
+    );
+  }
+}
 
 class PlatformsPage extends StatelessWidget {
   const PlatformsPage({
@@ -22,9 +415,6 @@ class PlatformsPage extends StatelessWidget {
     required this.synced,
     required this.running,
     required this.ready,
-    required this.courses,
-    required this.selectedCourses,
-    required this.onCoursesChanged,
     required this.onOpen,
     required this.onLogin,
     required this.onSync,
@@ -40,9 +430,6 @@ class PlatformsPage extends StatelessWidget {
   final Map<Site, DateTime> synced;
   final Set<Site> running;
   final bool ready;
-  final Map<Site, List<String>> courses;
-  final Map<Site, Set<String>> selectedCourses;
-  final Future<void> Function(Site, Set<String>) onCoursesChanged;
   final Future<void> Function(Site) onOpen;
   final Future<void> Function(Site) onLogin;
   final Future<void> Function(Site) onSync;
@@ -161,67 +548,6 @@ class PlatformsPage extends StatelessWidget {
     },
   );
 
-  String _courseLabel(Site site) {
-    final selected = selectedCourses[site] ?? const <String>{};
-    if (selected.isEmpty) return '同步全部课程';
-    return '已选 ${selected.length} 门课程';
-  }
-
-  Future<void> _selectCourses(BuildContext context, Site site) async {
-    final options = courses[site] ?? const <String>[];
-    final selected = {...(selectedCourses[site] ?? options)};
-    final result = await showDialog<Set<String>>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text('选择${site.title}课程'),
-          content: SizedBox(
-            width: 460,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CheckboxListTile(
-                    value: selected.length == options.length,
-                    title: const Text('全部课程'),
-                    subtitle: const Text('不限制同步课程'),
-                    onChanged: (value) => setDialogState(() {
-                      selected
-                        ..clear()
-                        ..addAll(value == true ? options : const <String>[]);
-                    }),
-                  ),
-                  const Divider(),
-                  for (final course in options)
-                    CheckboxListTile(
-                      value: selected.contains(course),
-                      title: Text(course),
-                      onChanged: (value) => setDialogState(() {
-                        if (value == true) {
-                          selected.add(course);
-                        } else {
-                          selected.remove(course);
-                        }
-                      }),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.pop(context, selected), child: const Text('保存')),
-          ],
-        ),
-      ),
-    );
-    if (result != null) {
-      await onCoursesChanged(
-        site,
-        result.length == options.length ? const <String>{} : result,
-      );
-    }
-  }
 
   Widget _siteCard(BuildContext context, Site site) {
     final theme = Theme.of(context);
@@ -269,16 +595,6 @@ class PlatformsPage extends StatelessWidget {
             status,
             icon: reading ? Icons.sync_rounded : Icons.history_rounded,
           ),
-          if (site != Site.gdut && courses[site]?.isNotEmpty == true) ...[
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: ready && !reading
-                  ? () => _selectCourses(context, site)
-                  : null,
-              icon: const Icon(Icons.filter_alt_outlined, size: 17),
-              label: Text(_courseLabel(site)),
-            ),
-          ],
           if (lastSync != null) ...[
             const SizedBox(height: 7),
             Text(
@@ -738,6 +1054,9 @@ class _AiPageState extends State<AiPage> {
   String? message;
   bool invalid = false;
   AiSettings? _savedSettings;
+  List<DiscoveredModel> discoveredModels = const [];
+  DiscoveredModel? selectedDiscoveredModel;
+  bool discoveringModels = false;
 
   bool get usingMimo => audioProvider == TranscriptionProvider.mimo;
 
@@ -753,6 +1072,17 @@ class _AiPageState extends State<AiPage> {
       if (!mounted) return;
       _savedSettings = settings;
       _fillSettings(settings);
+      final cached = await widget.store.modelDiscoveryCache();
+      if (cached != null) {
+        try {
+          final snapshot = ModelDiscoverySnapshot.fromJson(jsonDecode(cached));
+          if (snapshot.baseUrl == address.text.trim()) {
+            discoveredModels = snapshot.models;
+          }
+        } on FormatException {
+          await widget.store.saveModelDiscoveryCache(null);
+        }
+      }
     } catch (_) {
       invalid = true;
       message = '无法读取本机 AI 配置。';
@@ -770,6 +1100,7 @@ class _AiPageState extends State<AiPage> {
       address.text = settings?.baseUrl ?? '';
       model.text = settings?.model ?? '';
       secret.text = settings?.apiKey ?? '';
+      selectedDiscoveredModel = null;
       vision = settings?.vision ?? false;
       reasoning = settings?.reasoning;
     }
@@ -806,6 +1137,137 @@ class _AiPageState extends State<AiPage> {
     mimoModel.dispose();
     mimoSecret.dispose();
     super.dispose();
+  }
+
+  DiscoveredModel? get selectedModel => discoveredModels
+      .where((item) => item.id == model.text.trim())
+      .firstOrNull;
+
+  Future<void> _saveModelSnapshot() async {
+    await widget.store.saveModelDiscoveryCache(
+      jsonEncode(
+        ModelDiscoverySnapshot(
+          baseUrl: address.text.trim(),
+          models: discoveredModels,
+          discoveredAt: DateTime.now(),
+        ).toJson(),
+      ),
+    );
+  }
+
+  Future<void> _discoverExternalModel() async {
+    final id = model.text.trim();
+    if (id.isEmpty || discoveringModels || busy) return;
+    setState(() {
+      discoveringModels = true;
+      invalid = false;
+      message = null;
+    });
+    try {
+      final external = await discoverExternalModel(id);
+      if (!mounted) return;
+      if (external == null) {
+        setState(() {
+          invalid = true;
+          message = 'OpenRouter 和 models.dev 都没有找到这个模型。';
+        });
+        return;
+      }
+      _replaceDiscoveredModel(external);
+      await _saveModelSnapshot();
+      if (mounted) {
+        setState(() {
+          message = '已从 ${external.capabilities.sourceLabel} 补充模型能力。';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => discoveringModels = false);
+    }
+  }
+
+  void _replaceDiscoveredModel(DiscoveredModel value) {
+    final existing = discoveredModels
+        .where((item) => item.id == value.id)
+        .firstOrNull;
+    final merged = existing == null
+        ? value
+        : DiscoveredModel(
+            id: value.id,
+            name: existing.name ?? value.name,
+            capabilities: mergeModelCapabilities(
+              existing.capabilities,
+              value.capabilities,
+            ),
+          );
+    setState(() {
+      discoveredModels = [
+        for (final item in discoveredModels)
+          if (item.id != value.id) item,
+        merged,
+      ]..sort((left, right) => left.id.compareTo(right.id));
+      selectedDiscoveredModel = merged;
+    });
+  }
+
+  Future<void> _enrichSelectedModel() async {
+    final current = selectedModel;
+    if (current == null || current.capabilities.hasKnownMetadata) return;
+    final external = await discoverExternalModel(current.id);
+    if (!mounted || external == null) return;
+    _replaceDiscoveredModel(external);
+    await _saveModelSnapshot();
+  }
+
+  Future<void> _discoverModels() async {
+    if (discoveringModels || busy) return;
+    setState(() {
+      discoveringModels = true;
+      invalid = false;
+      message = null;
+    });
+    try {
+      final models = await discoverModels(address.text, secret.text);
+      if (!mounted) return;
+      setState(() {
+        discoveredModels = models;
+        selectedDiscoveredModel = models
+            .where((item) => item.id == model.text.trim())
+            .firstOrNull;
+        if (selectedDiscoveredModel == null && models.length == 1) {
+          model.text = models.single.id;
+          selectedDiscoveredModel = models.single;
+        }
+        message = '已发现 ${models.length} 个模型。';
+      });
+      await _enrichSelectedModel();
+      await _saveModelSnapshot();
+    } on ModelDiscoveryException catch (problem) {
+      if (model.text.trim().isNotEmpty) {
+        if (mounted) setState(() => discoveringModels = false);
+        await _discoverExternalModel();
+        return;
+      }
+      if (mounted) setState(() { invalid = true; message = problem.message; });
+    } catch (_) {
+      if (mounted) setState(() { invalid = true; message = '无法读取模型列表，请检查服务地址和 API Key。'; });
+    } finally {
+      if (mounted) setState(() => discoveringModels = false);
+    }
+  }
+
+  void _selectDiscoveredModel(DiscoveredModel? value) {
+    if (value == null) return;
+    setState(() {
+      selectedDiscoveredModel = value;
+      model.text = value.id;
+      if (value.capabilities.vision == CapabilitySupport.supported) {
+        vision = true;
+      }
+      if (value.capabilities.reasoning == CapabilitySupport.supported &&
+          reasoning == null) {
+        reasoning = ReasoningLevel.medium;
+      }
+    });
   }
 
   Future<void> save({bool clear = false}) async {
@@ -1192,6 +1654,10 @@ class _AiPageState extends State<AiPage> {
         TextField(
           enabled: !busy,
           controller: address,
+          onChanged: (_) => setState(() {
+            discoveredModels = const [];
+            selectedDiscoveredModel = null;
+          }),
           keyboardType: TextInputType.url,
           textInputAction: TextInputAction.next,
           decoration: const InputDecoration(
@@ -1204,6 +1670,7 @@ class _AiPageState extends State<AiPage> {
         TextField(
           enabled: !busy,
           controller: model,
+          onChanged: (_) => setState(() {}),
           decoration: const InputDecoration(labelText: '模型名称'),
           textInputAction: TextInputAction.next,
           autocorrect: false,
@@ -1221,11 +1688,64 @@ class _AiPageState extends State<AiPage> {
           autocorrect: false,
           enableSuggestions: false,
         ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: busy || discoveringModels ? null : _discoverModels,
+              icon: discoveringModels
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.travel_explore_outlined),
+              label: Text(discoveringModels ? '读取中…' : '读取模型列表'),
+            ),
+            OutlinedButton.icon(
+              onPressed: busy || discoveringModels || model.text.trim().isEmpty
+                  ? null
+                  : _discoverExternalModel,
+              icon: const Icon(Icons.library_books_outlined),
+              label: const Text('从模型资料库识别'),
+            ),
+            if (discoveredModels.isNotEmpty)
+              SizedBox(
+                width: 320,
+                child: DropdownButtonFormField<DiscoveredModel>(
+                  key: ValueKey('${discoveredModels.length}:${model.text}'),
+                  initialValue: selectedModel,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: '已发现模型'),
+                  items: [
+                    for (final item in discoveredModels)
+                      DropdownMenuItem(value: item, child: Text(item.label, overflow: TextOverflow.ellipsis)),
+                  ],
+                  onChanged: busy ? null : _selectDiscoveredModel,
+                ),
+              ),
+          ],
+        ),
+        if (selectedModel case final selected?) ...[
+          const SizedBox(height: 8),
+          Text(
+            selected.capabilities.summary.isEmpty
+                ? selected.capabilities.hasKnownMetadata
+                    ? '已识别模型资料 · 来源：${selected.capabilities.sourceLabel}'
+                    : '能力信息待确认，仍可手动调整下方开关。'
+                : '自动识别：${selected.capabilities.summary} · 来源：${selected.capabilities.sourceLabel}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
       ],
     ),
   );
 
-  Widget _capabilitiesPanel() => Panel(
+  Widget _capabilitiesPanel() {
+    final capabilities = selectedModel?.capabilities;
+    final visionKnownUnsupported =
+        capabilities?.vision == CapabilitySupport.unsupported;
+    final reasoningKnownUnsupported =
+        capabilities?.reasoning == CapabilitySupport.unsupported;
+    return Panel(
     child: Column(
       children: [
         const SectionHeading('模型能力', icon: Icons.tune_rounded),
@@ -1233,7 +1753,11 @@ class _AiPageState extends State<AiPage> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('模型支持图片输入'),
-          subtitle: const Text('允许发送题图、文档图片页或视频抽帧，支持识别扫描资料。'),
+          subtitle: Text(
+            visionKnownUnsupported
+                ? '目录标记为不支持图片输入。仍可手动开启后测试。'
+                : '允许发送题图、文档图片页或视频抽帧，支持识别扫描资料。',
+          ),
           value: vision,
           onChanged: busy
               ? null
@@ -1243,8 +1767,10 @@ class _AiPageState extends State<AiPage> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Reasoning mode'),
-          subtitle: const Text(
-            'Send reasoning_effort with the selected level.',
+          subtitle: Text(
+            reasoningKnownUnsupported
+                ? '目录未声明推理参数。仍可手动开启后测试。'
+                : 'Send reasoning_effort with the selected level.',
           ),
           value: reasoning != null,
           onChanged: busy
@@ -1277,6 +1803,7 @@ class _AiPageState extends State<AiPage> {
       ],
     ),
   );
+  }
 
   Widget _audioPanel() => Panel(
     child: Column(

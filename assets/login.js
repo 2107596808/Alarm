@@ -20,11 +20,13 @@
       const tab = document.querySelector("#userNameLogin_a");
       if (visible(tab)) tab.click();
     }
-  } else if (site === "classviva" &&
-      address === "https://classviva.hkust-gz.edu.cn/login/index.php") {
-    userSelector = 'input#username';
-    passwordSelector = 'input#password[type="password"]';
-    buttonSelector = '#loginbtn';
+  } else if (classviva &&
+      (address.startsWith("https://classviva.hkust-gz.edu.cn/login/") ||
+       document.body?.id === "page-login-index" ||
+       document.querySelector("form.login-form input[type=\"password\"]"))) {
+    userSelector = 'input#username, input[name="username"], input[autocomplete="username"]';
+    passwordSelector = 'input#password[type="password"], input[name="password"][type="password"], input[autocomplete="current-password"]';
+    buttonSelector = '#loginbtn, button[type="submit"], input[type="submit"]';
     const school = [...document.querySelectorAll('a[href]')].find(link => {
       try {
         const target = new URL(link.href);
@@ -42,11 +44,11 @@
       return { state: "redirect", realm: `${realm}:sso` };
     }
   } else if (classviva &&
-      realm === "https://sso.hkust-gz.edu.cn/account/login") {
+      location.host === "sso.hkust-gz.edu.cn") {
     if (classvivaRoute === 'platform') return { state: 'unsupported', realm };
-    userSelector = 'input#Username';
-    passwordSelector = 'input#Password[type="password"]';
-    buttonSelector = 'button[type="submit"], input[type="submit"]';
+    userSelector = 'input#Username, input#username, input[name="Username"], input[name="username"], input[autocomplete="username"], input[type="email"]';
+    passwordSelector = 'input#Password[type="password"], input#password[type="password"], input[name="Password"][type="password"], input[name="password"][type="password"], input[autocomplete="current-password"]';
+    buttonSelector = 'button[type="submit"], input[type="submit"], button[id*="login" i], a[id*="login" i]';
   } else if (site === "chaoxing" &&
       address === "https://passport2.chaoxing.com/login") {
     userSelector = 'input#phone, input#uname, input[name="uname"], input#username';
@@ -63,6 +65,10 @@
     userSelector = 'input[name="username"], input#username, input[autocomplete="username"], input[placeholder*="用户名"]';
     passwordSelector = 'input[type="password"]';
     buttonSelector = 'button.usso-login-btn, button[type="submit"], input[type="submit"], #loginBtn, #loginButton';
+  } else if (classviva && document.querySelector('input[type="password"]')) {
+    userSelector = 'input[autocomplete="username"], input[name*="user" i], input[name*=email i], input[type="email"], input[type="text"]';
+    passwordSelector = 'input[type="password"]';
+    buttonSelector = 'button[type="submit"], input[type="submit"], button[id*=login i], button[class*=login i]';
   } else {
     return { state: "unsupported", realm };
   }
@@ -76,7 +82,9 @@
   const field = first(document, passwordSelector);
   if (!field) return { state: "waiting", realm };
   const root = field.form || document;
-  if (field.form && new URL(field.form.action || location.href, location.href).origin !== location.origin) {
+  if (field.form &&
+      new URL(field.form.action || location.href, location.href).origin !== location.origin &&
+      !classviva) {
     return { state: "unsupported", realm };
   }
   const user = first(root, userSelector);

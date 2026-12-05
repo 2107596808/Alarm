@@ -369,6 +369,7 @@ final _chapterDate = RegExp(
 
 class StudyData {
   Timetable? timetable;
+  int nearDays = 1;
   final Map<String, Work> work = {};
   final Map<String, Work> catalog = {};
   final Map<Site, DateTime> synced = {};
@@ -575,7 +576,7 @@ class StudyData {
     final deadline = reminderDeadline(item, now);
     return deadline != null &&
         deadline.isAfter(now) &&
-        deadline.difference(now) <= const Duration(hours: 24);
+        deadline.difference(now) <= Duration(days: nearDays);
   }
 
   bool isExpired(Work item, DateTime now) =>
@@ -656,6 +657,7 @@ class StudyData {
 
   Map<String, dynamic> toJson() => {
     'timetable': timetable?.toJson(),
+    'nearDays': nearDays,
     'work': work.values.map((item) => item.toJson()).toList(),
     if (catalog.isNotEmpty)
       'catalog': catalog.values.map((item) => item.toJson()).toList(),
@@ -683,6 +685,9 @@ class StudyData {
     Map<String, Uri> chapterLinks = const {},
   }) {
     final model = StudyData();
+    if (data['nearDays'] case final int days when days >= 1 && days <= 7) {
+      model.nearDays = days;
+    }
     if (data['timetable'] case final Map<String, dynamic> schedule) {
       model.timetable = Timetable.fromJson(schedule);
     }
@@ -1240,6 +1245,14 @@ class StudyStore {
           : null,
     );
   }
+
+  Future<String?> modelDiscoveryCache() =>
+      _readSecret('${storageKeyPrefix}ai.model-discovery');
+
+  Future<void> saveModelDiscoveryCache(String? value) => _writeSecret(
+    '${storageKeyPrefix}ai.model-discovery',
+    value,
+  );
 
   Future<void> saveAi(AiSettings? settings) async {
     final key = '${storageKeyPrefix}ai.settings';

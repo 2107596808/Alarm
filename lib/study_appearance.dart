@@ -97,6 +97,11 @@ class AppearanceScope extends InheritedWidget {
       value.palette != oldWidget.value.palette;
 }
 
+Future<void> showAppearanceSettings(BuildContext context) => showDialog<void>(
+  context: context,
+  builder: (_) => const _AppearanceDialog(),
+);
+
 class AppearanceButton extends StatelessWidget {
   const AppearanceButton({super.key});
 
@@ -107,10 +112,7 @@ class AppearanceButton extends StatelessWidget {
     }
     return IconButton(
       tooltip: '外观与主题',
-      onPressed: () => showDialog<void>(
-        context: context,
-        builder: (_) => const _AppearanceDialog(),
-      ),
+      onPressed: () => showAppearanceSettings(context),
       icon: const Icon(Icons.palette_outlined),
     );
   }

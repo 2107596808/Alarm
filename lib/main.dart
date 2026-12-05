@@ -472,6 +472,96 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     await sync(site);
   }
 
+  Future<void> _changeNearDays(int days) async {
+    if (!mounted || !ready) return;
+    setState(() {
+      data.nearDays = days;
+      data.checkDeadlines(DateTime.now());
+    });
+    await persist();
+  }
+
+  Future<void> _showShelfFromSettings(Shelf target) async {
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    setState(() => shelf = target);
+  }
+
+  Future<void> _showHistoricalFromSettings() async {
+    final works = <String, Work>{};
+    for (final work in [...data.work.values, ...data.catalog.values]) {
+      if (!supportsAnswerBank(work.site) ||
+          work.url == null ||
+          !work.site.permits(work.url!) ||
+          !(work.full || work.state == WorkState.submitted) ||
+          (work.site == Site.chaoxing
+              ? chaoxingWorkQuizKey(work) == null
+              : unipusTargetTask(work.url!) == null)) {
+        continue;
+      }
+      works[work.key] = work;
+    }
+    if (works.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前没有可补录的已完成作业。')),
+        );
+      }
+      return;
+    }
+    Navigator.of(context).pop();
+    await Future<void>.delayed(Duration.zero);
+    if (mounted) await _openHistoricalAnswerBank(works.values.toList());
+  }
+
+  Future<void> _showSettings() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => SettingsPage(
+          ready: ready,
+          nearDays: data.nearDays,
+          courses: {
+            for (final site in Site.values) site: data.courseOptions(site),
+          },
+          selectedCourses: {
+            for (final site in Site.values) site: data.coursesFor(site),
+          },
+          onNearDaysChanged: _changeNearDays,
+          onCoursesChanged: _changeSelectedCourses,
+          onReminders: () async {
+            await editSystemReminders(context, _reminders);
+            await _refreshSystemReminders();
+          },
+          onTools: _showStudyTools,
+          onPlatforms: () => _showShelfFromSettings(Shelf.platforms),
+          onAi: () => _showShelfFromSettings(Shelf.ai),
+          onAppearance: () => showAppearanceSettings(context),
+          onUpdate: widget.updater == null ? null : () => _showUpdate(),
+          onProfiles: widget.profiles == null
+              ? null
+              : () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => StudyProfilesPage(
+                      profiles: widget.profiles!,
+                    ),
+                  ),
+                ),
+          onPlatformBackup: _showPlatformBackup,
+          onHistoricalBank: _showHistoricalFromSettings,
+          onDiagnostics: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => SyncDiagnosticsPage(
+                data: data,
+                records: Map.of(_syncRecords),
+                retry: sync,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> sync([Site? only, Work? target]) async {
     if (!mounted || !ready || _toolsOpen) return;
     final queue = only == null ? Site.values : [only];
@@ -1257,15 +1347,6 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                     synced: data.synced,
                                     running: running,
                                     ready: ready,
-                                    courses: {
-                                      for (final site in Site.values)
-                                        site: data.courseOptions(site),
-                                    },
-                                    selectedCourses: {
-                                      for (final site in Site.values)
-                                        site: data.coursesFor(site),
-                                    },
-                                    onCoursesChanged: _changeSelectedCourses,
                                     onOpen: openSite,
                                     onLogin: _showPlatformLogin,
                                     onSync: sync,
@@ -1388,6 +1469,11 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                   fontWeight: FontWeight.w800,
                 ),
               ),
+            ),
+            IconButton(
+              tooltip: '设置',
+              icon: const Icon(Icons.settings_outlined),
+              onPressed: _showSettings,
             ),
             const AppearanceButton(),
             if (widget.updater != null)

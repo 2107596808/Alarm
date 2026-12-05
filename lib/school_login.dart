@@ -314,7 +314,7 @@ class SchoolLogin {
       if (!site.permits(url)) {
         return const LoginResult(
           false,
-          '需要学校或第三方授权，请在应用内完成验证。',
+          '登录跳转需要在应用内完成，请继续等待页面完成认证。',
           verification: true,
         );
       }
@@ -378,13 +378,17 @@ class SchoolLogin {
         } else if (state == 'unsupported') {
           return const LoginResult(
             false,
-            '此登录方式需要在应用内完成验证。',
+            '当前登录页面需要在应用内完成验证。',
             verification: true,
           );
         }
       }
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
-    return const LoginResult(false, '自动登录等待超时，请在应用内检查登录状态。');
+    return const LoginResult(
+      false,
+      '自动登录等待超时，请在应用内检查登录状态。',
+      verification: true,
+    );
   }
 }

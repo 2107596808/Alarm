@@ -7,8 +7,40 @@ import 'package:study_alarm/main.dart';
 import 'package:study_alarm/study.dart';
 import 'package:study_alarm/study_appearance.dart';
 import 'package:study_alarm/study_ui.dart';
+import 'package:study_alarm/settings.dart';
 
 void main() {
+  testWidgets('统一设置页显示临期窗口和课程同步', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: studyTheme(),
+        home: SettingsPage(
+          ready: true,
+          nearDays: 1,
+          courses: {
+            Site.classviva: ['课程甲', '课程乙'],
+            Site.chaoxing: ['英语'],
+            Site.unipus: ['教材'],
+          },
+          selectedCourses: const {},
+          onNearDaysChanged: (_) async {},
+          onCoursesChanged: (_, _) async {},
+          onReminders: () async {},
+          onTools: () async {},
+        ),
+      ),
+    );
+    expect(find.text('设置'), findsOneWidget);
+    expect(find.text('临期显示窗口'), findsOneWidget);
+    expect(find.text('课程同步'), findsOneWidget);
+    expect(find.text('账号与平台'), findsOneWidget);
+    expect(find.byType(Panel), findsNWidgets(3));
+    expect(find.text('Classviva'), findsOneWidget);
+    expect(find.text('超星学习通'), findsOneWidget);
+    expect(find.text('U校园 AI 版'), findsOneWidget);
+    expect(find.text('同步全部课程 · 共 2 门'), findsOneWidget);
+  });
+
   test('外观偏好可覆盖保存和重新读取，损坏配置回退默认值', () async {
     final directory = await Directory.systemTemp.createTemp('appearance-test-');
     addTearDown(() => directory.delete(recursive: true));
