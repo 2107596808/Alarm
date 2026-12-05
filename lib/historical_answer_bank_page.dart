@@ -93,13 +93,9 @@ class _HistoricalAnswerBankPageState extends State<HistoricalAnswerBankPage> {
     setState(() => _checking = true);
     try {
       final records = _records.values.toList();
-      for (var start = 0; start < records.length; start += 24) {
-        final existing = await _bank.existing(
-          records.skip(start).take(24).toList(),
-        );
-        if (!mounted) return;
-        setState(() => _known.addAll(existing));
-      }
+      final existing = await _bank.existing(records);
+      if (!mounted) return;
+      setState(() => _known.addAll(existing));
       _checked = true;
       _message = null;
     } on AnswerBankProblem catch (problem) {
@@ -135,12 +131,9 @@ class _HistoricalAnswerBankPageState extends State<HistoricalAnswerBankPage> {
       _message = null;
     });
     try {
-      for (var start = 0; start < records.length; start += 24) {
-        final batch = records.skip(start).take(24).toList();
-        await _bank.sync(batch);
-        if (!mounted) return;
-        setState(() => _known.addAll(batch.map((record) => record.key)));
-      }
+      await _bank.sync(records);
+      if (!mounted) return;
+      setState(() => _known.addAll(records.map((record) => record.key)));
       _message = '补录完成，${records.length} 题已在共享题库中。';
     } on AnswerBankProblem catch (problem) {
       _message = '${problem.message} 可重试，已上传的记录不会覆盖。';

@@ -9,6 +9,8 @@ class AnswerBankFixture {
   final HttpServer server;
   final files = <String, String>{};
   int writes = 0;
+  int listRequests = 0;
+  int getRequests = 0;
   bool allowWrite = true;
   bool sawAuthorization = false;
 
@@ -26,6 +28,7 @@ class AnswerBankFixture {
     final path = request.uri.path;
     switch ((request.method, path)) {
       case ('POST', '/api/fs/list'):
+        listRequests++;
         response.write(
           jsonEncode({
             'code': 200,
@@ -37,6 +40,7 @@ class AnswerBankFixture {
           }),
         );
       case ('POST', '/api/fs/get'):
+        getRequests++;
         final input =
             jsonDecode(await utf8.decoder.bind(request).join()) as Map;
         final key = input['path'];

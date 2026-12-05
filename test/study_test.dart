@@ -38,6 +38,13 @@ Lesson lesson(String room) => Lesson(
 );
 
 void main() {
+  test('层级课程和教材任务都按基础课程筛选', () {
+    expect(courseSelectionKey('英语 · 第一章'), '英语');
+    expect(courseSelected({'英语'}, '英语 · 第一章'), isTrue);
+    expect(courseSelected({'英语教材'}, '英语教材 · Unit 2 · Task 1'), isTrue);
+    expect(courseSelected({'英语'}, '数学'), isFalse);
+  });
+
   test('平台课程选择持久化，并只更新选中的课程', () {
     final first = const Work(
       id: 'first',

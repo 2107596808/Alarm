@@ -463,6 +463,7 @@ class UnipusReader {
     DateTime now, {
     bool Function()? cancelled,
     Work? target,
+    Set<String> selectedCourses = const {},
   }) async {
     final created = Completer<InAppWebViewController>();
     final home = Uri.parse(Site.unipus.entry);
@@ -546,11 +547,16 @@ class UnipusReader {
               ),
             )
           : [targetBook];
+      final booksToRead = targetBook != null || selectedCourses.isEmpty
+          ? books
+          : books
+              .where((book) => courseSelected(selectedCourses, book.title))
+              .toList();
       final work = <Work>[];
       final catalog = <Work>[];
       final excluded = <String>{};
       var failures = 0;
-      for (final listed in books) {
+      for (final listed in booksToRead) {
         if (cancelled?.call() == true) break;
         try {
           final directory = listed.id.isEmpty

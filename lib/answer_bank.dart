@@ -527,8 +527,20 @@ class AnswerBank {
     );
   }
 
-  Future<void> sync(List<AnswerBankRecord> records) =>
-      _batch(records, (client, record) async {
+  Future<void> sync(List<AnswerBankRecord> records) async {
+    if (records.isEmpty) return;
+    final client = HttpClient()..connectionTimeout = _timeout;
+    try {
+      final listed = await _tryListCandidateKeys(client);
+      if (listed != null) {
+        await _batchWithClient(
+          client,
+          records.where((record) => !listed.contains(record.key)).toList(),
+          (record) => _request(client, 'PUT', record.key, body: record.toJson()),
+        );
+        return;
+      }
+      await _batchWithClient(client, records, (record) async {
         final existing = await _request(client, 'GET', record.key);
         if (existing is Map &&
             existing['version'] == 1 &&
@@ -541,21 +553,38 @@ class AnswerBank {
         }
         await _request(client, 'PUT', record.key, body: record.toJson());
       });
+    } finally {
+      client.close(force: true);
+    }
+  }
 
   Future<Set<String>> existing(List<AnswerBankRecord> records) async {
-    final keys = <String>{};
-    await _batch(records, (client, record) async {
-      final existing = await _request(client, 'GET', record.key);
-      if (existing is Map &&
-          existing['version'] == 1 &&
-          existing['key'] == record.key &&
-          existing['answers'] is List) {
-        keys.add(record.key);
-      } else if (existing != null) {
-        throw const AnswerBankProblem('题库已有记录格式有误，未覆盖。');
+    if (records.isEmpty) return {};
+    final client = HttpClient()..connectionTimeout = _timeout;
+    try {
+      final listed = await _tryListCandidateKeys(client);
+      if (listed != null) {
+        return {
+          for (final record in records)
+            if (listed.contains(record.key)) record.key,
+        };
       }
-    });
-    return keys;
+      final keys = <String>{};
+      await _batchWithClient(client, records, (record) async {
+        final value = await _request(client, 'GET', record.key);
+        if (value is Map &&
+            value['version'] == 1 &&
+            value['key'] == record.key &&
+            value['answers'] is List) {
+          keys.add(record.key);
+        } else if (value != null) {
+          throw const AnswerBankProblem('题库已有记录格式有误，未覆盖。');
+        }
+      });
+      return keys;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<void> _batch<T>(
@@ -565,20 +594,29 @@ class AnswerBank {
     if (items.isEmpty) return;
     final client = HttpClient()..connectionTimeout = _timeout;
     try {
-      await (() async {
-        await action(client, items.first);
-        for (var start = 1; start < items.length; start += 4) {
-          await Future.wait(
-            items.skip(start).take(4).map((item) => action(client, item)),
-          );
-        }
-      })().timeout(
-        const Duration(seconds: 40),
-        onTimeout: () => throw const AnswerBankProblem('访问题库超时，请稍后重试。'),
-      );
+      await _batchWithClient(client, items, (item) => action(client, item));
     } finally {
       client.close(force: true);
     }
+  }
+
+  Future<void> _batchWithClient<T>(
+    HttpClient client,
+    List<T> items,
+    Future<void> Function(T) action,
+  ) async {
+    if (items.isEmpty) return;
+    const concurrency = 8;
+    await (() async {
+      for (var start = 0; start < items.length; start += concurrency) {
+        await Future.wait(
+          items.skip(start).take(concurrency).map(action),
+        );
+      }
+    })().timeout(
+      const Duration(seconds: 40),
+      onTimeout: () => throw const AnswerBankProblem('访问题库超时，请稍后重试。'),
+    );
   }
 
   Future<List<Object?>> _fuzzyCandidates(HttpClient client) async {
@@ -596,42 +634,52 @@ class AnswerBank {
     return candidates;
   }
 
-  Future<List<String>> _listCandidateKeys(HttpClient client) async {
+  Future<List<String>> _listCandidateKeys(HttpClient client) async =>
+      await _tryListCandidateKeys(client) ?? [];
+
+  Future<List<String>?> _tryListCandidateKeys(HttpClient client) async {
     try {
-      final request = await client.postUrl(_site.resolve('/api/fs/list'));
-      request.followRedirects = false;
-      request.headers
-        ..set(HttpHeaders.cacheControlHeader, 'no-cache')
-        ..contentType = ContentType.json;
-      request.write(
-        jsonEncode({
-          'path': '${studyUpdateDirectory}answer-bank/v1',
-          'password': '',
-          'page': 1,
-          'per_page': 200,
-        }),
-      );
-      final response = await request.close();
-      if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
-        return [];
+      final keys = <String>[];
+      for (var page = 1; page <= 10; page++) {
+        final request = await client.postUrl(_site.resolve('/api/fs/list'));
+        request.followRedirects = false;
+        request.headers
+          ..set(HttpHeaders.cacheControlHeader, 'no-cache')
+          ..contentType = ContentType.json;
+        request.write(
+          jsonEncode({
+            'path': '${studyUpdateDirectory}answer-bank/v1',
+            'password': '',
+            'page': page,
+            'per_page': 200,
+          }),
+        );
+        final response = await request.close();
+        if (response.statusCode != HttpStatus.ok) {
+          await response.drain<void>();
+          return null;
+        }
+        final result = await _readJson(response);
+        if (result?['code'] != 200) return null;
+        final data = result?['data'];
+        final content = data is Map ? data['content'] ?? data['files'] : null;
+        if (content is! List) return null;
+        keys.addAll([
+          for (final item in content.whereType<Map>())
+            if (item['name'] is String &&
+                (item['name'] as String).endsWith('.json'))
+              (item['name'] as String).substring(
+                0,
+                (item['name'] as String).length - '.json'.length,
+              ),
+        ]);
+        if (content.length < 200) break;
+        final total = data is Map ? data['total'] : null;
+        if (total is int && keys.length >= total) break;
       }
-      final result = await _readJson(response);
-      if (result?['code'] != 200) return [];
-      final data = result?['data'];
-      final content = data is Map ? data['content'] ?? data['files'] : null;
-      if (content is! List) return [];
-      return [
-        for (final item in content.whereType<Map>())
-          if (item['name'] is String &&
-              (item['name'] as String).endsWith('.json'))
-            (item['name'] as String).substring(
-              0,
-              (item['name'] as String).length - '.json'.length,
-            ),
-      ];
+      return keys;
     } on Exception {
-      return [];
+      return null;
     }
   }
 

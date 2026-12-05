@@ -468,7 +468,11 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   Future<void> _changeSelectedCourses(Site site, Set<String> courses) async {
     if (!mounted || !ready) return;
     setState(() => data.setSelectedCourses(site, courses));
-    await store.save(data);
+    await persist();
+    if (inFlight.containsKey(site)) {
+      _queueRefresh(site, null);
+      return;
+    }
     await sync(site);
   }
 
@@ -694,10 +698,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     }
     final queue = refreshQueued[site];
     if (queue == null) return;
-    final next = queue.entries.firstWhere(
-      (entry) => entry.key != null,
-      orElse: () => queue.entries.first,
-    );
+    final next = queue.containsKey(null)
+        ? MapEntry<String?, Work?>(null, queue[null])
+        : queue.entries.first;
     queue.remove(next.key);
     if (queue.isEmpty) refreshQueued.remove(site);
     unawaited(sync(site, next.value));
@@ -726,13 +729,16 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     if (target != null) {
       updateScope = inScope;
     } else if (selectedCourses.isNotEmpty) {
-      updateScope = (item) => selectedCourses.contains(item.course);
+      updateScope = (item) => courseSelected(selectedCourses, item.course);
     }
     try {
       Future<SiteSync> read() => switch (site) {
         Site.gdut => syncGdut(client),
         Site.classviva when target != null => syncClassvivaQuiz(client, target),
-        Site.classviva => syncClassviva(client),
+        Site.classviva => syncClassviva(
+          client,
+          selectedCourses: target == null ? selectedCourses : const {},
+        ),
         Site.chaoxing when target != null => syncChaoxingChapter(
           client,
           target,
@@ -740,12 +746,13 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         Site.chaoxing => syncChaoxing(
           client,
           chapterPriority: _chapterPriority(now),
+          selectedCourses: target == null ? selectedCourses : const {},
           onWork: (works) {
             if (!mounted || run.cancelled) return;
             final visible = selectedCourses.isEmpty
                 ? works
                 : works
-                    .where((item) => selectedCourses.contains(item.course))
+                    .where((item) => courseSelected(selectedCourses, item.course))
                     .toList();
             chapterResults.addEntries(
               visible.map((item) => MapEntry(item.key, item)),
@@ -758,6 +765,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           now,
           cancelled: () => run.cancelled,
           target: target,
+          selectedCourses: target == null ? selectedCourses : const {},
         ),
       };
       SiteSync result;
@@ -783,16 +791,16 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       login!.authenticated(site);
       if (target == null && site != Site.gdut) {
         data.availableCourses[site] = {
-          ...result.courses,
+          ...result.courses.map(courseSelectionKey),
           for (final item in [...result.work, ...result.catalog])
-            if (item.course.trim().isNotEmpty) item.course.trim(),
+            if (item.course.trim().isNotEmpty) courseSelectionKey(item.course),
         };
         if (selectedCourses.isNotEmpty) {
           final visibleWork = result.work
-              .where((item) => selectedCourses.contains(item.course))
+              .where((item) => courseSelected(selectedCourses, item.course))
               .toList();
           final visibleCatalog = result.catalog
-              .where((item) => selectedCourses.contains(item.course))
+              .where((item) => courseSelected(selectedCourses, item.course))
               .toList();
           result = SiteSync(
             timetable: result.timetable,
@@ -814,7 +822,14 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                   item.site == site &&
                   (updateScope == null || updateScope(item)),
             );
-        final complete = result.failures == 0 && !emptyChapterResult;
+        final emptyDirectoryResult =
+            target == null &&
+            site != Site.gdut &&
+            result.courses.isEmpty &&
+            [...data.work.values, ...data.catalog.values]
+                .any((item) => item.site == site);
+        final complete =
+            result.failures == 0 && !emptyChapterResult && !emptyDirectoryResult;
         if (!complete) run.fail(SyncOutcome.partial);
         if (site == Site.gdut) {
           data.updateTimetable(result.timetable!, now);

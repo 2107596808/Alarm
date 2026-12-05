@@ -1,7 +1,7 @@
 # 学习台开发说明
 
 - 仓库 `I:/projects/Alarm` 是 Flutter 学习台，支持 Android 和 Windows x64。
-- `lib/` 是应用代码，`android/` 和 `windows/` 是原生宿主，`test/` 和 `integration_test/` 分别存放单元测试和集成测试。统一设置页从顶栏「设置」进入，当前包含临期显示窗口和课程同步选择。Classviva、超星学习通和 U 校园的课程选择及临期窗口保存在 `StudyData`，平台全量同步先读取原站课程目录，再按当前选择更新作业和 U 校园任务。
+- `lib/` 是应用代码，`android/` 和 `windows/` 是原生宿主，`test/` 和 `integration_test/` 分别存放单元测试和集成测试。统一设置页从顶栏「设置」进入，当前包含临期显示窗口和课程同步选择。Classviva、超星学习通和 U 校园的课程选择及临期窗口保存在 `StudyData`，平台同步先读取课程目录，再按基础课程选择键跳过未选课程的详情请求。超星章节和 U 校园目录任务的层级课程名统一按顶层课程匹配，课程变更在已有同步运行时会排队补做一次全量同步。
 - 构建产物统一收集到 `dist/`。Windows 发布包包含完整的 Release 目录内容。当前 Android APK 使用本机调试签名，覆盖升级需要沿用原签名。
 - 本机执行 Python 脚本走 `uv run python`。OpenList 发布凭据由环境变量或 `~/.trae-cn/secrets/openlist.env` 提供。
 
@@ -35,7 +35,7 @@
 
 - `assets/answer.js` 的超星题目收集会归一化多选、判断、填空、连线、单选和简答题型。未知题型按页面控件形态回退识别，并在 `status` 返回 `parsed`、`expected`、`skipped`、`skippedReasons` 和截断信息。当前题目收集上限为 120 题，同源 iframe 文档遍历上限为 32 个，超过时会显式记录原因。
 - `lib/school_browser.dart` 会把原站识别数量和未识别原因显示在统一作答状态中。连续两次结构性识别失败时暂停目录自动识别，切换页面或手动查看原站后可重试。
-- `lib/answer_bank.dart` 保留严格题目键匹配，并对带题干指纹的新记录提供高置信度模糊匹配。模糊匹配要求最高相似度至少 0.85 且领先第二候选至少 0.08，题库候选读取通过 OpenList `/api/fs/list` 限制在 200 条以内。
+- `lib/answer_bank.dart` 保留严格题目键匹配，并对带题干指纹的新记录提供高置信度模糊匹配。模糊匹配要求最高相似度至少 0.85 且领先第二候选至少 0.08，题库候选读取通过 OpenList `/api/fs/list` 分页读取，模糊匹配最多使用前 200 条候选；批量补录的已收录检查优先使用目录清单，减少逐题请求。
 
 ## OpenList 更新
 

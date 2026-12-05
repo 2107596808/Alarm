@@ -193,6 +193,12 @@ bool isLoginUrl(Site site, Uri url) => switch (site) {
         url.path.startsWith('/cas-auth/login'),
 };
 
+String courseSelectionKey(String course) =>
+    course.split(' · ').first.trim();
+
+bool courseSelected(Set<String> selected, String course) =>
+    selected.contains(course) || selected.contains(courseSelectionKey(course));
+
 class SiteSync {
   const SiteSync({
     this.timetable,
@@ -217,23 +223,39 @@ Future<List<T?>> readBatches<S, T>(
   Future<T> Function(S) action, {
   void Function(Object)? failed,
   void Function(List<T?>)? onBatch,
+  int concurrency = 4,
 }) async {
   final queue = items.toList();
-  final results = <T?>[];
-  for (var index = 0; index < queue.length; index += 3) {
-    final batch = await Future.wait(
-      queue.skip(index).take(3).map((item) async {
-        try {
-          return await action(item);
-        } catch (error) {
-          if (error is SiteProblem && error.login) rethrow;
-          failed?.call(error);
-          return null;
+  if (queue.isEmpty) return [];
+  final results = List<T?>.filled(queue.length, null);
+  var next = 0;
+  Object? fatal;
+  StackTrace? fatalStack;
+
+  Future<void> worker() async {
+    while (fatal == null) {
+      final index = next++;
+      if (index >= queue.length) return;
+      try {
+        final value = await action(queue[index]);
+        results[index] = value;
+        onBatch?.call([value]);
+      } catch (error, stack) {
+        if (error is SiteProblem && error.login) {
+          fatal ??= error;
+          fatalStack ??= stack;
+          return;
         }
-      }),
-    );
-    results.addAll(batch);
-    onBatch?.call(batch);
+        failed?.call(error);
+        onBatch?.call([null]);
+      }
+    }
+  }
+
+  final workers = concurrency.clamp(1, queue.length);
+  await Future.wait([for (var index = 0; index < workers; index++) worker()]);
+  if (fatal case final error?) {
+    Error.throwWithStackTrace(error, fatalStack ?? StackTrace.current);
   }
   return results;
 }
@@ -638,7 +660,10 @@ Future<Work> _readClassvivaQuiz(SiteHttp http, Work item) async {
   return parseClassvivaQuiz(page.document, item);
 }
 
-Future<SiteSync> syncClassviva(SiteHttp http) async {
+Future<SiteSync> syncClassviva(
+  SiteHttp http, {
+  Set<String> selectedCourses = const {},
+}) async {
   final dashboard = await http.fetch(Uri.https(classvivaHost, '/my/'));
   final document = dashboard.document;
   if (document.body?.id == 'page-login-index' ||
@@ -682,7 +707,12 @@ Future<SiteSync> syncClassviva(SiteHttp http) async {
       throw const SiteProblem('无法读取 Classviva 课程列表。');
     }
   }
-  final courseResults = await readBatches(courses.entries, (course) async {
+  final courseResults = await readBatches(
+    courses.entries.where(
+      (course) =>
+          selectedCourses.isEmpty || courseSelected(selectedCourses, course.value),
+    ),
+    (course) async {
     final page = await http.fetch(course.key, from: dashboard.url);
     final body = page.document.body;
     if (body?.id == 'page-login-index') {
@@ -719,7 +749,9 @@ Future<SiteSync> syncClassviva(SiteHttp http) async {
       );
     }
     return tasks.values;
-  }, failed: (_) => failures++);
+    },
+    failed: (_) => failures++,
+  );
   final tasks = {
     for (final item in courseResults.whereType<Iterable<Work>>().expand(
       (items) => items,

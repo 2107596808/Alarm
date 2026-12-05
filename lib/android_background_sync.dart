@@ -72,7 +72,7 @@ bool applyBackgroundResults(StudyData data, Object? payload, DateTime now) {
         final available = {
           ...(row['courses'] as List? ?? const []).whereType<String>(),
           for (final item in [...allItems, ...allCatalog])
-            if (item.course.trim().isNotEmpty) item.course.trim(),
+            if (item.course.trim().isNotEmpty) courseSelectionKey(item.course),
         };
         if (available.isNotEmpty) {
           data.availableCourses[site] = available;
@@ -80,14 +80,18 @@ bool applyBackgroundResults(StudyData data, Object? payload, DateTime now) {
         final selected = data.coursesFor(site);
         bool Function(Work)? scope;
         if (selected.isNotEmpty) {
-          scope = (item) => selected.contains(item.course);
+          scope = (item) => courseSelected(selected, item.course);
         }
         final items = selected.isEmpty
             ? allItems
-            : allItems.where((item) => selected.contains(item.course)).toList();
+            : allItems
+                .where((item) => courseSelected(selected, item.course))
+                .toList();
         final catalog = selected.isEmpty
             ? allCatalog
-            : allCatalog.where((item) => selected.contains(item.course)).toList();
+            : allCatalog
+                .where((item) => courseSelected(selected, item.course))
+                .toList();
         if (site == Site.chaoxing &&
             items.isEmpty &&
             data.work.values.any((item) => item.site == site)) {

@@ -1256,6 +1256,7 @@ class _StartupUnipusReader extends UnipusReader {
     DateTime now, {
     bool Function()? cancelled,
     Work? target,
+    Set<String> selectedCourses = const {},
   }) async {
     fixture.started.add(Site.unipus);
     if (fixture.onUnipusRefresh != null) {

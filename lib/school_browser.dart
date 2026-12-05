@@ -2424,16 +2424,13 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     if (confirmed != true || !mounted || busy) return;
     final upload = _beginAnswer(stage: _AnswerStage.bankUpload);
     try {
-      var existingCount = 0;
-      for (var start = 0; start < result.records.length; start += 24) {
-        final batch = result.records.skip(start).take(24).toList();
-        final existing = await _answerBank.existing(batch);
-        if (!mounted) return;
-        existingCount += existing.length;
-        await _answerBank.sync(
-          batch.where((record) => !existing.contains(record.key)).toList(),
-        );
-      }
+      final existing = await _answerBank.existing(result.records);
+      if (!mounted) return;
+      final pending = result.records
+          .where((record) => !existing.contains(record.key))
+          .toList();
+      await _answerBank.sync(pending);
+      final existingCount = existing.length;
       feedback(
         '已补录 ${result.records.length - existingCount} 题，跳过已收录 $existingCount 题。',
       );

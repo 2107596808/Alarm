@@ -383,10 +383,11 @@ class StudyData {
       notices.where((notice) => !read.contains(notice.id));
 
   List<String> courseOptions(Site site) => {
-    ...?availableCourses[site],
+    for (final course in availableCourses[site] ?? const <String>{})
+      if (course.trim().isNotEmpty) course.split(' · ').first.trim(),
     for (final item in [...work.values, ...catalog.values]
         .where((item) => item.site == site))
-      if (item.course.trim().isNotEmpty) item.course.trim(),
+      if (item.course.trim().isNotEmpty) item.course.split(' · ').first.trim(),
   }.toList()..sort();
 
   Set<String> coursesFor(Site site) => {...?selectedCourses[site]};

@@ -310,4 +310,28 @@ void main() {
     );
     expect(fixture.writes, 1);
   });
+
+  test('批量题库核对优先读取目录，避免逐题重复 GET', () async {
+    final fixture = await AnswerBankFixture.start();
+    addTearDown(fixture.close);
+    final bank = AnswerBank(site: fixture.site);
+    final records = [
+      for (var index = 0; index < 6; index++)
+        AnswerBankQuestion.read(Site.chaoxing, 'bulk', [
+          _blank(
+            id: 'bulk-$index',
+            prompt: 'Bulk question $index',
+            existing: 'answer $index',
+          ),
+        ]).single.submitted()!,
+    ];
+    await bank.sync([records.first]);
+    final listBefore = fixture.listRequests;
+    final getBefore = fixture.getRequests;
+    expect(await bank.existing(records), contains(records.first.key));
+    expect(fixture.listRequests, listBefore + 1);
+    expect(fixture.getRequests, getBefore);
+    await bank.sync(records);
+    expect(fixture.writes, records.length);
+  });
 }

@@ -79,6 +79,7 @@ Future<SiteSync> syncChaoxing(
   SiteHttp http, {
   Map<String, int> chapterPriority = const {},
   void Function(List<Work>)? onWork,
+  Set<String> selectedCourses = const {},
 }) async {
   final interaction = await http.fetch(
     Uri.https(chaoxingCourseHost, '/visit/interaction'),
@@ -133,12 +134,19 @@ Future<SiteSync> syncChaoxing(
   final allWork = <String, Work>{};
   final excludedWork = <String>{};
   var failures = 0;
-  final directories = await readBatches(courses.values, (course) async {
+  final directories = await readBatches(
+    courses.values.where(
+      (course) =>
+          selectedCourses.isEmpty || courseSelected(selectedCourses, course.title),
+    ),
+    (course) async {
     final chapters = await _chapters(http, course);
     return [
       for (final chapter in chapters) (chapter: chapter, course: course.title),
     ];
-  }, failed: (_) => failures++);
+    },
+    failed: (_) => failures++,
+  );
   final queue = directories.nonNulls.expand((list) => list).indexed.toList();
   int priority(_Chapter chapter) =>
       chapterPriority['${chapter.clazz}:${chapter.id}'] ?? 3;

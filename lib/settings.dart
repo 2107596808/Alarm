@@ -610,7 +610,7 @@ class PlatformsPage extends StatelessWidget {
             runSpacing: 4,
             children: [
               FilledButton.tonalIcon(
-                onPressed: ready ? () => onLogin(site) : null,
+                onPressed: ready && !reading ? () => onLogin(site) : null,
                 icon: const Icon(Icons.login_rounded, size: 17),
                 label: const Text('登录'),
               ),
