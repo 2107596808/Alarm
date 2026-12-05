@@ -151,8 +151,9 @@
     if (!/^\d{1,20}$/.test(attempt ?? '')) return null;
     const page = {key: `chaoxing:${quiz.quizKey}:${quiz.slot}`, attempt, quiz, answerBankScope: quiz.quizKey,
       title: text(panel.querySelector('.ceyan_name h3'), 180)};
+    const ownsChapterPopup = () => document.studyAlarmWorksheetSubmitDoc === doc;
     const popup = one(doc, '#workpop') ??
-      (request?.key && doc.studyAlarmWorksheetSubmit ? one(document, '#workpop') : null);
+      (request?.key && ownsChapterPopup() ? one(document, '#workpop') : null);
     const notice = text(popup?.querySelector('#popcontent'));
     const popupActions = {confirm: one(popup, '#popok'), cancel: one(popup, '#popno')};
     const previousToast = doc.studyAlarmWorksheetToast;
@@ -180,7 +181,10 @@
           actions: {confirm: one(confirm, 'a[onclick^="submitCheckTimes("]'),
             cancel: one(confirm, '#nextFocusButton, .btnGray_1[onclick^="hideWindow("]')}};
       }
-      if (failure) return {...page, phase: 'blocked', scope: toast, message: failure, rejected: true};
+      if (failure) {
+        if (ownsChapterPopup()) delete document.studyAlarmWorksheetSubmitDoc;
+        return {...page, phase: 'blocked', scope: toast, message: failure, rejected: true};
+      }
       if (notice) return {...page, phase: 'blocked', scope: popup, message: notice};
       const submit = post(form, doc, '/mooc-ans/work/addStudentWorkNewWeb') ||
           post(form, doc, '/mooc-ans/work/addStudentWorkNewWebV2')
@@ -469,9 +473,14 @@
     if (verify && (page.phase !== 'editor' || !verify(page.source))) return false;
     if (!Number.isSafeInteger(request.expiresAt) || Date.now() >= request.expiresAt) return false;
     if (site === 'chaoxing') {
+      if (request.action === 'submit') {
+        if (doc !== document && nodes(document, '#workpop').length) return false;
+        document.studyAlarmWorksheetSubmitDoc = doc;
+      } else if (request.action === 'cancel' && document.studyAlarmWorksheetSubmitDoc === doc) {
+        delete document.studyAlarmWorksheetSubmitDoc;
+      }
       const toast = one(doc, '#dialogToast');
       doc.studyAlarmWorksheetToast = {node: toast, message: text(toast)};
-      if (request.action === 'submit') doc.studyAlarmWorksheetSubmit = true;
     }
     actions[request.action].click();
     return true;

@@ -504,7 +504,7 @@
     while (block?.ownerDocument.location.pathname.startsWith(workModulePath)) {
       block = block.ownerDocument.defaultView.frameElement;
     }
-    if (!block) return {targets: [], nodes: [], instruction: '', references: [], previousQuiz: null};
+    if (!block) return {targets: [], nodes: [], instruction: '', references: [], trailingReferences: [], previousQuiz: null};
     while (block.parentElement && block.parentElement !== block.ownerDocument.body &&
            [...block.parentElement.children].every(child => child === block || child.matches('.ans-job-icon'))) {
       block = block.parentElement;
@@ -519,10 +519,24 @@
       }
       if (visible(sibling)) nearby.unshift(sibling);
     }
+    // A chapter can place the quiz's shared handout directly after its work attachment.
+    const trailingReferences = [];
+    if (/\/knowledge\/cards\/?$/.test(block.ownerDocument.location.pathname)) {
+      for (let sibling = block.nextElementSibling, count = 0; sibling && count < 16;
+           sibling = sibling.nextElementSibling, count++) {
+        if (!visible(sibling)) continue;
+        const boundary = `${workFrames}, h1, h2, h3, hr`;
+        if (sibling.matches(boundary) || sibling.querySelector(boundary)) break;
+        const references = chapterDocuments([sibling]);
+        if (!references.length && (sibling.textContent.trim() ||
+            sibling.matches(figures) || sibling.querySelector(figures) || sibling.querySelector('iframe'))) break;
+        trailingReferences.push(...references);
+      }
+    }
     const targets = [...new Map(nearby.flatMap(node => questionClipTargets(node))
       .map(target => [clipIdentity(target.clip), target])).values()].slice(0, 8);
     return {targets, nodes: nearby, instruction: nearby.map(node => node.textContent).join(' '),
-      references: chapterDocuments(nearby), previousQuiz};
+      references: chapterDocuments(nearby), trailingReferences, previousQuiz};
   }
 
   function precedingQuizTable(block) {
@@ -2097,7 +2111,8 @@
         const panel = doc.querySelector('#RightCon');
         const material = chapterMaterials(doc);
         scopes.push({
-          root: panel, extra: material.nodes, references: material.references,
+          root: panel, extra: material.nodes,
+          references: [...material.references, ...material.trailingReferences],
           title: textOf(panel.querySelector('.ceyan_name h3')),
           questions: chaoxingQuestions(panel)
         });
@@ -2932,7 +2947,11 @@
         const targets = useChapterMedia ? [...material.targets] : localTargets;
         const nearby = formMaterial(form, reading?.parent ?? question);
         const extra = [...new Set([...passage, ...nearby, ...(useChapterMaterial ? materialBlocks(material.nodes) : [])])];
-        const references = [...chapterDocuments([stem, ...passage, ...nearby]), ...(useChapterMaterial ? material.references : [])];
+        const references = [
+          ...chapterDocuments([stem, ...passage, ...nearby]),
+          ...(useChapterMaterial ? material.references : []),
+          ...material.trailingReferences
+        ];
         let missingReferencedTable = false;
         if (usesAboveTable && ![stem, ...extra].some(node =>
           node.matches('table') && visible(node) || [...node.querySelectorAll('table')].some(visible))) {

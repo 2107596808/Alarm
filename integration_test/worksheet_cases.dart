@@ -14,6 +14,7 @@ import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/school_session.dart';
 import 'package:study_alarm/study.dart';
 import 'package:study_alarm/worksheet.dart';
+import 'package:study_alarm/worksheet_flow.dart';
 
 import '../test/answer_bank_fixture.dart';
 import 'answer_webview_cases.dart'
@@ -722,6 +723,15 @@ void registerWorksheetTests() {
       final other = review.replace(
         queryParameters: {...parameters, 'workAnswerId': '99'},
       );
+      final sibling = work.replace(
+        queryParameters: {
+          ...parameters,
+          'oldWorkId': '8',
+          'workId': '9',
+          'workAnswerId': '10',
+          'jobid': '11',
+        },
+      );
       final retry = work.replace(
         queryParameters: {...parameters, 'workAnswerId': '13'},
       );
@@ -798,7 +808,19 @@ void registerWorksheetTests() {
           ''' : ''}
           <iframe src="${nested ? wrapper : work}" style="height:450px;width:98%"></iframe>
           <iframe src="$other" style="height:110px;width:98%"></iframe>
+          ${topPopup ? '<iframe src="$sibling" style="height:110px;width:98%"></iframe>' : ''}
         ''',
+          if (topPopup)
+            sibling:
+                '''
+              $editor
+              <script>
+                function btnBlueSubmit() {
+                  top.workPop('确认提交另一份测验？', '确定', '取消',
+                    () => top.siblingSubmitted = true);
+                }
+              </script>
+            ''',
           if (nested)
             wrapper:
                 '<iframe src="$work" style="height:390px;width:98%"></iframe>',
@@ -878,6 +900,37 @@ void registerWorksheetTests() {
           retry: editor,
         },
       );
+      WorksheetFlowPage? siblingPage;
+      Future<Object?> readSibling({WorksheetAction? action}) async {
+        final answer = await rootBundle.loadString('assets/answer.js');
+        final worksheet = await rootBundle.loadString(
+          'assets/worksheet_flow.js',
+        );
+        final parameters = jsonEncode({
+          'site': 'chaoxing',
+          'operation': 'worksheetFlow',
+          'targetQuizKey': '1:2:3:8',
+          'flow': {
+            ...?siblingPage?.toRequest(action: action),
+            if (action != null)
+              'expiresAt': DateTime.now().millisecondsSinceEpoch + 5000,
+          },
+        });
+        return _read(browser, '($answer)($parameters, undefined, $worksheet)');
+      }
+
+      if (topPopup) {
+        await _until(tester, () async {
+          siblingPage = WorksheetFlowPage.fromWeb(await readSibling());
+          return siblingPage?.supports(WorksheetAction.submit) == true;
+        }, '同页另一份测验有独立提交入口');
+        expect(await readSibling(action: WorksheetAction.submit), isTrue);
+        expect(
+          WorksheetFlowPage.fromWeb(await readSibling())?.phase,
+          WorksheetPhase.confirm,
+        );
+        await _read(browser, 'document.querySelector("#popno").click()');
+      }
       await _startWorksheet(tester);
       final field = find.byType(TextFormField);
       Future<void> submit() async {
@@ -898,6 +951,21 @@ void registerWorksheetTests() {
       }
       await tester.enterText(field.first, 'my answer');
       await submit();
+      if (topPopup) {
+        await _until(
+          tester,
+          () => find.text('确认平台提示并提交').evaluate().isNotEmpty,
+          '当前测验打开外层确认框',
+        );
+        expect(
+          WorksheetFlowPage.fromWeb(await readSibling())?.phase,
+          WorksheetPhase.editor,
+        );
+        expect(
+          await _read(browser, 'window.siblingSubmitted ?? false'),
+          isFalse,
+        );
+      }
       await _press(tester, '取消提交');
       await _until(tester, () => field.evaluate().isNotEmpty, '取消后返回作答');
       expect(find.text('my answer'), findsOneWidget);
@@ -2180,7 +2248,8 @@ void registerWorksheetTests() {
       await tapButton('在统一页播放');
       await _until(
         tester,
-        () async => await _read(
+        () async =>
+            await _read(
               browser,
               'document.querySelector("#card").contentDocument.documentElement.hasAttribute("data-study-alarm-chapter-video")',
             ) ==

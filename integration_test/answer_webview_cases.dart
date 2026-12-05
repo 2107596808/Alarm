@@ -982,6 +982,7 @@ void registerAnswerWebViewTests() {
     final chapter = Uri.https(host, '/mycourse/studentstudy');
     final card = Uri.https(host, '/knowledge/cards');
     final quiz = Uri.https(host, '/mooc-ans/work/doHomeWorkNew');
+    final workModule = Uri.https(host, '/ananas/modules/work/index.html');
     final viewer = Uri.https(host, '/ananas/modules/pdf/index.html');
     final screen = Uri.https('mooc12.chaoxing.com', '/mooc-ans/screen/file');
     final player = Uri.https(
@@ -1021,14 +1022,21 @@ void registerAnswerWebViewTests() {
         </div>
         <a href="$worksheet">Worksheet.txt</a>
         <div class="ans-attach-ct">
+          <div class="ans-job-icon"></div>
+          <iframe class="ans-work-module" style="width:96%;height:340px"
+            src="$workModule"></iframe>
+        </div>
+        <p><br></p>
+        <div class="ans-attach-ct">
           <iframe class="ans-attach-online insertdoc-online-pdf"
             objectid="fixture-doc" src="$viewer"></iframe>
         </div>
+        <h3>下一节</h3>
         <div class="ans-attach-ct">
-          <div class="ans-job-icon"></div>
-          <iframe class="ans-work-module" style="width:96%;height:340px"
-            src="$quiz"></iframe>
+          <iframe objectid="next-section-doc" src="$anotherViewer"></iframe>
         </div>''',
+      workModule:
+          '<iframe id="frame_content" src="$quiz" style="width:96%;height:300px"></iframe>',
       player: '<audio controls preload="none"><source src="$sound"></audio>',
       viewer:
           '<div id="docContainer"><iframe id="panView" src="$screen"></iframe></div>',
@@ -1129,7 +1137,7 @@ void registerAnswerWebViewTests() {
             clips.length == 1 &&
             (clips.single['sources'] as List).contains('$sound');
       },
-      '题图、配套文档图片与独立音频均已读取',
+      '题图、测验前后的两份配套文档图片与独立音频均已读取',
       diagnostic: () async =>
           '$loadedPaths，采集结果 ${fields?.firstOrNull}，探测错误 $probeError',
     );
