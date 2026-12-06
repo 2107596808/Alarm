@@ -32,7 +32,7 @@ jobs:
       - run: npm test
       - run: flutter test --no-pub integration_test/app_update_native_test.dart -d windows
       - name: Check synchronization can restart after a timeout
-        run: flutter test --no-pub integration_test/study_app_test.dart -d windows --plain-name '平台同步总超时保留快照，可重试且拒绝迟到结果'
+        run: flutter test --no-pub integration_test/study_app_test.dart -d windows --dart-define=ALARM_NATIVE_SUITE=startup --plain-name '平台同步总超时保留快照，可重试且拒绝迟到结果'
       - run: flutter build windows --release --no-pub
       - name: Verify Windows release layout and version
         shell: pwsh
