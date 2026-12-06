@@ -67,6 +67,40 @@ class WorksheetDraft {
   bool sameQuestion(WorksheetDraft other) =>
       matches(other.blank) && blank.maxLength == other.blank.maxLength;
 
+  bool sameStableSource(WorksheetDraft other) {
+    if (instance != other.instance ||
+        blank.kind != other.blank.kind ||
+        sequence != other.sequence ||
+        blank.number != other.blank.number ||
+        blank.total != other.blank.total ||
+        blank.maxLength != other.blank.maxLength ||
+        blank.isChoice != other.blank.isChoice ||
+        !setEquals(
+          blank.options.map((option) => option.key).toSet(),
+          other.blank.options.map((option) => option.key).toSet(),
+        )) {
+      return false;
+    }
+    final sameIdentity =
+        blank.questionId.isNotEmpty &&
+            other.blank.questionId.isNotEmpty &&
+            blank.questionId == other.blank.questionId ||
+        blank.questionSignature.isNotEmpty &&
+            other.blank.questionSignature.isNotEmpty &&
+            blank.questionSignature == other.blank.questionSignature ||
+        blank.questionStemSignature.isNotEmpty &&
+            other.blank.questionStemSignature.isNotEmpty &&
+            blank.questionStemSignature == other.blank.questionStemSignature;
+    return sameIdentity || blank.id == other.blank.id;
+  }
+
+  bool sameOriginalAnswer(WorksheetDraft other) {
+    if (blank.isChoice) {
+      return setEquals(_originalSelection, other._originalSelection);
+    }
+    return _originalText == other._originalText;
+  }
+
   bool sameStructure(WorksheetDraft other) =>
       blank.questionKey == other.blank.questionKey &&
       blank.prompt == other.blank.prompt &&
@@ -127,6 +161,9 @@ class WorksheetDraft {
     'id': blank.id,
     'prompt': blank.prompt,
     'mediaKey': blank.mediaKey,
+    'questionId': blank.questionId,
+    'questionSignature': blank.questionSignature,
+    'questionStemSignature': blank.questionStemSignature,
     'worksheetInstance': instance,
     'worksheetContentKey': ?_worksheetContentKey,
     if (blank.isChoice) ...{
@@ -144,6 +181,9 @@ class WorksheetDraft {
     'id': blank.id,
     'prompt': blank.prompt,
     'mediaKey': blank.mediaKey,
+    'questionId': blank.questionId,
+    'questionSignature': blank.questionSignature,
+    'questionStemSignature': blank.questionStemSignature,
     'worksheetInstance': instance,
     'worksheetContentKey': ?_worksheetContentKey,
     if (blank.isChoice) ...{

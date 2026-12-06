@@ -4549,10 +4549,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       return found;
     }
 
+    var removed = 0;
     for (final current in live) {
       var index = uniqueIndex((draft) => draft.sameSource(current));
       if (index < 0) {
-        index = uniqueIndex((draft) => draft.sameStructure(current));
+        index = uniqueIndex((draft) => draft.sameStableSource(current));
       }
       if (index < 0) {
         reconciled.add(current);
@@ -4563,10 +4564,14 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         reconciled.add(draft);
         continue;
       }
-      if (draft.changed) current.resume(draft);
+      if (draft.changed && draft.sameOriginalAnswer(current)) {
+        current.resume(draft);
+      } else if (draft.changed) {
+        removed++;
+      }
       reconciled.add(current);
     }
-    final removed = previous.where((draft) => draft.changed).length;
+    removed += previous.where((draft) => draft.changed).length;
     if (!listEquals(sheet.drafts, reconciled)) sheet.drafts = reconciled;
     if (removed > 0) {
       sheet.status = '$removed 项草稿已不在当前题页，请重新核对。';

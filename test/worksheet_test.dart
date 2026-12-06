@@ -75,6 +75,49 @@ void main() {
     );
   });
 
+  test('材料指纹变化时仍按稳定题目身份保留草稿', () {
+    Blank blank({required String prompt, required String media}) => Blank(
+      'question:311',
+      '第 1 题',
+      prompt,
+      1,
+      1,
+      mediaKey: media,
+      questionId: '311',
+      questionSignature: 'question-signature',
+      questionStemSignature: 'stem-signature',
+      kind: 'single',
+      options: const [
+        ChoiceOption('a', 'A person', label: 'A'),
+        ChoiceOption('b', 'An object', label: 'B'),
+      ],
+    );
+    final original = WorksheetDraft(
+      blank(prompt: 'What does Lara refer to?\n配套文档 1', media: 'before'),
+      {
+        'worksheetInstance': 'attempt',
+        'selection': <String>[],
+        'initialOnly': false,
+        'worksheetContentKey': 'before-material',
+      },
+    );
+    final current = WorksheetDraft(
+      blank(prompt: 'What does Lara refer to?\n配套文档 2', media: 'after'),
+      {
+        'worksheetInstance': 'attempt',
+        'selection': <String>[],
+        'initialOnly': false,
+        'worksheetContentKey': 'after-material',
+      },
+    );
+
+    expect(original.sameSource(current), isFalse);
+    expect(original.sameStableSource(current), isTrue);
+    expect(original.sameOriginalAnswer(current), isTrue);
+    original.selection = {'a'};
+    expect(original.changed, isTrue);
+  });
+
   testWidgets('统一作答随窗宽切换导航，切题和缩放保留草稿', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1100, 720);

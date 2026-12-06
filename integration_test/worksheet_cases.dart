@@ -1997,6 +1997,20 @@ void registerWorksheetTests() {
     expect(live, hasLength(6));
     expect((live.first as Map)['mediaKey'], isNot(drafts.first.blank.mediaKey));
 
+    await tester.tap(find.byTooltip('返回原站'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('返回统一作答'));
+    await _until(
+      tester,
+      () => find.byType(WorksheetView).evaluate().isNotEmpty,
+      '材料更新后重新打开统一作答',
+    );
+    final reopened = tester.widget<WorksheetView>(find.byType(WorksheetView));
+    expect(
+      reopened.drafts.every((draft) => draft.selection.isNotEmpty),
+      isTrue,
+    );
+
     await _press(tester, '提交作答');
     await _press(tester, '确认提交');
     await _until(

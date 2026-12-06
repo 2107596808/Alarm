@@ -3291,12 +3291,31 @@
       answer.value.length <= field.maxLength && field.editor.read() === answer.previousValue;
   }
 
-  function matchesWorksheet(field, answer) {
-    if (answer?.id !== field.id || !field.worksheetActive?.() ||
+  function sameStableWorksheet(field, answer) {
+    if (answer?.id !== field.id ||
+        !field.worksheetActive?.() ||
         field.worksheetInstance !== answer.worksheetInstance) return false;
+    for (const name of ['questionId', 'questionSignature', 'questionStemSignature']) {
+      if (field[name] && answer[name] && field[name] !== answer[name]) return false;
+    }
+    return true;
+  }
+
+  function matchesWorksheet(field, answer) {
+    if (!sameStableWorksheet(field, answer)) return false;
     if (field.worksheetContent || answer.worksheetContentKey) {
-      return !!field.worksheetContent &&
-        JSON.stringify(field.worksheetContent) === answer.worksheetContentKey;
+      if (field.worksheetContent &&
+          JSON.stringify(field.worksheetContent) === answer.worksheetContentKey) {
+        return true;
+      }
+      return Boolean(
+        (field.questionId && answer.questionId &&
+            field.questionId === answer.questionId) ||
+        (field.questionSignature && answer.questionSignature &&
+            field.questionSignature === answer.questionSignature) ||
+        (field.questionStemSignature && answer.questionStemSignature &&
+            field.questionStemSignature === answer.questionStemSignature),
+      );
     }
     return sameField(field, answer);
   }
