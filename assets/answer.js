@@ -656,12 +656,20 @@
         optionImage: optionImageNodes.has(image)
       };
     });
+    const directFiles = linkedDocuments([...nodes, ...extra]);
     const files = [...new Map([
-      ...linkedDocuments([...nodes, ...extra]), ...references.flatMap(reference => reference.files)
+      ...directFiles, ...references.flatMap(reference => reference.files)
     ].map(file => [file.source, file])).values()].slice(0, 8);
     const documentPages = [];
     const prompt = questionText(fields, nodes, images, clips.length > 0, optionRows);
     const context = questionText([], extra, images, false, optionRows);
+    const clipKeys = clips.map(clip => fingerprint(clipIdentity(clip)));
+    // A PDF viewer can add preview pages or a download link while the worksheet is open.
+    const worksheetContent = worksheet && site === 'chaoxing' && references.length
+      ? [prompt, context, media.map(image => image.key), clipKeys,
+          directFiles.map(file => file.source), references.map(reference => reference.identity),
+          options.map(option => option.key).sort()]
+      : undefined;
     const pageLabels = references.flatMap((reference, ordinal) => {
       const pages = reference.pages.length ? reference.pages : reference.files.length ? [] : [''];
       return pages.map((source, index) => {
@@ -678,7 +686,8 @@
       prompt: [prompt, context && `题组配套材料：${context}`, ...pageLabels].filter(Boolean).join('\n'),
       group, images, documentPages, media, clips, files,
       ...(worksheet ? {bankIdentity: bankQuestionIdentity(fields, nodes, extra, optionRows, clips, files, references)} : {}),
-      mediaKey: [...media.map(({key}) => key), ...clips.map(clip => fingerprint(clipIdentity(clip))),
+      worksheetContent,
+      mediaKey: [...media.map(({key}) => key), ...clipKeys,
         ...files.map(file => fingerprint(file.source))].join('|')
     };
   }
@@ -2766,9 +2775,10 @@
 
   function serializeWorksheetField(row) {
     const {editor, images, documentPages, choice, targets, worksheetActive,
-      targetContext, project, ...field} = row;
+      targetContext, project, worksheetContent, ...field} = row;
     return {
       ...field,
+      ...(worksheetContent ? {worksheetContentKey: JSON.stringify(worksheetContent)} : {}),
       ...(worksheet && choice ? {
         selection: currentSelection(row),
         initialOnly: editor.mode === 'bank' || editor.mode === 'sequence' && !editor.reorder,
@@ -2985,6 +2995,7 @@
             recordSkipped('matching-prompt-too-long', {question, trail, index, detail: prompt.length});
             return;
           }
+          details.worksheetContent?.push(items);
           const options = choiceItems(matching.candidates, details.images, details.media);
           matching.choices.forEach((row, ordinal) => {
             if (row) projected.push({
@@ -3006,6 +3017,7 @@
           const emphasis = readingEmphasis(passage);
           if (emphasis.length) {
             details.prompt += `\n原文标注的词语：${emphasis.join('；')}`;
+            details.worksheetContent?.push(emphasis);
             if (details.bankIdentity) details.bankIdentity = JSON.stringify([details.bankIdentity, emphasis]);
           }
         }
@@ -3029,7 +3041,10 @@
         }
         const appendedBlankMarkers = !essay && (stem !== question || alternateStem?.length || readingNodes.length) && Boolean(details.prompt);
         if (appendedBlankMarkers) {
-          details.prompt += `\n${(review ? historicalText : fields).map((_, fieldIndex) => `【第 ${fieldIndex + 1} 空】`).join(" ")}`;
+          const blanks = review ? historicalText : fields;
+          const markers = blanks.map((_, index) => `【第 ${index + 1} 空】`);
+          details.prompt += `\n${markers.join(' ')}`;
+          details.worksheetContent?.push(blanks.length);
         }
         if (review) {
           if (!appendedBlankMarkers) return;
@@ -3277,8 +3292,13 @@
   }
 
   function matchesWorksheet(field, answer) {
-    return sameField(field, answer) && field.worksheetActive?.() &&
-      field.worksheetInstance === answer.worksheetInstance;
+    if (answer?.id !== field.id || !field.worksheetActive?.() ||
+        field.worksheetInstance !== answer.worksheetInstance) return false;
+    if (field.worksheetContent || answer.worksheetContentKey) {
+      return !!field.worksheetContent &&
+        JSON.stringify(field.worksheetContent) === answer.worksheetContentKey;
+    }
+    return sameField(field, answer);
   }
 
   if (operation === 'worksheetFlow' && Array.isArray(answers) && typeof worksheetFlow === 'function') {

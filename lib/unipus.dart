@@ -550,8 +550,8 @@ class UnipusReader {
       final booksToRead = targetBook != null || selectedCourses.isEmpty
           ? books
           : books
-              .where((book) => courseSelected(selectedCourses, book.title))
-              .toList();
+                .where((book) => courseSelected(selectedCourses, book.title))
+                .toList();
       final work = <Work>[];
       final catalog = <Work>[];
       final excluded = <String>{};

@@ -85,13 +85,13 @@ bool applyBackgroundResults(StudyData data, Object? payload, DateTime now) {
         final items = selected.isEmpty
             ? allItems
             : allItems
-                .where((item) => courseSelected(selected, item.course))
-                .toList();
+                  .where((item) => courseSelected(selected, item.course))
+                  .toList();
         final catalog = selected.isEmpty
             ? allCatalog
             : allCatalog
-                .where((item) => courseSelected(selected, item.course))
-                .toList();
+                  .where((item) => courseSelected(selected, item.course))
+                  .toList();
         if (site == Site.chaoxing &&
             items.isEmpty &&
             data.work.values.any((item) => item.site == site)) {

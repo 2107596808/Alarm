@@ -507,9 +507,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     }
     if (works.isEmpty) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('当前没有可补录的已完成作业。')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('当前没有可补录的已完成作业。')));
       }
       return;
     }
@@ -545,9 +544,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
               ? null
               : () => Navigator.of(context).push<void>(
                   MaterialPageRoute(
-                    builder: (_) => StudyProfilesPage(
-                      profiles: widget.profiles!,
-                    ),
+                    builder: (_) =>
+                        StudyProfilesPage(profiles: widget.profiles!),
                   ),
                 ),
           onPlatformBackup: _showPlatformBackup,
@@ -752,8 +750,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             final visible = selectedCourses.isEmpty
                 ? works
                 : works
-                    .where((item) => courseSelected(selectedCourses, item.course))
-                    .toList();
+                      .where(
+                        (item) => courseSelected(selectedCourses, item.course),
+                      )
+                      .toList();
             chapterResults.addEntries(
               visible.map((item) => MapEntry(item.key, item)),
             );
@@ -826,10 +826,14 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             target == null &&
             site != Site.gdut &&
             result.courses.isEmpty &&
-            [...data.work.values, ...data.catalog.values]
-                .any((item) => item.site == site);
+            [
+              ...data.work.values,
+              ...data.catalog.values,
+            ].any((item) => item.site == site);
         final complete =
-            result.failures == 0 && !emptyChapterResult && !emptyDirectoryResult;
+            result.failures == 0 &&
+            !emptyChapterResult &&
+            !emptyDirectoryResult;
         if (!complete) run.fail(SyncOutcome.partial);
         if (site == Site.gdut) {
           data.updateTimetable(result.timetable!, now);

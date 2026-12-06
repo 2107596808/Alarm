@@ -422,11 +422,14 @@
     }
     if (!status.oral && !nodes(doc, `.question-abs-question, ${unipusParts}`).length) return null;
     const courseControls = '.question-common-course-page > a.btn';
-    const action = (pattern, selector) => one(doc, selector, node =>
-      !node.closest('.ant-modal, .ant-popover, .footer-view') && matches(pattern, label(node)));
-    const submit = /^(?:提交\s*(?:作答|答案|练习)?|submit(?:\s+answers?)?)$/i;
+    const actionMatches = pattern => node =>
+      !node.closest('.ant-modal, .ant-popover, .footer-view') && matches(pattern, label(node));
+    const action = (pattern, selector) => one(doc, selector, actionMatches(pattern));
+    const submit = actionMatches(/^(?:提交\s*(?:作答|答案|练习)?|submit(?:\s+answers?)?)$/i);
+    const courseSubmits = nodes(doc, courseControls).filter(submit);
     const actions = {
-      submit: action(submit, courseControls) ?? action(submit, button),
+      submit: courseSubmits.length === 0 ? one(doc, button, submit) :
+        courseSubmits.length === 1 ? courseSubmits[0] : null,
       next: action(/^(?:下一[题页]|next(?:\s+(?:question|page))?)$/i, `${courseControls}, ${button}`),
       previous: action(/^(?:上一[题页]|previous(?:\s+(?:question|page))?)$/i, `${courseControls}, ${button}`),
       step: one(doc, '.btn-view > button.submit-btn', node => /^(?:确定|确认|OK)$/i.test(label(node)))

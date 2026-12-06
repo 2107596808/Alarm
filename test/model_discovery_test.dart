@@ -10,11 +10,7 @@ void main() {
           'id': 'vision-reasoning',
           'name': 'Vision Reasoning',
           'input_modalities': ['text', 'image'],
-          'supported_parameters': [
-            'tools',
-            'reasoning',
-            'structured_outputs',
-          ],
+          'supported_parameters': ['tools', 'reasoning', 'structured_outputs'],
           'context_length': 128000,
           'max_output_tokens': 8192,
         },
@@ -22,7 +18,10 @@ void main() {
       ],
     });
 
-    expect(models.map((model) => model.id), ['plain-model', 'vision-reasoning']);
+    expect(models.map((model) => model.id), [
+      'plain-model',
+      'vision-reasoning',
+    ]);
     expect(models.first.capabilities.vision, CapabilitySupport.unknown);
     final rich = models.last.capabilities;
     expect(rich.vision, CapabilitySupport.supported);
@@ -39,10 +38,7 @@ void main() {
         {
           'key': 'qwen-local',
           'name': 'Qwen Local',
-          'capabilities': {
-            'vision': true,
-            'trained_for_tool_use': true,
-          },
+          'capabilities': {'vision': true, 'trained_for_tool_use': true},
         },
       ],
     });
@@ -55,24 +51,21 @@ void main() {
   });
 
   test('解析 models.dev 模型资料', () {
-    final models = parseDiscoveredModels(
-      {
-        'data': [
-          {
-            'id': 'provider/model',
-            'name': 'Provider Model',
-            'reasoning': true,
-            'tool_call': true,
-            'structured_output': true,
-            'modalities': {
-              'input': ['text', 'image', 'audio'],
-            },
-            'limit': {'context': 65536, 'output': 8192},
+    final models = parseDiscoveredModels({
+      'data': [
+        {
+          'id': 'provider/model',
+          'name': 'Provider Model',
+          'reasoning': true,
+          'tool_call': true,
+          'structured_output': true,
+          'modalities': {
+            'input': ['text', 'image', 'audio'],
           },
-        ],
-      },
-      source: CapabilitySource.modelsDevCatalog,
-    );
+          'limit': {'context': 65536, 'output': 8192},
+        },
+      ],
+    }, source: CapabilitySource.modelsDevCatalog);
     final model = models.single;
     expect(model.capabilities.vision, CapabilitySupport.supported);
     expect(model.capabilities.audioInput, CapabilitySupport.supported);
@@ -120,14 +113,24 @@ void main() {
     );
     final restored = ModelDiscoverySnapshot.fromJson(snapshot.toJson());
     expect(restored.baseUrl, snapshot.baseUrl);
-    expect(restored.models.single.capabilities.vision, CapabilitySupport.supported);
+    expect(
+      restored.models.single.capabilities.vision,
+      CapabilitySupport.supported,
+    );
     expect(restored.models.single.capabilities.contextLength, 32768);
     expect(restored.models.single.capabilities.supportedParameters, {'tools'});
   });
 
   test('忽略无模型或无效模型行', () {
     expect(parseDiscoveredModels({'data': []}), isEmpty);
-    expect(parseDiscoveredModels({'data': [{'name': 'missing-id'}]}), isEmpty);
+    expect(
+      parseDiscoveredModels({
+        'data': [
+          {'name': 'missing-id'},
+        ],
+      }),
+      isEmpty,
+    );
     expect(parseDiscoveredModels(null), isEmpty);
   });
 }

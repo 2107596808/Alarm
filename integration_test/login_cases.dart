@@ -244,6 +244,9 @@ void registerLoginTests() {
     await store.open();
     final session = await SchoolSession.open(profile, store: store);
     final landings = <Site, int>{};
+    var schoolButtonVisible = true;
+    var startsInSchoolLogin = false;
+    var schoolLogins = 0;
     final login = SchoolLogin(
       store,
       session: session,
@@ -292,13 +295,23 @@ void registerLoginTests() {
           ''');
         }
         if (url.toString() == Site.classviva.entry) {
-          return _page('<script>location.href="/login/index.php"</script>');
+          final destination = startsInSchoolLogin
+              ? 'https://sso.hkust-gz.edu.cn/Account/Login'
+              : '/login/index.php';
+          return _page('<script>location.href="$destination"</script>');
+        }
+        if (url.host == 'classviva.hkust-gz.edu.cn' &&
+            url.path == '/admin/oauth2callback.php') {
+          return _page('''
+            <p>Completing school sign-in</p>
+            <script>setTimeout(() => location.replace("/my/?passed=true"), 1500)</script>
+          ''');
         }
         if (url.host == 'classviva.hkust-gz.edu.cn' &&
             url.path == '/login/index.php') {
           return _page('''
             <p id="loginerrormessage">Invalid login from the previous attempt</p>
-            <a href="/auth/oauth2/login.php?id=1">School account</a>
+            <a href="/auth/oauth2/login.php?id=1" ${schoolButtonVisible ? '' : 'hidden'}>School account</a>
             <form method="post">
               <input id="username" name="username">
               <input id="password" name="password" type="password">
@@ -324,9 +337,10 @@ void registerLoginTests() {
           );
         }
         if (url.host == 'sso.hkust-gz.edu.cn') {
+          schoolLogins++;
           return _page('''
             <form method="post">
-              <input id="Username" name="Username">
+              <input id="Username" name="Username" placeholder="without(@hkust-gz.edu.cn)">
               <input id="Password" name="Password" type="password">
               <input type="hidden" name="__RequestVerificationToken" value="csrf-fixture">
               <input id="RememberLogin" type="checkbox">
@@ -337,11 +351,11 @@ void registerLoginTests() {
             <script>
               document.querySelector("form").onsubmit = event => {
                 event.preventDefault();
-                if (document.getElementById("Username").value === "student@hkust-gz.edu.cn" &&
+                if (document.getElementById("Username").value === "student" &&
                     document.getElementById("Password").value === "fixture-password" &&
                     document.getElementById("RememberLogin").checked &&
                     document.querySelector("[name=__RequestVerificationToken]").value === "csrf-fixture") {
-                  location.href = "https://classviva.hkust-gz.edu.cn/my/?passed=true";
+                  location.href = "https://classviva.hkust-gz.edu.cn/admin/oauth2callback.php";
                 } else {
                   document.querySelector('.validation-summary-errors').hidden = false;
                 }
@@ -453,9 +467,26 @@ void registerLoginTests() {
       (await store.credentials(Site.classviva))?.classvivaRoute,
       ClassvivaLoginRoute.platform,
     );
+    startsInSchoolLogin = true;
     final direct = await login.ensure(Site.classviva);
     expect(direct.success, isTrue, reason: direct.message);
     expect(landings[Site.classviva], 4);
+
+    startsInSchoolLogin = false;
+    schoolButtonVisible = false;
+    final previousSchoolLogins = schoolLogins;
+    await store.saveCredentials(
+      Site.classviva,
+      const SiteCredentials('guest@hkust-gz.edu.cn', 'fixture-password'),
+    );
+    final withoutSchoolButton = await login.ensure(Site.classviva);
+    expect(
+      withoutSchoolButton.success,
+      isTrue,
+      reason: withoutSchoolButton.message,
+    );
+    expect(landings[Site.classviva], 5);
+    expect(schoolLogins, previousSchoolLogins);
   });
 
   testWidgets('U校园仅勾选登录表单，独立协议和动态码仍需验证', (tester) async {

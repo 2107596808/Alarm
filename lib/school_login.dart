@@ -131,7 +131,8 @@ class SchoolLogin {
             : await _drive(site, account, browser, isCurrent);
         if (isCurrent?.call() == false) return _cancelled;
         if (!result.success) {
-          if (result.verification) {
+          if (result.verification &&
+              (site != Site.classviva || result == _challengeRequired)) {
             _verification[site] = (
               account: account,
               until: DateTime.now().add(const Duration(minutes: 10)),
@@ -163,10 +164,26 @@ class SchoolLogin {
     '平台未接受自动登录，请检查已保存的账号密码。',
   );
 
+  static const _challengeRequired = LoginResult(
+    false,
+    '需要验证码或二次验证，请在应用内完成登录。',
+    verification: true,
+  );
+  static const _consentRequired = LoginResult(
+    false,
+    '请在 U校园登录页确认协议后完成登录。',
+    verification: true,
+  );
+  static final _classvivaPlatformLogin = WebUri(
+    'https://$classvivaHost/login/index.php',
+  );
+
   bool _signInRedirect(Site site, Uri url) =>
       (site == Site.classviva &&
-          url.host == classvivaHost &&
-          url.path.startsWith('/auth/')) ||
+          (url.host == 'idp.ust.hk' ||
+              url.host == classvivaHost &&
+                  (url.path.startsWith('/auth/') ||
+                      url.path == '/admin/oauth2callback.php'))) ||
       (site == Site.unipus &&
           url.host == 'ucontent.unipus.cn' &&
           url.path.startsWith('/cas-auth/login'));
@@ -299,6 +316,9 @@ class SchoolLogin {
     final prepared = <String>{};
     var route = account.classvivaRoute;
     Uri? previousContent;
+    var openedPlatformLogin = false;
+    Uri? unsupportedPage;
+    Duration? unsupportedSince;
     final timer = Stopwatch()..start();
     while (timer.elapsed < const Duration(seconds: 40)) {
       if (isCurrent?.call() == false) return _cancelled;
@@ -318,8 +338,24 @@ class SchoolLogin {
           verification: true,
         );
       }
-      final intermediate = _signInRedirect(site, url);
-      if (!isLoginUrl(site, url) && !intermediate) {
+      if (site == Site.classviva &&
+          route == ClassvivaLoginRoute.platform &&
+          url.host != classvivaHost &&
+          !openedPlatformLogin) {
+        openedPlatformLogin = true;
+        await browser
+            .loadUrl(urlRequest: URLRequest(url: _classvivaPlatformLogin))
+            .timeout(_nativeTimeout);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        continue;
+      }
+      if (unsupportedPage != url) {
+        unsupportedPage = url;
+        unsupportedSince = null;
+      }
+      if (_signInRedirect(site, url)) {
+        previousContent = null;
+      } else if (!isLoginUrl(site, url)) {
         final ready = document['ready'] == true && document['password'] != true;
         if (ready && url == previousContent) {
           await session
@@ -330,7 +366,7 @@ class SchoolLogin {
           return const LoginResult(true, '已自动登录');
         }
         previousContent = ready ? url : null;
-      } else if (!intermediate) {
+      } else {
         previousContent = null;
         final result = await _step(
           site,
@@ -342,40 +378,38 @@ class SchoolLogin {
           route: route,
         );
         final state = result['state'];
+        if (state != 'unsupported') unsupportedSince = null;
         if (state == 'prepared') {
           prepared.add(result['realm'] as String);
         } else if (state == 'submitted' || state == 'redirect') {
           submitted.add(result['realm'] as String);
         } else if (state == 'challenge') {
-          return const LoginResult(
-            false,
-            '需要验证码或二次验证，请在应用内完成登录。',
-            verification: true,
-          );
+          return _challengeRequired;
         } else if (state == 'consent') {
-          return const LoginResult(
-            false,
-            '请在 U校园登录页确认协议后完成登录。',
-            verification: true,
-          );
+          return _consentRequired;
         } else if (state == 'failed') {
           if (site == Site.classviva &&
               route == ClassvivaLoginRoute.automatic &&
               url.host == 'sso.hkust-gz.edu.cn' &&
               result['allowPlatformFallback'] == true) {
             route = ClassvivaLoginRoute.platform;
+            openedPlatformLogin = true;
             await browser
-                .loadUrl(
-                  urlRequest: URLRequest(
-                    url: WebUri('https://$classvivaHost/login/index.php'),
-                  ),
-                )
+                .loadUrl(urlRequest: URLRequest(url: _classvivaPlatformLogin))
                 .timeout(_nativeTimeout);
             await Future<void>.delayed(const Duration(milliseconds: 500));
             continue;
           }
           return _invalidCredentials;
         } else if (state == 'unsupported') {
+          if (site == Site.classviva) {
+            unsupportedSince ??= timer.elapsed;
+            if (document['ready'] != true ||
+                timer.elapsed - unsupportedSince < const Duration(seconds: 2)) {
+              await Future<void>.delayed(const Duration(milliseconds: 500));
+              continue;
+            }
+          }
           return const LoginResult(
             false,
             '当前登录页面需要在应用内完成验证。',

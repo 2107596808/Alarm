@@ -137,13 +137,15 @@ Future<SiteSync> syncChaoxing(
   final directories = await readBatches(
     courses.values.where(
       (course) =>
-          selectedCourses.isEmpty || courseSelected(selectedCourses, course.title),
+          selectedCourses.isEmpty ||
+          courseSelected(selectedCourses, course.title),
     ),
     (course) async {
-    final chapters = await _chapters(http, course);
-    return [
-      for (final chapter in chapters) (chapter: chapter, course: course.title),
-    ];
+      final chapters = await _chapters(http, course);
+      return [
+        for (final chapter in chapters)
+          (chapter: chapter, course: course.title),
+      ];
     },
     failed: (_) => failures++,
   );

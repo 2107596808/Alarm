@@ -992,10 +992,12 @@ void registerWorksheetTests() {
       if (fullMarks) {
         await _until(
           tester,
-          () => find.text('已同步 1 组满分答案到题库。').evaluate().isNotEmpty,
+          () => find.text('已同步 1 组已核验答案到题库。').evaluate().isNotEmpty,
           '新作答编号的超星满分已进入题库同步',
         );
-        expect(jsonDecode(bank!.files.values.single)['answers'], ['my answer']);
+        expect(jsonDecode(bank!.files.values.single)['answers'], [
+          'published answer',
+        ]);
         expect(bank.sawAuthorization, isFalse);
       } else {
         expect(find.text('重试同步题库'), findsNothing);
@@ -1088,10 +1090,15 @@ void registerWorksheetTests() {
           </div>
           <div class="btn-view"><button class="submit-btn" onclick="window.steps++">确定</button></div>
         </main>
-        <div class="question-common-course-page"><a class="btn" onclick="confirmSubmit()">提 交</a></div>
+        <div class="question-common-course-page">
+          <a class="btn" onclick="confirmSubmit()">提 交</a>
+          <a id="duplicate-submit" class="btn" onclick="window.otherSubmissions++">提交</a>
+        </div>
+        <button type="button" onclick="window.otherSubmissions++">提交</button>
         <script>
           window.steps=0;
           window.submissions=0;
+          window.otherSubmissions=0;
           function confirmSubmit(){
             document.body.insertAdjacentHTML('beforeend',
               '<div class="ant-modal-confirm system-info-cloud-modal"><div class="ant-modal-confirm-content">本单元仅记录第一次作答的得分，确定提交吗？</div>'+
@@ -1111,6 +1118,23 @@ void registerWorksheetTests() {
         </script>
       ''',
     });
+    final answer = await rootBundle.loadString('assets/answer.js');
+    final flow = await rootBundle.loadString('assets/worksheet_flow.js');
+    WorksheetFlowPage? page;
+    await _until(tester, () async {
+      page = WorksheetFlowPage.fromWeb(
+        await _read(
+          browser,
+          '($answer)({site:"unipus",operation:"worksheetFlow"}, undefined, $flow)',
+        ),
+      );
+      return page?.supports(WorksheetAction.step) == true;
+    }, 'U校园必修题和单题确认按钮');
+    expect(page!.supports(WorksheetAction.submit), isFalse);
+    await _read(
+      browser,
+      'document.querySelector("#duplicate-submit").remove()',
+    );
     await _startWorksheet(tester);
     await tester.enterText(find.byType(TextFormField), 'my U answer');
     await _press(tester, '提交作答');
@@ -1131,7 +1155,13 @@ void registerWorksheetTests() {
     expect(find.text('部分正确'), findsOneWidget);
     expect(find.text('已作答'), findsOneWidget);
     expect(await _read(browser, 'window.given'), 'my U answer');
-    expect(await _read(browser, '[window.steps, window.submissions]'), [0, 1]);
+    expect(
+      await _read(
+        browser,
+        '[window.steps, window.submissions, window.otherSubmissions]',
+      ),
+      [0, 1, 0],
+    );
   });
 
   testWidgets('统一提交 U校园必修，确认满分后同步题库并取回答案', (tester) async {
@@ -1224,7 +1254,7 @@ void registerWorksheetTests() {
     await _press(tester, '重试同步题库');
     await _until(
       tester,
-      () => find.text('已同步 2 组满分答案到题库。').evaluate().isNotEmpty,
+      () => find.text('已同步 2 组已核验答案到题库。').evaluate().isNotEmpty,
       'U校园答题成绩',
     );
     expect(find.text('本次得分 100 分'), findsOneWidget);
@@ -1816,6 +1846,174 @@ void registerWorksheetTests() {
           .every((draft) => draft.answered && !draft.changed),
       isTrue,
     );
+  });
+
+  testWidgets('超星带 PDF 的阅读题改动标注词后拒绝写入旧草稿', (tester) async {
+    final quiz = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/doHomeWorkNew',
+      {'courseId': '1', 'classId': '2', 'workId': '4', 'workAnswerId': '9'},
+    );
+    final viewer = quiz.replace(
+      path: '/ananas/modules/pdf/index.html',
+      queryParameters: {},
+    );
+    final browser = await _open(tester, Site.chaoxing, quiz, {
+      viewer: '<p>Handout preview</p>',
+      quiz:
+          '''
+        <div id="RightCon"><form id="form1">
+          <section class="TiMu readComprehensionQues" data="301">
+            <div class="Zy_TItle"><p id="passage">The neighbors gave <b>Lara</b> a lantern.</p></div>
+            <div class="readingItem301" data="311" itemid="311" qtype="0">
+              <div class="Zy_TItle">What does the marked word refer to?
+                <iframe objectid="fixture-pdf" src="$viewer"></iframe>
+              </div>
+              <input type="hidden" id="answer311">
+              <ul class="Zy_ulTop">
+                <li qid="311" onclick="addChoice(this)"><i class="num_option choice311" data="A">A</i>A person</li>
+                <li qid="311" onclick="addChoice(this)"><i class="num_option choice311" data="B">B</i>An object</li>
+              </ul>
+            </div>
+          </section>
+        </form></div>
+        <script>
+          function addChoice(row) {
+            document.querySelector('#answer311').value = row.querySelector('i').dataset.data;
+          }
+        </script>''',
+    });
+    await _startWorksheet(tester);
+    final draft = tester
+        .widget<WorksheetView>(find.byType(WorksheetView))
+        .drafts
+        .single;
+    expect(draft.blank.prompt, contains('原文标注的词语：Lara'));
+    expect(draft.blank.prompt, contains('配套文档'));
+    await tester.tap(find.text(draft.blank.options.first.display));
+    await tester.pump();
+    expect(draft.changed, isTrue);
+    await _read(
+      browser,
+      'document.querySelector("#passage").innerHTML = "The neighbors gave Lara a <b>lantern</b>."',
+    );
+    expect(
+      await _read(browser, 'document.querySelector("#passage b").textContent'),
+      'lantern',
+    );
+
+    await _tapWrite(tester);
+    await _until(
+      tester,
+      () => find.textContaining('1 项待核对').evaluate().isNotEmpty,
+      '原文标注改变后拒绝旧草稿',
+    );
+    expect(
+      await _read(browser, 'document.querySelector("#answer311").value'),
+      '',
+    );
+  });
+
+  testWidgets('超星底部 PDF 迟加载后仍能写入六道判断题并进入提交确认', (tester) async {
+    const host = 'mooc1.chaoxing.com';
+    final card = Uri.https(host, '/knowledge/cards');
+    final work = Uri.https(host, '/ananas/modules/work/index.html');
+    final quiz = Uri.https(host, '/mooc-ans/work/doHomeWorkNew', {
+      'courseId': '1',
+      'classId': '2',
+      'knowledgeid': '3',
+      'workId': '4',
+      'workAnswerId': '9',
+      'jobid': 'quiz-job',
+    });
+    final viewer = Uri.https(host, '/ananas/modules/pdf/index.html');
+    final screen = Uri.https(host, '/mooc-ans/screen/file');
+    const page = 'https://p.ananas.chaoxing.com/fixture-page.png';
+    final questions = [
+      for (final (index, stem) in const [
+        'Statement one.',
+        'A repeated statement.',
+        'A repeated statement.',
+        'Statement four.',
+        'Statement five.',
+        'Statement six.',
+      ].indexed)
+        '''<div id="question10$index" class="TiMu" data="3">
+          <div class="Zy_TItle">$stem</div>
+          <label><input type="radio" name="answer10$index" value="true">对</label>
+          <label><input type="radio" name="answer10$index" value="false">错</label>
+        </div>''',
+    ].join();
+    final browser = await _open(tester, Site.chaoxing, card, {
+      card:
+          '''
+        <div><iframe id="work" class="ans-work-module" src="$work" height="450"></iframe></div>
+        <div><iframe id="pdf" objectid="fixture-pdf" src="$viewer"></iframe></div>''',
+      work: '<iframe id="frame_content" src="$quiz" height="420"></iframe>',
+      viewer: '<iframe id="panView" src="$screen"></iframe>',
+      screen: '<div>PDF preview waiting</div>',
+      quiz:
+          '''
+        <div id="RightCon"><div class="ceyan_name"><h3>U5 optional task</h3></div>
+        <form id="form1" action="/mooc-ans/work/addStudentWorkNewWeb" method="post">
+          $questions<button class="btnSubmit" type="submit">提交</button>
+        </form></div>
+        <script>
+          window.submitChecks = 0;
+          document.querySelector('form').onsubmit = event => {
+            event.preventDefault();
+            window.submitChecks++;
+            document.body.insertAdjacentHTML('beforeend',
+              '<div id="workpop"><p id="popcontent">确认提交？</p><button id="popok">确定</button><button id="popno">取消</button></div>');
+          };
+        </script>''',
+    }, targetQuizKey: '1:2:3:4');
+    await _startWorksheet(tester);
+    final drafts = tester
+        .widget<WorksheetView>(find.byType(WorksheetView))
+        .drafts;
+    expect(drafts, hasLength(6));
+    expect(drafts[1].blank.prompt, drafts[2].blank.prompt);
+    expect(
+      drafts.every((draft) => draft.blank.prompt.contains('配套文档')),
+      isTrue,
+    );
+    for (final (index, draft) in drafts.indexed) {
+      draft.selection.add(draft.blank.options[index % 2].key);
+    }
+    await tester.pump();
+
+    const screenWindow =
+        'document.querySelector("#pdf").contentDocument.querySelector("#panView").contentWindow';
+    await _read(
+      browser,
+      '$screenWindow.studyAlarmDocumentPageUrls = () => ["$page"]; true',
+    );
+    final answer = await rootBundle.loadString('assets/answer.js');
+    final live = await _read(
+      browser,
+      '($answer)({site:"chaoxing",operation:"worksheet"})',
+    ) as List;
+    expect(live, hasLength(6));
+    expect((live.first as Map)['mediaKey'], isNot(drafts.first.blank.mediaKey));
+
+    await _press(tester, '提交作答');
+    await _press(tester, '确认提交');
+    await _until(
+      tester,
+      () => find.text('确认平台提示并提交').evaluate().isNotEmpty,
+      '六题写入后显示原站确认',
+    );
+    const quizWindow =
+        'document.querySelector("#work").contentDocument.querySelector("#frame_content").contentWindow';
+    expect(
+      await _read(
+        browser,
+        '[...$quizWindow.document.querySelectorAll("input:checked")].map(input => input.value)',
+      ),
+      ['true', 'false', 'true', 'false', 'true', 'false'],
+    );
+    expect(await _read(browser, '$quizWindow.submitChecks'), 1);
   });
 
   testWidgets('超星统一作答和 AI 核对不重复显示选项编号', (tester) async {

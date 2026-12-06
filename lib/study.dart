@@ -30,6 +30,7 @@ enum Site {
       classviva => const {
         'classviva.hkust-gz.edu.cn',
         'sso.hkust-gz.edu.cn',
+        'idp.ust.hk',
         'login.microsoftonline.com',
       }.contains(url.host),
       chaoxing => url.host.endsWith('.chaoxing.com'),
@@ -385,15 +386,20 @@ class StudyData {
   List<String> courseOptions(Site site) => {
     for (final course in availableCourses[site] ?? const <String>{})
       if (course.trim().isNotEmpty) course.split(' · ').first.trim(),
-    for (final item in [...work.values, ...catalog.values]
-        .where((item) => item.site == site))
+    for (final item in [
+      ...work.values,
+      ...catalog.values,
+    ].where((item) => item.site == site))
       if (item.course.trim().isNotEmpty) item.course.split(' · ').first.trim(),
   }.toList()..sort();
 
   Set<String> coursesFor(Site site) => {...?selectedCourses[site]};
 
   void setSelectedCourses(Site site, Iterable<String> courses) {
-    final values = courses.map((course) => course.trim()).where((course) => course.isNotEmpty).toSet();
+    final values = courses
+        .map((course) => course.trim())
+        .where((course) => course.isNotEmpty)
+        .toSet();
     if (values.isEmpty) {
       selectedCourses.remove(site);
     } else {
@@ -667,11 +673,13 @@ class StudyData {
     ),
     if (availableCourses.isNotEmpty)
       'availableCourses': {
-        for (final entry in availableCourses.entries) entry.key.name: entry.value.toList(),
+        for (final entry in availableCourses.entries)
+          entry.key.name: entry.value.toList(),
       },
     if (selectedCourses.isNotEmpty)
       'selectedCourses': {
-        for (final entry in selectedCourses.entries) entry.key.name: entry.value.toList(),
+        for (final entry in selectedCourses.entries)
+          entry.key.name: entry.value.toList(),
       },
     if (_localDeadlines.isNotEmpty)
       'localDeadlines': _localDeadlines.map(
@@ -727,15 +735,21 @@ class StudyData {
     });
     if (data['availableCourses'] case final Map values) {
       for (final entry in values.entries) {
-        final site = Site.values.where((item) => item.name == entry.key).firstOrNull;
+        final site = Site.values
+            .where((item) => item.name == entry.key)
+            .firstOrNull;
         if (site != null && entry.value is List) {
-          model.availableCourses[site] = entry.value.whereType<String>().toSet();
+          model.availableCourses[site] = entry.value
+              .whereType<String>()
+              .toSet();
         }
       }
     }
     if (data['selectedCourses'] case final Map values) {
       for (final entry in values.entries) {
-        final site = Site.values.where((item) => item.name == entry.key).firstOrNull;
+        final site = Site.values
+            .where((item) => item.name == entry.key)
+            .firstOrNull;
         final courses = entry.value;
         if (site != null && courses is List) {
           model.selectedCourses[site] = courses.whereType<String>().toSet();
@@ -1250,10 +1264,8 @@ class StudyStore {
   Future<String?> modelDiscoveryCache() =>
       _readSecret('${storageKeyPrefix}ai.model-discovery');
 
-  Future<void> saveModelDiscoveryCache(String? value) => _writeSecret(
-    '${storageKeyPrefix}ai.model-discovery',
-    value,
-  );
+  Future<void> saveModelDiscoveryCache(String? value) =>
+      _writeSecret('${storageKeyPrefix}ai.model-discovery', value);
 
   Future<void> saveAi(AiSettings? settings) async {
     final key = '${storageKeyPrefix}ai.settings';

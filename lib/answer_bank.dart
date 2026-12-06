@@ -536,7 +536,8 @@ class AnswerBank {
         await _batchWithClient(
           client,
           records.where((record) => !listed.contains(record.key)).toList(),
-          (record) => _request(client, 'PUT', record.key, body: record.toJson()),
+          (record) =>
+              _request(client, 'PUT', record.key, body: record.toJson()),
         );
         return;
       }
@@ -609,9 +610,7 @@ class AnswerBank {
     const concurrency = 8;
     await (() async {
       for (var start = 0; start < items.length; start += concurrency) {
-        await Future.wait(
-          items.skip(start).take(concurrency).map(action),
-        );
+        await Future.wait(items.skip(start).take(concurrency).map(action));
       }
     })().timeout(
       const Duration(seconds: 40),

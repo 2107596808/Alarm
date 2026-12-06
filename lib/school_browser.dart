@@ -727,10 +727,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
   }
 
   Future<void> _automaticLogin(InAppWebViewController browser, Uri? url) async {
-    if (!mounted ||
-        url == null ||
-        signingIn ||
-        automaticLoginStopped) {
+    if (!mounted || url == null || signingIn || automaticLoginStopped) {
       return;
     }
     if (!isLoginUrl(widget.site, url)) return;
@@ -5649,8 +5646,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
                 ),
                 if (currentPage != null)
                   Text(
-                    chapterStatus ??
-                        currentPage!.host,
+                    chapterStatus ?? currentPage!.host,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(

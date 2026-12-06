@@ -193,8 +193,7 @@ bool isLoginUrl(Site site, Uri url) => switch (site) {
         url.path.startsWith('/cas-auth/login'),
 };
 
-String courseSelectionKey(String course) =>
-    course.split(' · ').first.trim();
+String courseSelectionKey(String course) => course.split(' · ').first.trim();
 
 bool courseSelected(Set<String> selected, String course) =>
     selected.contains(course) || selected.contains(courseSelectionKey(course));
@@ -710,45 +709,47 @@ Future<SiteSync> syncClassviva(
   final courseResults = await readBatches(
     courses.entries.where(
       (course) =>
-          selectedCourses.isEmpty || courseSelected(selectedCourses, course.value),
+          selectedCourses.isEmpty ||
+          courseSelected(selectedCourses, course.value),
     ),
     (course) async {
-    final page = await http.fetch(course.key, from: dashboard.url);
-    final body = page.document.body;
-    if (body?.id == 'page-login-index') {
-      throw const SiteProblem('请登录 Classviva 后同步。', login: true);
-    }
-    final main = body?.querySelector('[role=main]');
-    if (main == null || body?.id.startsWith('page-course-view') != true) {
-      throw const SiteProblem('无法读取 Classviva 课程。');
-    }
-    final tasks = <String, Work>{};
-    for (final anchor in main.querySelectorAll(
-      'a[href*="/mod/quiz/view.php"]',
-    )) {
-      final url = _classLink(anchor, '/mod/quiz/view.php');
-      Element? card = anchor.parent;
-      while (card != null &&
-          !card.classes.contains('activity') &&
-          card.attributes['data-region'] != 'activity-card') {
-        card = card.parent;
+      final page = await http.fetch(course.key, from: dashboard.url);
+      final body = page.document.body;
+      if (body?.id == 'page-login-index') {
+        throw const SiteProblem('请登录 Classviva 后同步。', login: true);
       }
-      if (url == null || card == null) continue;
-      final id = url.queryParameters['id']!;
-      final title = elementText(anchor.querySelector('.instancename') ?? anchor)
-          .replaceFirst(RegExp(r'\s*(测验|Quiz)\s*$', caseSensitive: false), '');
-      if (title.isEmpty) continue;
-      tasks[id] = Work(
-        id: id,
-        site: Site.classviva,
-        title: title,
-        course: course.value,
-        state: WorkState.unknown,
-        url: url,
-        due: deadlineFrom(card),
-      );
-    }
-    return tasks.values;
+      final main = body?.querySelector('[role=main]');
+      if (main == null || body?.id.startsWith('page-course-view') != true) {
+        throw const SiteProblem('无法读取 Classviva 课程。');
+      }
+      final tasks = <String, Work>{};
+      for (final anchor in main.querySelectorAll(
+        'a[href*="/mod/quiz/view.php"]',
+      )) {
+        final url = _classLink(anchor, '/mod/quiz/view.php');
+        Element? card = anchor.parent;
+        while (card != null &&
+            !card.classes.contains('activity') &&
+            card.attributes['data-region'] != 'activity-card') {
+          card = card.parent;
+        }
+        if (url == null || card == null) continue;
+        final id = url.queryParameters['id']!;
+        final title = elementText(
+          anchor.querySelector('.instancename') ?? anchor,
+        ).replaceFirst(RegExp(r'\s*(测验|Quiz)\s*$', caseSensitive: false), '');
+        if (title.isEmpty) continue;
+        tasks[id] = Work(
+          id: id,
+          site: Site.classviva,
+          title: title,
+          course: course.value,
+          state: WorkState.unknown,
+          url: url,
+          due: deadlineFrom(card),
+        );
+      }
+      return tasks.values;
     },
     failed: (_) => failures++,
   );

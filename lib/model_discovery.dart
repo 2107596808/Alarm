@@ -4,6 +4,7 @@ import 'dart:io';
 import 'answer.dart';
 
 enum CapabilitySupport { supported, unsupported, unknown }
+
 enum CapabilitySource {
   providerCatalog,
   nativeCatalog,
@@ -78,9 +79,11 @@ class ModelCapabilities {
 
   factory ModelCapabilities.fromJson(Object? value) {
     if (value is! Map) return const ModelCapabilities();
-    CapabilitySupport support(Object? raw) => CapabilitySupport.values
-        .where((item) => item.name == raw)
-        .firstOrNull ?? CapabilitySupport.unknown;
+    CapabilitySupport support(Object? raw) =>
+        CapabilitySupport.values
+            .where((item) => item.name == raw)
+            .firstOrNull ??
+        CapabilitySupport.unknown;
     final parameters = value['supportedParameters'];
     return ModelCapabilities(
       vision: support(value['vision']),
@@ -93,7 +96,8 @@ class ModelCapabilities {
       supportedParameters: parameters is List
           ? parameters.whereType<String>().toSet()
           : const {},
-      source: CapabilitySource.values
+      source:
+          CapabilitySource.values
               .where((item) => item.name == value['source'])
               .firstOrNull ??
           CapabilitySource.unknown,
@@ -135,7 +139,11 @@ ModelCapabilities mergeModelCapabilities(
 }
 
 class DiscoveredModel {
-  const DiscoveredModel({required this.id, this.name, this.capabilities = const ModelCapabilities()});
+  const DiscoveredModel({
+    required this.id,
+    this.name,
+    this.capabilities = const ModelCapabilities(),
+  });
   final String id;
   final String? name;
   final ModelCapabilities capabilities;
@@ -158,7 +166,6 @@ class DiscoveredModel {
   }
 
   String get label => name == null || name == id ? id : '$name · $id';
-
 }
 
 class ModelDiscoverySnapshot {
@@ -179,7 +186,9 @@ class ModelDiscoverySnapshot {
   };
 
   factory ModelDiscoverySnapshot.fromJson(Object? value) {
-    if (value is! Map || value['baseUrl'] is! String || value['models'] is! List) {
+    if (value is! Map ||
+        value['baseUrl'] is! String ||
+        value['models'] is! List) {
       throw const FormatException('模型缓存格式无效。');
     }
     final discoveredAt = DateTime.tryParse('${value['discoveredAt']}');
@@ -206,21 +215,25 @@ List<DiscoveredModel> _readCachedModels(List values) {
 
 Future<Object?>? _modelsDevRequest;
 
-Future<Object?> _modelsDevCatalog(HttpClient client) =>
-    _modelsDevRequest ??= _fetchJson(
-      client,
-      Uri.parse('https://models.dev/models.json'),
-    );
+Future<Object?> _modelsDevCatalog(HttpClient client) => _modelsDevRequest ??=
+    _fetchJson(client, Uri.parse('https://models.dev/models.json'));
 
 class ModelDiscoveryException implements Exception {
   const ModelDiscoveryException(this.message);
   final String message;
-  @override String toString() => message;
+  @override
+  String toString() => message;
 }
 
-Future<List<DiscoveredModel>> discoverModels(String baseUrl, String apiKey, {HttpClient? client}) async {
+Future<List<DiscoveredModel>> discoverModels(
+  String baseUrl,
+  String apiKey, {
+  HttpClient? client,
+}) async {
   final endpoint = aiEndpoint(baseUrl);
-  if (endpoint == null) throw const ModelDiscoveryException('请先填写有效的 HTTPS 服务地址。');
+  if (endpoint == null) {
+    throw const ModelDiscoveryException('请先填写有效的 HTTPS 服务地址。');
+  }
   final http = client ?? HttpClient();
   final ownsClient = client == null;
   Object? lastError;
@@ -229,10 +242,20 @@ Future<List<DiscoveredModel>> discoverModels(String baseUrl, String apiKey, {Htt
       try {
         final request = await http.getUrl(uri);
         request.followRedirects = false;
-        if (apiKey.trim().isNotEmpty) request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${apiKey.trim()}');
-        final response = await request.close().timeout(const Duration(seconds: 15));
+        if (apiKey.trim().isNotEmpty) {
+          request.headers.set(
+            HttpHeaders.authorizationHeader,
+            'Bearer ${apiKey.trim()}',
+          );
+        }
+        final response = await request.close().timeout(
+          const Duration(seconds: 15),
+        );
         final body = await response.transform(utf8.decoder).join();
-        if (response.statusCode < 200 || response.statusCode >= 300) { lastError = 'HTTP ${response.statusCode}'; continue; }
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          lastError = 'HTTP ${response.statusCode}';
+          continue;
+        }
         final models = parseDiscoveredModels(
           jsonDecode(body),
           source: uri.path.startsWith('/api/v1')
@@ -241,10 +264,16 @@ Future<List<DiscoveredModel>> discoverModels(String baseUrl, String apiKey, {Htt
         );
         if (models.isNotEmpty) return models;
         lastError = '模型列表为空';
-      } catch (error) { lastError = error; }
+      } catch (error) {
+        lastError = error;
+      }
     }
-    throw ModelDiscoveryException('无法读取模型列表${lastError == null ? '' : '：$lastError'}。可继续手动填写模型名称。');
-  } finally { if (ownsClient) http.close(force: true); }
+    throw ModelDiscoveryException(
+      '无法读取模型列表${lastError == null ? '' : '：$lastError'}。可继续手动填写模型名称。',
+    );
+  } finally {
+    if (ownsClient) http.close(force: true);
+  }
 }
 
 Future<DiscoveredModel?> discoverExternalModel(
@@ -257,23 +286,26 @@ Future<DiscoveredModel?> discoverExternalModel(
   final ownsClient = client == null;
   try {
     final catalogs = <ModelCapabilities>[];
-    final openRouter = await _fetchJson(
-      http,
-      _openRouterModelUri(id),
-    );
+    final openRouter = await _fetchJson(http, _openRouterModelUri(id));
     if (openRouter != null) {
       final row = openRouter is Map && openRouter['data'] is Map
           ? openRouter['data']
           : openRouter;
       if (row is Map) {
-        final parsed = _modelFromRow(row, source: CapabilitySource.openRouterCatalog);
+        final parsed = _modelFromRow(
+          row,
+          source: CapabilitySource.openRouterCatalog,
+        );
         if (parsed != null) catalogs.add(parsed.capabilities);
       }
     }
     final modelsDev = await _modelsDevCatalog(http);
     final row = _findModelsDevRow(modelsDev, id);
     if (row != null) {
-      final parsed = _modelFromRow(row, source: CapabilitySource.modelsDevCatalog);
+      final parsed = _modelFromRow(
+        row,
+        source: CapabilitySource.modelsDevCatalog,
+      );
       if (parsed != null) catalogs.add(parsed.capabilities);
     }
     if (catalogs.isEmpty) return null;
@@ -330,10 +362,7 @@ Map? _findModelsDevRow(Object? payload, String id) {
   return null;
 }
 
-DiscoveredModel? _modelFromRow(
-  Map row, {
-  required CapabilitySource source,
-}) {
+DiscoveredModel? _modelFromRow(Map row, {required CapabilitySource source}) {
   final id = _string(row['id'] ?? row['model'] ?? row['key']);
   if (id == null) return null;
   return DiscoveredModel(
@@ -375,29 +404,48 @@ ModelCapabilities _capabilities(
   Map row, {
   CapabilitySource source = CapabilitySource.providerCatalog,
 }) {
-  final architecture = row['architecture'] is Map ? row['architecture'] as Map : const {};
-  final capabilities = row['capabilities'] is Map ? row['capabilities'] as Map : const {};
-  final modalities = row['modalities'] is Map ? row['modalities'] as Map : const {};
+  final architecture = row['architecture'] is Map
+      ? row['architecture'] as Map
+      : const {};
+  final capabilities = row['capabilities'] is Map
+      ? row['capabilities'] as Map
+      : const {};
+  final modalities = row['modalities'] is Map
+      ? row['modalities'] as Map
+      : const {};
   final limit = row['limit'] is Map ? row['limit'] as Map : const {};
   final input = _strings(
     row['input_modalities'] ??
         architecture['input_modalities'] ??
         modalities['input'],
   );
-  final parameters = _strings(row['supported_parameters'] ?? row['supportedParameters']);
+  final parameters = _strings(
+    row['supported_parameters'] ?? row['supportedParameters'],
+  );
   final vision = capabilities['vision'] == true || input.contains('image');
   final audio = input.contains('audio');
-  final tools = capabilities['trained_for_tool_use'] == true ||
+  final tools =
+      capabilities['trained_for_tool_use'] == true ||
       row['tool_call'] == true ||
       _hasAny(parameters, {'tools', 'tool_choice', 'function_calling'});
-  final structured = row['structured_output'] == true ||
-      _hasAny(parameters, {'structured_outputs', 'response_format', 'json_schema'});
-  final reasoning = row['reasoning'] == true ||
-      _hasAny(parameters, {'reasoning', 'reasoning_effort', 'thinking', 'thinking_budget', 'enable_thinking'});
+  final structured =
+      row['structured_output'] == true ||
+      _hasAny(parameters, {
+        'structured_outputs',
+        'response_format',
+        'json_schema',
+      });
+  final reasoning =
+      row['reasoning'] == true ||
+      _hasAny(parameters, {
+        'reasoning',
+        'reasoning_effort',
+        'thinking',
+        'thinking_budget',
+        'enable_thinking',
+      });
   final context = _int(
-    row['context_length'] ??
-        row['contextLength'] ??
-        limit['context'],
+    row['context_length'] ?? row['contextLength'] ?? limit['context'],
   );
   final output = _int(
     row['max_output_tokens'] ??
@@ -405,11 +453,50 @@ ModelCapabilities _capabilities(
         row['maxOutputTokens'] ??
         limit['output'],
   );
-  final known = vision || audio || tools || structured || reasoning || parameters.isNotEmpty || context != null || output != null;
-  return ModelCapabilities(vision: vision ? CapabilitySupport.supported : _unknownOrUnsupported(input, 'image'), audioInput: audio ? CapabilitySupport.supported : _unknownOrUnsupported(input, 'audio'), tools: tools ? CapabilitySupport.supported : _unknownOrUnsupported(parameters, 'tools'), structuredOutput: structured ? CapabilitySupport.supported : _unknownOrUnsupported(parameters, 'structured_outputs'), reasoning: reasoning ? CapabilitySupport.supported : _unknownOrUnsupported(parameters, 'reasoning'), contextLength: context, maxOutputTokens: output, supportedParameters: parameters, source: known ? source : CapabilitySource.unknown);
+  final known =
+      vision ||
+      audio ||
+      tools ||
+      structured ||
+      reasoning ||
+      parameters.isNotEmpty ||
+      context != null ||
+      output != null;
+  return ModelCapabilities(
+    vision: vision
+        ? CapabilitySupport.supported
+        : _unknownOrUnsupported(input, 'image'),
+    audioInput: audio
+        ? CapabilitySupport.supported
+        : _unknownOrUnsupported(input, 'audio'),
+    tools: tools
+        ? CapabilitySupport.supported
+        : _unknownOrUnsupported(parameters, 'tools'),
+    structuredOutput: structured
+        ? CapabilitySupport.supported
+        : _unknownOrUnsupported(parameters, 'structured_outputs'),
+    reasoning: reasoning
+        ? CapabilitySupport.supported
+        : _unknownOrUnsupported(parameters, 'reasoning'),
+    contextLength: context,
+    maxOutputTokens: output,
+    supportedParameters: parameters,
+    source: known ? source : CapabilitySource.unknown,
+  );
 }
-CapabilitySupport _unknownOrUnsupported(Iterable<String> values, String value) => values.isEmpty ? CapabilitySupport.unknown : CapabilitySupport.unsupported;
-bool _hasAny(Set<String> values, Set<String> expected) => values.any((value) => expected.contains(value.toLowerCase()));
-Set<String> _strings(Object? value) => {if (value is List) ...value.whereType<String>().map((item) => item.toLowerCase())};
-String? _string(Object? value) => value is String && value.trim().isNotEmpty ? value.trim() : null;
-int? _int(Object? value) => value is num && value.isFinite && value > 0 ? value.toInt() : int.tryParse('$value');
+
+CapabilitySupport _unknownOrUnsupported(
+  Iterable<String> values,
+  String value,
+) => values.isEmpty ? CapabilitySupport.unknown : CapabilitySupport.unsupported;
+bool _hasAny(Set<String> values, Set<String> expected) =>
+    values.any((value) => expected.contains(value.toLowerCase()));
+Set<String> _strings(Object? value) => {
+  if (value is List)
+    ...value.whereType<String>().map((item) => item.toLowerCase()),
+};
+String? _string(Object? value) =>
+    value is String && value.trim().isNotEmpty ? value.trim() : null;
+int? _int(Object? value) => value is num && value.isFinite && value > 0
+    ? value.toInt()
+    : int.tryParse('$value');

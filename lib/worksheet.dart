@@ -18,6 +18,7 @@ import 'question_media_processing.dart';
 class WorksheetDraft {
   WorksheetDraft(this.blank, Map row)
     : instance = row['worksheetInstance'] as String,
+      _worksheetContentKey = row['worksheetContentKey'] as String?,
       _initialOnly = row['initialOnly'] == true,
       _originalText = blank.existing,
       _originalSelection = (row['selection'] as List?)?.cast<String>().toSet(),
@@ -26,6 +27,7 @@ class WorksheetDraft {
 
   final Blank blank;
   String instance;
+  String? _worksheetContentKey;
   bool _initialOnly;
   String _originalText;
   Set<String>? _originalSelection;
@@ -82,6 +84,7 @@ class WorksheetDraft {
   bool sameSource(WorksheetDraft other) =>
       instance == other.instance &&
       sameQuestion(other) &&
+      _worksheetContentKey == other._worksheetContentKey &&
       _initialOnly == other._initialOnly &&
       _originalText == other._originalText &&
       setEquals(_originalSelection, other._originalSelection);
@@ -91,6 +94,7 @@ class WorksheetDraft {
       throw ArgumentError.value(other, 'other', '不是同一道题');
     }
     instance = other.instance;
+    _worksheetContentKey = other._worksheetContentKey;
     _initialOnly = other._initialOnly;
     _originalText = other._originalText;
     _originalSelection = other._originalSelection == null
@@ -124,6 +128,7 @@ class WorksheetDraft {
     'prompt': blank.prompt,
     'mediaKey': blank.mediaKey,
     'worksheetInstance': instance,
+    'worksheetContentKey': ?_worksheetContentKey,
     if (blank.isChoice) ...{
       'choiceKind': blank.kind,
       'optionSet': blank.options.map((option) => option.key).toList(),
@@ -140,6 +145,7 @@ class WorksheetDraft {
     'prompt': blank.prompt,
     'mediaKey': blank.mediaKey,
     'worksheetInstance': instance,
+    'worksheetContentKey': ?_worksheetContentKey,
     if (blank.isChoice) ...{
       'optionKeys': _originalSelection?.toList(),
       'options': blank.options

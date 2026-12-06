@@ -229,10 +229,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const SectionHeading(
-                      '账号与平台',
-                      icon: Icons.hub_outlined,
-                    ),
+                    const SectionHeading('账号与平台', icon: Icons.hub_outlined),
                     if (onPlatforms != null)
                       _actionTile(
                         Icons.hub_outlined,
@@ -295,10 +292,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const SectionHeading(
-                      '外观与更新',
-                      icon: Icons.palette_outlined,
-                    ),
+                    const SectionHeading('外观与更新', icon: Icons.palette_outlined),
                     if (onAppearance != null)
                       _actionTile(
                         Icons.palette_outlined,
@@ -321,10 +315,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const SectionHeading(
-                      '提醒与数据维护',
-                      icon: Icons.tune_outlined,
-                    ),
+                    const SectionHeading('提醒与数据维护', icon: Icons.tune_outlined),
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.notifications_outlined),
@@ -547,7 +538,6 @@ class PlatformsPage extends StatelessWidget {
       );
     },
   );
-
 
   Widget _siteCard(BuildContext context, Site site) {
     final theme = Theme.of(context);
@@ -1247,9 +1237,19 @@ class _AiPageState extends State<AiPage> {
         await _discoverExternalModel();
         return;
       }
-      if (mounted) setState(() { invalid = true; message = problem.message; });
+      if (mounted) {
+        setState(() {
+          invalid = true;
+          message = problem.message;
+        });
+      }
     } catch (_) {
-      if (mounted) setState(() { invalid = true; message = '无法读取模型列表，请检查服务地址和 API Key。'; });
+      if (mounted) {
+        setState(() {
+          invalid = true;
+          message = '无法读取模型列表，请检查服务地址和 API Key。';
+        });
+      }
     } finally {
       if (mounted) setState(() => discoveringModels = false);
     }
@@ -1696,7 +1696,11 @@ class _AiPageState extends State<AiPage> {
             FilledButton.tonalIcon(
               onPressed: busy || discoveringModels ? null : _discoverModels,
               icon: discoveringModels
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
                   : const Icon(Icons.travel_explore_outlined),
               label: Text(discoveringModels ? '读取中…' : '读取模型列表'),
             ),
@@ -1717,7 +1721,13 @@ class _AiPageState extends State<AiPage> {
                   decoration: const InputDecoration(labelText: '已发现模型'),
                   items: [
                     for (final item in discoveredModels)
-                      DropdownMenuItem(value: item, child: Text(item.label, overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem(
+                        value: item,
+                        child: Text(
+                          item.label,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                   ],
                   onChanged: busy ? null : _selectDiscoveredModel,
                 ),
@@ -1729,8 +1739,8 @@ class _AiPageState extends State<AiPage> {
           Text(
             selected.capabilities.summary.isEmpty
                 ? selected.capabilities.hasKnownMetadata
-                    ? '已识别模型资料 · 来源：${selected.capabilities.sourceLabel}'
-                    : '能力信息待确认，仍可手动调整下方开关。'
+                      ? '已识别模型资料 · 来源：${selected.capabilities.sourceLabel}'
+                      : '能力信息待确认，仍可手动调整下方开关。'
                 : '自动识别：${selected.capabilities.summary} · 来源：${selected.capabilities.sourceLabel}',
             style: Theme.of(context).textTheme.bodySmall,
           ),
@@ -1746,63 +1756,63 @@ class _AiPageState extends State<AiPage> {
     final reasoningKnownUnsupported =
         capabilities?.reasoning == CapabilitySupport.unsupported;
     return Panel(
-    child: Column(
-      children: [
-        const SectionHeading('模型能力', icon: Icons.tune_rounded),
-        const SizedBox(height: 6),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('模型支持图片输入'),
-          subtitle: Text(
-            visionKnownUnsupported
-                ? '目录标记为不支持图片输入。仍可手动开启后测试。'
-                : '允许发送题图、文档图片页或视频抽帧，支持识别扫描资料。',
-          ),
-          value: vision,
-          onChanged: busy
-              ? null
-              : (enabled) => setState(() => vision = enabled),
-        ),
-        const Divider(height: 12),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Reasoning mode'),
-          subtitle: Text(
-            reasoningKnownUnsupported
-                ? '目录未声明推理参数。仍可手动开启后测试。'
-                : 'Send reasoning_effort with the selected level.',
-          ),
-          value: reasoning != null,
-          onChanged: busy
-              ? null
-              : (enabled) => setState(
-                  () => reasoning = enabled ? ReasoningLevel.medium : null,
-                ),
-        ),
-        if (reasoning != null) ...[
-          const SizedBox(height: 12),
-          DropdownButtonFormField<ReasoningLevel>(
-            initialValue: reasoning,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Reasoning effort'),
-            items: [
-              for (final level in ReasoningLevel.values)
-                DropdownMenuItem(
-                  value: level,
-                  child: Text(
-                    level.value,
-                    style: const TextStyle(fontFamily: 'monospace'),
-                  ),
-                ),
-            ],
+      child: Column(
+        children: [
+          const SectionHeading('模型能力', icon: Icons.tune_rounded),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('模型支持图片输入'),
+            subtitle: Text(
+              visionKnownUnsupported
+                  ? '目录标记为不支持图片输入。仍可手动开启后测试。'
+                  : '允许发送题图、文档图片页或视频抽帧，支持识别扫描资料。',
+            ),
+            value: vision,
             onChanged: busy
                 ? null
-                : (value) => setState(() => reasoning = value),
+                : (enabled) => setState(() => vision = enabled),
           ),
+          const Divider(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Reasoning mode'),
+            subtitle: Text(
+              reasoningKnownUnsupported
+                  ? '目录未声明推理参数。仍可手动开启后测试。'
+                  : 'Send reasoning_effort with the selected level.',
+            ),
+            value: reasoning != null,
+            onChanged: busy
+                ? null
+                : (enabled) => setState(
+                    () => reasoning = enabled ? ReasoningLevel.medium : null,
+                  ),
+          ),
+          if (reasoning != null) ...[
+            const SizedBox(height: 12),
+            DropdownButtonFormField<ReasoningLevel>(
+              initialValue: reasoning,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Reasoning effort'),
+              items: [
+                for (final level in ReasoningLevel.values)
+                  DropdownMenuItem(
+                    value: level,
+                    child: Text(
+                      level.value,
+                      style: const TextStyle(fontFamily: 'monospace'),
+                    ),
+                  ),
+              ],
+              onChanged: busy
+                  ? null
+                  : (value) => setState(() => reasoning = value),
+            ),
+          ],
         ],
-      ],
-    ),
-  );
+      ),
+    );
   }
 
   Widget _audioPanel() => Panel(

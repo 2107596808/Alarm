@@ -10,8 +10,13 @@
   const first = (root, selector) => [...root.querySelectorAll(selector)].find(usable);
   const unipus = site === "unipus";
   const classviva = site === "classviva";
+  if (classviva && (location.host === "idp.ust.hk" ||
+      classvivaRoute === 'platform' && location.host !== "classviva.hkust-gz.edu.cn")) {
+    return { state: 'waiting', realm };
+  }
   const unipusCas = unipus && address === "https://sso.unipus.cn/sso/login";
   let userSelector, passwordSelector, buttonSelector;
+  let loginName = username;
   if (site === "gdut" && address === "https://authserver.gdut.edu.cn/authserver/login") {
     userSelector = 'input[name="username"]:not([type="hidden"])';
     passwordSelector = 'input#password[type="password"]';
@@ -36,16 +41,16 @@
     });
     const campusAccount = /@(?:connect\.)?hkust-gz\.edu\.cn$/i.test(username);
     const localForm = first(document, passwordSelector);
-    const useCampus = classvivaRoute === 'campus' || classvivaRoute !== 'platform' && (campusAccount || !localForm);
+    const useCampus = classvivaRoute === 'campus' ||
+      classvivaRoute !== 'platform' && school && (campusAccount || !localForm);
     if (!fillOnly && useCampus) {
-      if (!school) return { state: 'unsupported', realm };
+      if (!school) return { state: 'waiting', realm };
       if (submitted.includes(`${realm}:sso`)) return { state: "submitted", realm: `${realm}:sso` };
       school.click();
       return { state: "redirect", realm: `${realm}:sso` };
     }
   } else if (classviva &&
       location.host === "sso.hkust-gz.edu.cn") {
-    if (classvivaRoute === 'platform') return { state: 'unsupported', realm };
     userSelector = 'input#Username, input#username, input[name="Username"], input[name="username"], input[autocomplete="username"], input[type="email"]';
     passwordSelector = 'input#Password[type="password"], input#password[type="password"], input[name="Password"][type="password"], input[name="password"][type="password"], input[autocomplete="current-password"]';
     buttonSelector = 'button[type="submit"], input[type="submit"], button[id*="login" i], a[id*="login" i]';
@@ -89,6 +94,10 @@
   }
   const user = first(root, userSelector);
   if (!user) return { state: "waiting", realm };
+  if (classviva && location.host === "sso.hkust-gz.edu.cn" &&
+      /without\s*\(@hkust-gz\.edu\.cn\)/i.test(user.placeholder)) {
+    loginName = username.replace(/@hkust-gz\.edu\.cn$/i, "");
+  }
   const initial = !submitted.includes(realm) && !prepared.includes(realm);
   if (initial || fillOnly) {
     const set = (input, value) => {
@@ -96,7 +105,7 @@
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new Event("change", { bubbles: true }));
     };
-    set(user, username);
+    set(user, loginName);
     set(field, password);
   }
   if (fillOnly) return { state: "filled", realm };
