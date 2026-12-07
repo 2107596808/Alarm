@@ -1574,37 +1574,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           } catch (_) {}
         }
         if (!active()) return;
-        if (previous != null && _currentWorksheet(previous)) {
-          final before = {
-            for (final draft in previous.drafts) draft.blank.id: draft,
-          };
-          final samePage =
-              before.length == drafts.length &&
-              drafts.every((draft) {
-                final original = before[draft.blank.id];
-                return original != null && draft.sameSource(original);
-              });
-          if (samePage) {
-            setState(() {
-              _chapterVideoOverview = false;
-              previous.viewingSource = false;
-              previous.flow = sheet.flow;
-            });
-            return;
-          }
-          var discarded = before.values.where((draft) => draft.changed).length;
-          for (final draft in drafts) {
-            final original = before[draft.blank.id];
-            if (original != null &&
-                original.changed &&
-                draft.sameSource(original)) {
-              draft.resume(original);
-              discarded--;
-            }
-          }
-          if (discarded > 0) {
-            sheet.status = '$discarded 项草稿的题目或原值已变化，请重新核对。';
-          }
+        if (previous != null &&
+            _currentWorksheet(previous) &&
+            sheet.quizKey == previous.quizKey) {
+          sheet.drafts = [...previous.drafts];
+          _reconcileWorksheet(sheet, drafts);
         } else if (_hasWorksheetEdits) {
           sheet.status = '原站已切换到新题页，请在这里继续当前作答。';
         }

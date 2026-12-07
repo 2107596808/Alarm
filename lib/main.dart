@@ -351,7 +351,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       }
       if (!mounted) return;
       setState(() => data = snapshot);
-      session = await SchoolSession.open(store.directory, store: store);
+      session = await SchoolSession.open(
+        store.directory,
+        store: store,
+        allowDefaultWindowsProfile:
+            widget.systemServices && store.storageKeyPrefix.isEmpty,
+      );
       login = SchoolLogin(store, session: session);
       if (!mounted) return;
       setState(() => ready = true);

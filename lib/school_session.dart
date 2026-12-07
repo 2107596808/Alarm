@@ -112,6 +112,7 @@ class SchoolSession {
   static Future<SchoolSession> open(
     io.Directory directory, {
     StudyStore? store,
+    bool allowDefaultWindowsProfile = false,
   }) async {
     WebViewEnvironment? environment;
     if (io.Platform.isWindows) {
@@ -119,22 +120,25 @@ class SchoolSession {
         throw const SiteProblem('需要 Microsoft Edge WebView2 Runtime 才能访问原站。');
       }
       final profile = io.Directory('${directory.path}/WebView');
-      await profile.create(recursive: true);
       try {
+        await profile.create(recursive: true);
         environment = await WebViewEnvironment.create(
           settings: WebViewEnvironmentSettings(userDataFolder: profile.path),
         );
       } on PlatformException catch (error) {
-        final details = error.message ?? '';
-        final inUse = RegExp(
-          r'0x800700aa|resource.+in use|资源[^\n]*使用中',
-          caseSensitive: false,
-        ).hasMatch(details);
-        throw SiteProblem(
-          inUse
-              ? 'WebView2 报告当前档案被占用。请退出其他学习台窗口（含托盘），再重试。'
-              : 'WebView2 无法初始化。请退出并重新打开学习台；若仍失败，请检查 WebView2 Runtime。',
-        );
+        if (!allowDefaultWindowsProfile) {
+          final inUse = RegExp(
+            r'0x800700aa|resource.+in use|资源[^\n]*使用中',
+            caseSensitive: false,
+          ).hasMatch(error.message ?? '');
+          throw SiteProblem(
+            inUse
+                ? 'WebView2 报告当前档案被占用。请退出其他学习台窗口（含托盘），再重试。'
+                : 'WebView2 无法初始化。请退出并重新打开学习台；若仍失败，请检查 WebView2 Runtime。',
+          );
+        }
+      } on io.FileSystemException {
+        if (!allowDefaultWindowsProfile) rethrow;
       }
     }
     final session = SchoolSession._(environment, store);

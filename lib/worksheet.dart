@@ -69,6 +69,9 @@ class WorksheetDraft {
 
   bool sameStableSource(WorksheetDraft other) {
     if (instance != other.instance ||
+        blank.id != other.blank.id ||
+        _initialOnly != other._initialOnly ||
+        _worksheetContentKey != other._worksheetContentKey ||
         blank.kind != other.blank.kind ||
         sequence != other.sequence ||
         blank.number != other.blank.number ||
@@ -81,17 +84,9 @@ class WorksheetDraft {
         )) {
       return false;
     }
-    final sameIdentity =
-        blank.questionId.isNotEmpty &&
-            other.blank.questionId.isNotEmpty &&
-            blank.questionId == other.blank.questionId ||
-        blank.questionSignature.isNotEmpty &&
-            other.blank.questionSignature.isNotEmpty &&
-            blank.questionSignature == other.blank.questionSignature ||
-        blank.questionStemSignature.isNotEmpty &&
-            other.blank.questionStemSignature.isNotEmpty &&
-            blank.questionStemSignature == other.blank.questionStemSignature;
-    return sameIdentity || blank.id == other.blank.id;
+    return blank.questionId == other.blank.questionId &&
+        blank.questionSignature == other.blank.questionSignature &&
+        blank.questionStemSignature == other.blank.questionStemSignature;
   }
 
   bool sameOriginalAnswer(WorksheetDraft other) {

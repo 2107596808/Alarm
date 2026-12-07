@@ -1879,7 +1879,7 @@ void registerWorksheetTests() {
         </form></div>
         <script>
           function addChoice(row) {
-            document.querySelector('#answer311').value = row.querySelector('i').dataset.data;
+            document.querySelector('#answer311').value = row.querySelector('i').getAttribute('data');
           }
         </script>''',
     });
@@ -1939,9 +1939,16 @@ void registerWorksheetTests() {
         'Statement six.',
       ].indexed)
         '''<div id="question10$index" class="TiMu" data="3">
-          <div class="Zy_TItle">$stem</div>
-          <label><input type="radio" name="answer10$index" value="true">对</label>
-          <label><input type="radio" name="answer10$index" value="false">错</label>
+          <div class="Zy_TItle font-cxsecret">$stem</div>
+          <input type="hidden" id="answer10$index" name="answer10$index">
+          <ul class="Zy_ulBottom">
+            <li class="font-cxsecret" qid="10$index" role="radio" onclick="addChoice(this)">
+              <label><span class="num_option choice10$index" data="true">A</span></label> <a>对</a>
+            </li>
+            <li class="font-cxsecret" qid="10$index" role="radio" onclick="addChoice(this)">
+              <label><span class="num_option choice10$index" data="false">B</span></label> <a>错</a>
+            </li>
+          </ul>
         </div>''',
     ].join();
     final browser = await _open(tester, Site.chaoxing, card, {
@@ -1959,12 +1966,20 @@ void registerWorksheetTests() {
           $questions<button class="btnSubmit" type="submit">提交</button>
         </form></div>
         <script>
+          function addChoice(row) {
+            document.getElementById('answer' + row.getAttribute('qid')).value =
+              row.querySelector('.num_option').getAttribute('data');
+          }
           window.submitChecks = 0;
           document.querySelector('form').onsubmit = event => {
             event.preventDefault();
             window.submitChecks++;
+            const incomplete = [...event.target.querySelectorAll('input[name^="answer"]')]
+              .some(input => !input.value);
             document.body.insertAdjacentHTML('beforeend',
-              '<div id="workpop"><p id="popcontent">确认提交？</p><button id="popok">确定</button><button id="popno">取消</button></div>');
+              '<div id="workpop"><p id="popcontent">' +
+              (incomplete ? '还有未作答' : '确认提交？') +
+              '</p><button id="popok">确定</button><button id="popno">取消</button></div>');
           };
         </script>''',
     }, targetQuizKey: '1:2:3:4');
@@ -1999,7 +2014,7 @@ void registerWorksheetTests() {
 
     await tester.tap(find.byTooltip('返回原站'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('返回统一作答'));
+    await _openWorksheetView(tester);
     await _until(
       tester,
       () => find.byType(WorksheetView).evaluate().isNotEmpty,
@@ -2011,6 +2026,9 @@ void registerWorksheetTests() {
       isTrue,
     );
 
+    const quizWindow =
+        'document.querySelector("#work").contentDocument.querySelector("#frame_content").contentWindow';
+    await _write(tester, 6);
     await _press(tester, '提交作答');
     await _press(tester, '确认提交');
     await _until(
@@ -2018,14 +2036,19 @@ void registerWorksheetTests() {
       () => find.text('确认平台提示并提交').evaluate().isNotEmpty,
       '六题写入后显示原站确认',
     );
-    const quizWindow =
-        'document.querySelector("#work").contentDocument.querySelector("#frame_content").contentWindow';
     expect(
       await _read(
         browser,
-        '[...$quizWindow.document.querySelectorAll("input:checked")].map(input => input.value)',
+        '[...$quizWindow.document.querySelectorAll("input[name^=answer]")].map(input => input.value)',
       ),
       ['true', 'false', 'true', 'false', 'true', 'false'],
+    );
+    expect(
+      await _read(
+        browser,
+        '$quizWindow.document.querySelector("#popcontent").textContent',
+      ),
+      '确认提交？',
     );
     expect(await _read(browser, '$quizWindow.submitChecks'), 1);
   });

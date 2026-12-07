@@ -1723,10 +1723,13 @@
       if (!clickable) return null;
       if (clickable.matches('button:not([type=button]), input[type=submit], input[type=image], [aria-disabled=true], :disabled')) return null;
       const marker = `.choice${id}[data]`;
-      const code = reading && (row.matches(marker) ? row : row.querySelector(marker))?.getAttribute('data');
+      const rawCode = (reading || judgment) &&
+        (row.matches(marker) ? row : row.querySelector(marker))?.getAttribute('data');
+      const code = /^(?:[A-Z]|true|false)$/i.test(rawCode || '')
+        ? rawCode.toUpperCase() : null;
       return {...choiceOption(row, String.fromCharCode(65 + index),
         reading ? readingChoiceLabels : undefined),
-        control: clickable, code: /^[A-Z]$/i.test(code || '') ? code.toUpperCase() : null};
+        control: clickable, code};
     });
     if (reading && options.some(option => option?.code) &&
         new Set(options.map(option => option?.code).filter(Boolean)).size !== options.length) return null;
@@ -1760,12 +1763,15 @@
     if (!code) return [];
     const truth = {TRUE: /^(?:正确|对|true|√)$/i, FALSE: /^(?:错误|错|false|×)$/i};
     if (judgment && Object.hasOwn(truth, code)) {
-      const matches = options.filter(option => truth[code].test(option.text));
+      const matches = options.filter(option =>
+        /^(TRUE|FALSE)$/.test(option.code ?? '') ? option.code === code :
+          truth[code].test(option.text.replace(/^[A-Z](?:[.．、:：)）]\s*|\s+)/i, '')));
       return matches.length === 1 ? [matches[0].key] : null;
     }
     if (!/^[A-Z](?:[\s,;|]*[A-Z])*$/.test(code)) return null;
     const letters = code.match(/[A-Z]/g);
-    const matches = options.filter(option => letters.includes(option.code ?? option.label));
+    const matches = options.filter(option => letters.includes(
+      /^[A-Z]$/.test(option.code ?? '') ? option.code : option.label));
     return new Set(letters).size === letters.length && matches.length === letters.length
       ? matches.map(option => option.key) : null;
   }
@@ -3304,18 +3310,8 @@
   function matchesWorksheet(field, answer) {
     if (!sameStableWorksheet(field, answer)) return false;
     if (field.worksheetContent || answer.worksheetContentKey) {
-      if (field.worksheetContent &&
-          JSON.stringify(field.worksheetContent) === answer.worksheetContentKey) {
-        return true;
-      }
-      return Boolean(
-        (field.questionId && answer.questionId &&
-            field.questionId === answer.questionId) ||
-        (field.questionSignature && answer.questionSignature &&
-            field.questionSignature === answer.questionSignature) ||
-        (field.questionStemSignature && answer.questionStemSignature &&
-            field.questionStemSignature === answer.questionStemSignature),
-      );
+      return !!field.worksheetContent &&
+        JSON.stringify(field.worksheetContent) === answer.worksheetContentKey;
     }
     return sameField(field, answer);
   }

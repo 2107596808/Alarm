@@ -98,7 +98,7 @@ void main() {
         'worksheetInstance': 'attempt',
         'selection': <String>[],
         'initialOnly': false,
-        'worksheetContentKey': 'before-material',
+        'worksheetContentKey': 'same-attachment',
       },
     );
     final current = WorksheetDraft(
@@ -107,7 +107,7 @@ void main() {
         'worksheetInstance': 'attempt',
         'selection': <String>[],
         'initialOnly': false,
-        'worksheetContentKey': 'after-material',
+        'worksheetContentKey': 'same-attachment',
       },
     );
 
