@@ -269,7 +269,9 @@ class _WeekGrid extends StatelessWidget {
             : double.infinity;
         final row = math.min(
           (roomy ? 62 : 53) * scale,
-          available.isFinite ? math.max(available, 30 * scale) : double.infinity,
+          available.isFinite
+              ? math.max(available, 30 * scale)
+              : double.infinity,
         );
         final width = math.max(box.maxWidth, axis + 7 * 36 * scale);
         final dayWidth = (width - axis) / 7;

@@ -128,8 +128,10 @@ void main() {
   test('语义状态色跟随主题与明暗，且都满足对比度', () {
     for (final brightness in Brightness.values) {
       for (final palette in StudyPalette.values) {
-        final colors =
-            studyTheme(palette: palette, brightness: brightness).colorScheme;
+        final colors = studyTheme(
+          palette: palette,
+          brightness: brightness,
+        ).colorScheme;
         for (final status in StudyStatus.values) {
           final resolved = status.resolve(colors);
           final light = resolved.foreground.computeLuminance() + 0.05;
@@ -145,7 +147,10 @@ void main() {
   });
 
   test('课程色板两端一致，索引按课程名排序稳定分配', () {
-    expect(StudyCourseColors.light, hasLength(StudyCourseColors.onLight.length));
+    expect(
+      StudyCourseColors.light,
+      hasLength(StudyCourseColors.onLight.length),
+    );
     expect(StudyCourseColors.dark, hasLength(StudyCourseColors.onDark.length));
     expect(StudyCourseColors.light, hasLength(StudyCourseColors.dark.length));
 
@@ -216,7 +221,10 @@ void main() {
               StudyEmpty(
                 '连接广工教务。',
                 icon: Icons.school_outlined,
-                action: FilledButton(onPressed: () {}, child: const Text('打开广工教务')),
+                action: FilledButton(
+                  onPressed: () {},
+                  child: const Text('打开广工教务'),
+                ),
               ),
             ],
           ),

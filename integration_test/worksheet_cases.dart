@@ -2527,7 +2527,8 @@ void registerWorksheetTests() {
     final card = chapter.replace(path: '/mooc-ans/knowledge/cards');
     final video = chapter.replace(path: '/ananas/modules/video/index.html');
     final browser = await _open(tester, Site.chaoxing, chapter, {
-      chapter: '''
+      chapter:
+          '''
         <div id="coursetree">
           <div id="cur100" class="posCatalog_select posCatalog_active">
             <input class="jobUnfinishCount" type="hidden" value="1">
@@ -2541,7 +2542,8 @@ void registerWorksheetTests() {
           <iframe height="500px" id="iframe" info="card" src="$card"></iframe>
         </div>
       ''',
-      card: '''
+      card:
+          '''
         <div style="height:750px">章节前置内容</div>
         <div id="video-task" class="ans-attach-ct videoContainer">
           <div class="ans-job-icon ans-job-video">任务点</div>
@@ -2587,7 +2589,10 @@ void registerWorksheetTests() {
     );
 
     expect(
-      await _read(browser, 'document.getElementById("coursetree").offsetParent'),
+      await _read(
+        browser,
+        'document.getElementById("coursetree").offsetParent',
+      ),
       isNull,
       reason: '外层课程目录必须隐藏',
     );
@@ -2597,12 +2602,18 @@ void registerWorksheetTests() {
       reason: '外层标签栏必须隐藏',
     );
     expect(
-      await _read(browser, 'document.getElementById("prev_title_pos").offsetParent'),
+      await _read(
+        browser,
+        'document.getElementById("prev_title_pos").offsetParent',
+      ),
       isNull,
       reason: '外层章节标题必须隐藏',
     );
     expect(
-      await _read(browser, 'document.querySelector("#iframe").hasAttribute("data-study-alarm-video-pane")'),
+      await _read(
+        browser,
+        'document.querySelector("#iframe").hasAttribute("data-study-alarm-video-pane")',
+      ),
       true,
       reason: '外层 iframe 必须成为播放器面板',
     );
@@ -2617,7 +2628,10 @@ void registerWorksheetTests() {
       reason: '视频任务块必须可见',
     );
     expect(
-      await _read(browser, '$cardDoc.querySelector(".ans-job-icon").offsetParent'),
+      await _read(
+        browser,
+        '$cardDoc.querySelector(".ans-job-icon").offsetParent',
+      ),
       isNotNull,
     );
 
@@ -2626,7 +2640,10 @@ void registerWorksheetTests() {
     await _until(tester, () => initial.evaluate().isNotEmpty, '返回后恢复原站布局');
 
     expect(
-      await _read(browser, 'document.getElementById("coursetree").offsetParent'),
+      await _read(
+        browser,
+        'document.getElementById("coursetree").offsetParent',
+      ),
       isNotNull,
       reason: '还原后课程目录必须恢复',
     );

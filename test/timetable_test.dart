@@ -72,7 +72,9 @@ void main() {
     }
 
     // The last period must be fully inside the viewport, not clipped.
-    final last = find.text('${lessonPeriodTimes.last.start}\n${lessonPeriodTimes.last.end}');
+    final last = find.text(
+      '${lessonPeriodTimes.last.start}\n${lessonPeriodTimes.last.end}',
+    );
     final box = tester.getRect(last);
     expect(box.bottom, lessThanOrEqualTo(620));
   });

@@ -126,7 +126,9 @@ ThemeData studyTheme({
         minimumSize: const Size(0, StudySize.controlHeight),
       ),
     ),
-    textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(shape: shape)),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(shape: shape),
+    ),
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(
         shape: shape,
@@ -352,11 +354,7 @@ class StudyIcon extends StatelessWidget {
         color: colors.primaryContainer,
         borderRadius: BorderRadius.circular(StudyRadius.control),
       ),
-      child: Icon(
-        icon,
-        color: colors.onPrimaryContainer,
-        size: StudySize.icon,
-      ),
+      child: Icon(icon, color: colors.onPrimaryContainer, size: StudySize.icon),
     );
   }
 }
@@ -490,7 +488,8 @@ class StudyTag extends StatelessWidget {
     final resolved = status?.resolve(theme.colorScheme);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: background ??
+        color:
+            background ??
             resolved?.background ??
             theme.colorScheme.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(StudyRadius.chip),
@@ -503,7 +502,8 @@ class StudyTag extends StatelessWidget {
         child: Text(
           label,
           style: theme.textTheme.labelMedium?.copyWith(
-            color: foreground ??
+            color:
+                foreground ??
                 resolved?.foreground ??
                 theme.colorScheme.onSurfaceVariant,
             fontWeight: FontWeight.w600,
@@ -551,11 +551,7 @@ class InlineStatus extends StatelessWidget {
         ),
         child: Row(
           children: [
-            Icon(
-              icon ?? _defaultIcon(tone),
-              size: 18,
-              color: foreground,
-            ),
+            Icon(icon ?? _defaultIcon(tone), size: 18, color: foreground),
             const SizedBox(width: StudySpace.sm + 1),
             Expanded(
               child: Text(
