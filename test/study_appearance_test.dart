@@ -10,37 +10,82 @@ import 'package:study_alarm/study_ui.dart';
 import 'package:study_alarm/settings.dart';
 
 void main() {
-  testWidgets('统一设置页显示临期窗口和课程同步', (tester) async {
+  testWidgets('统一设置页按五组归并设置入口', (tester) async {
+    tester.view.physicalSize = const Size(1400, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         theme: studyTheme(),
         home: SettingsPage(
           ready: true,
           nearDays: 1,
-          courses: {
-            Site.classviva: ['课程甲', '课程乙'],
-            Site.chaoxing: ['英语'],
-            Site.unipus: ['教材'],
-          },
-          selectedCourses: const {},
           onNearDaysChanged: (_) async {},
-          onCoursesChanged: (_, _) async {},
           onReminders: () async {},
-          onTools: () async {},
+          onPlatforms: () async {},
+          onAi: () async {},
+          onAiGovernance: () async {},
+          onAppearance: () async {},
+          onUpdate: () async {},
+          onProfiles: () async {},
+          onPlatformBackup: () async {},
+          onHistoricalBank: () async {},
+          onDiagnostics: () async {},
+          onBackup: () async {},
+          onCalendar: () async {},
+          onExtension: () async {},
+          onDataTools: () async {},
         ),
       ),
     );
     expect(find.text('设置'), findsOneWidget);
     expect(find.text('临期显示窗口'), findsOneWidget);
-    expect(find.text('课程同步'), findsOneWidget);
-    expect(find.text('账号与平台'), findsOneWidget);
-    expect(find.byType(Panel), findsNWidgets(3));
-    expect(find.text('Classviva'), findsOneWidget);
-    expect(find.text('超星学习通'), findsOneWidget);
-    expect(find.text('U校园 AI 版'), findsOneWidget);
-    expect(find.text('同步全部课程 · 共 2 门'), findsOneWidget);
+    for (final group in ['学习与提醒', '平台与账号', '答题与 AI', '外观与更新', '数据与备份']) {
+      expect(find.text(group), findsOneWidget);
+    }
+    expect(find.byType(Panel), findsNWidgets(5));
+    expect(find.text('平台账号与登录'), findsOneWidget);
+    expect(find.text('AI 配置'), findsOneWidget);
+    expect(find.text('AI 用量与模型策略'), findsOneWidget);
+    expect(find.text('全量备份与恢复'), findsOneWidget);
+    expect(find.text('系统提醒'), findsOneWidget);
   });
 
+  testWidgets('平台页按平台显示同步课程范围且不重复全局入口', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: studyTheme(),
+        home: Scaffold(
+          body: PlatformsPage(
+            store: StudyStore(),
+            session: null,
+            messages: const {},
+            synced: const {},
+            running: const {},
+            ready: true,
+            onOpen: (_) async {},
+            onLogin: (_) async {},
+            onSync: (_) async {},
+            courses: const {
+              Site.chaoxing: ['英语', '高数'],
+              Site.unipus: ['教材'],
+            },
+            selectedCourses: const {
+              Site.chaoxing: {'英语'},
+            },
+            onCoursesChanged: (_, _) async {},
+          ),
+        ),
+      ),
+    );
+    expect(find.text('同步课程范围'), findsNWidgets(3));
+    expect(find.text('已选 1 门 · 共 2 门'), findsOneWidget);
+    expect(find.text('同步全部课程 · 共 1 门'), findsOneWidget);
+    expect(find.text('全量备份与恢复'), findsNothing);
+    expect(find.text('同步诊断'), findsNothing);
+    expect(find.text('数据与工具'), findsNothing);
+  });
   test('外观偏好可覆盖保存和重新读取，损坏配置回退默认值', () async {
     final directory = await Directory.systemTemp.createTemp('appearance-test-');
     addTearDown(() => directory.delete(recursive: true));

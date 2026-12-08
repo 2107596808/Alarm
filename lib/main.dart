@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'android_background_sync.dart';
+import 'ai_governance.dart';
 import 'answer_bank.dart';
 import 'app_update.dart';
 import 'chaoxing.dart';
@@ -528,21 +529,16 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         builder: (_) => SettingsPage(
           ready: ready,
           nearDays: data.nearDays,
-          courses: {
-            for (final site in Site.values) site: data.courseOptions(site),
-          },
-          selectedCourses: {
-            for (final site in Site.values) site: data.coursesFor(site),
-          },
           onNearDaysChanged: _changeNearDays,
-          onCoursesChanged: _changeSelectedCourses,
           onReminders: () async {
             await editSystemReminders(context, _reminders);
             await _refreshSystemReminders();
           },
-          onTools: _showStudyTools,
           onPlatforms: () => _showShelfFromSettings(Shelf.platforms),
           onAi: () => _showShelfFromSettings(Shelf.ai),
+          onAiGovernance: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(builder: (_) => AiGovernancePage(store: store)),
+          ),
           onAppearance: () => showAppearanceSettings(context),
           onUpdate: widget.updater == null ? null : () => _showUpdate(),
           onProfiles: widget.profiles == null
@@ -564,6 +560,13 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
               ),
             ),
           ),
+          onBackup: () => _showStudyTools(StudyToolsAction.backup),
+          onCalendar: () => _showStudyTools(StudyToolsAction.calendar),
+          onExtension: () => _showStudyTools(StudyToolsAction.extension),
+          onTray: Platform.isWindows
+              ? () => _showStudyTools(StudyToolsAction.tray)
+              : null,
+          onDataTools: _showStudyTools,
         ),
       ),
     );
@@ -588,7 +591,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     await Future.wait(operations);
   }
 
-  Future<void> _showStudyTools() async {
+  Future<void> _showStudyTools([StudyToolsAction? action]) async {
     if (!ready || _toolsOpen) return;
     _toolsOpen = true;
     await _cancelSyncForTransfer();
@@ -604,6 +607,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             reminders: _reminders,
             refreshReminders: _refreshSystemReminders,
             profiles: widget.profiles,
+            initialAction: action,
             onRestored: (snapshot) {
               if (!mounted) return;
               setState(() {
@@ -1374,19 +1378,15 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                     onOpen: openSite,
                                     onLogin: _showPlatformLogin,
                                     onSync: sync,
-                                    onTools: _showStudyTools,
-                                    onFullBackup: _showStudyTools,
-                                    onPlatformBackup: _showPlatformBackup,
-                                    onDiagnostics: () =>
-                                        Navigator.of(context).push<void>(
-                                          MaterialPageRoute(
-                                            builder: (_) => SyncDiagnosticsPage(
-                                              data: data,
-                                              records: Map.of(_syncRecords),
-                                              retry: sync,
-                                            ),
-                                          ),
-                                        ),
+                                    courses: {
+                                      for (final site in Site.values)
+                                        site: data.courseOptions(site),
+                                    },
+                                    selectedCourses: {
+                                      for (final site in Site.values)
+                                        site: data.coursesFor(site),
+                                    },
+                                    onCoursesChanged: _changeSelectedCourses,
                                   ),
                                   Shelf.ai => AiPage(store: store),
                                 },

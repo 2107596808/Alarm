@@ -81,38 +81,42 @@ class SettingsPage extends StatefulWidget {
     super.key,
     required this.ready,
     required this.nearDays,
-    required this.courses,
-    required this.selectedCourses,
     required this.onNearDaysChanged,
-    required this.onCoursesChanged,
     required this.onReminders,
-    required this.onTools,
     this.onPlatforms,
     this.onAi,
+    this.onAiGovernance,
     this.onAppearance,
     this.onUpdate,
     this.onProfiles,
     this.onPlatformBackup,
     this.onHistoricalBank,
     this.onDiagnostics,
+    this.onBackup,
+    this.onCalendar,
+    this.onExtension,
+    this.onTray,
+    this.onDataTools,
   });
 
   final bool ready;
   final int nearDays;
-  final Map<Site, List<String>> courses;
-  final Map<Site, Set<String>> selectedCourses;
   final Future<void> Function(int) onNearDaysChanged;
-  final Future<void> Function(Site, Set<String>) onCoursesChanged;
   final Future<void> Function() onReminders;
-  final Future<void> Function() onTools;
   final Future<void> Function()? onPlatforms;
   final Future<void> Function()? onAi;
+  final Future<void> Function()? onAiGovernance;
   final Future<void> Function()? onAppearance;
   final Future<void> Function()? onUpdate;
   final Future<void> Function()? onProfiles;
   final Future<void> Function()? onPlatformBackup;
   final Future<void> Function()? onHistoricalBank;
   final Future<void> Function()? onDiagnostics;
+  final Future<void> Function()? onBackup;
+  final Future<void> Function()? onCalendar;
+  final Future<void> Function()? onExtension;
+  final Future<void> Function()? onTray;
+  final Future<void> Function()? onDataTools;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -120,41 +124,26 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   late int nearDays = widget.nearDays;
-  late final selectedCourseState = {
-    for (final entry in widget.selectedCourses.entries)
-      entry.key: {...entry.value},
-  };
 
   bool get ready => widget.ready;
-  Map<Site, List<String>> get courses => widget.courses;
-  Map<Site, Set<String>> get selectedCourses => selectedCourseState;
-  Future<void> Function(Site, Set<String>) get onCoursesChanged =>
-      widget.onCoursesChanged;
-  Future<void> Function() get onReminders => widget.onReminders;
-  Future<void> Function() get onTools => widget.onTools;
   Future<void> Function()? get onPlatforms => widget.onPlatforms;
   Future<void> Function()? get onAi => widget.onAi;
+  Future<void> Function()? get onAiGovernance => widget.onAiGovernance;
   Future<void> Function()? get onAppearance => widget.onAppearance;
   Future<void> Function()? get onUpdate => widget.onUpdate;
   Future<void> Function()? get onProfiles => widget.onProfiles;
   Future<void> Function()? get onPlatformBackup => widget.onPlatformBackup;
   Future<void> Function()? get onHistoricalBank => widget.onHistoricalBank;
   Future<void> Function()? get onDiagnostics => widget.onDiagnostics;
+  Future<void> Function()? get onBackup => widget.onBackup;
+  Future<void> Function()? get onCalendar => widget.onCalendar;
+  Future<void> Function()? get onExtension => widget.onExtension;
+  Future<void> Function()? get onTray => widget.onTray;
+  Future<void> Function()? get onDataTools => widget.onDataTools;
 
   Future<void> _saveNearDays(int value) async {
     setState(() => nearDays = value);
     await widget.onNearDaysChanged(value);
-  }
-
-  Future<void> _saveCourses(Site site, Set<String> value) async {
-    setState(() {
-      if (value.isEmpty) {
-        selectedCourseState.remove(site);
-      } else {
-        selectedCourseState[site] = {...value};
-      }
-    });
-    await widget.onCoursesChanged(site, value);
   }
 
   @override
@@ -172,177 +161,192 @@ class _SettingsPageState extends State<SettingsPage> {
               StudySpace.xxl,
             ),
             children: [
-              Panel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SectionHeading(
-                      '学习与临期',
-                      icon: Icons.schedule_outlined,
+              _group(
+                '学习与提醒',
+                Icons.schedule_outlined,
+                '影响工作台统计、临期筛选、作业排序和系统通知。',
+                [
+                  DropdownButtonFormField<int>(
+                    initialValue: nearDays,
+                    decoration: const InputDecoration(
+                      labelText: '临期显示窗口',
+                      border: OutlineInputBorder(),
                     ),
-                    const SizedBox(height: StudySpace.sm),
-                    const Text('临期窗口会影响工作台统计、临期筛选和作业排序。系统通知提前时间在提醒设置中单独配置。'),
-                    const SizedBox(height: StudySpace.md),
-                    DropdownButtonFormField<int>(
-                      initialValue: nearDays,
-                      decoration: const InputDecoration(
-                        labelText: '临期显示窗口',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: const [1, 2, 3, 7]
-                          .map(
-                            (days) => DropdownMenuItem(
-                              value: days,
-                              child: Text('提前 $days 天'),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: ready && nearDays > 0
-                          ? (value) {
-                              if (value != null) {
-                                _saveNearDays(value);
-                              }
+                    items: const [1, 2, 3, 7]
+                        .map(
+                          (days) => DropdownMenuItem(
+                            value: days,
+                            child: Text('提前 $days 天'),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: ready && nearDays > 0
+                        ? (value) {
+                            if (value != null) {
+                              _saveNearDays(value);
                             }
-                          : null,
-                    ),
-                  ],
-                ),
+                          }
+                        : null,
+                  ),
+                  const SizedBox(height: StudySpace.sm),
+                  _actionTile(
+                    Icons.notifications_outlined,
+                    '系统提醒',
+                    '上课通知、截止提醒、免打扰和后台同步',
+                    widget.onReminders,
+                  ),
+                ],
               ),
-              const SizedBox(height: StudySpace.md),
-              Panel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SectionHeading(
-                      '课程同步',
-                      icon: Icons.menu_book_outlined,
+              _group(
+                '平台与账号',
+                Icons.hub_outlined,
+                '登录状态、已保存的账号密码和学习档案。',
+                [
+                  if (onPlatforms != null)
+                    _actionTile(
+                      Icons.hub_outlined,
+                      '平台账号与登录',
+                      '登录状态、账号密码、自动续登和同步课程范围',
+                      onPlatforms!,
                     ),
-              const SizedBox(height: StudySpace.xs),
-                    const Text('选择后，全量同步只更新选中的课程。未选择时同步全部课程。'),
-                    const SizedBox(height: StudySpace.sm),
-                    for (final site in [
-                      Site.classviva,
-                      Site.chaoxing,
-                      Site.unipus,
-                    ])
-                      _courseTile(context, site),
-                  ],
-                ),
-              ),
-              const SizedBox(height: StudySpace.md),
-              Panel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SectionHeading('账号与平台', icon: Icons.hub_outlined),
-                    if (onPlatforms != null)
-                      _actionTile(
-                        Icons.hub_outlined,
-                        '平台账号与登录',
-                        '登录状态、账号密码和自动续登',
-                        onPlatforms!,
-                      ),
-                    if (onProfiles != null)
-                      _actionTile(
-                        Icons.switch_account_outlined,
-                        '账号与学期档案',
-                        '创建或切换独立学习档案',
-                        onProfiles!,
-                      ),
-                    if (onPlatformBackup != null)
-                      _actionTile(
-                        Icons.backup_outlined,
-                        '平台账号与会话备份',
-                        '按平台导出或恢复账号和登录会话',
-                        onPlatformBackup!,
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: StudySpace.md),
-              Panel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SectionHeading(
-                      '答题与题库',
-                      icon: Icons.auto_awesome_outlined,
+                  if (onProfiles != null)
+                    _actionTile(
+                      Icons.switch_account_outlined,
+                      '账号与学期档案',
+                      '创建或切换独立学习档案',
+                      onProfiles!,
                     ),
-                    if (onAi != null)
-                      _actionTile(
-                        Icons.auto_awesome_outlined,
-                        'AI 配置',
-                        '答题模型、转写服务和导入导出',
-                        onAi!,
-                      ),
-                    if (onHistoricalBank != null)
-                      _actionTile(
-                        Icons.library_add_outlined,
-                        '批量补录历史作业',
-                        '读取可核验答案后补录到共享题库',
-                        onHistoricalBank!,
-                      ),
-                    if (onDiagnostics != null)
-                      _actionTile(
-                        Icons.monitor_heart_outlined,
-                        '同步诊断',
-                        '查看平台同步阶段和失败原因',
-                        onDiagnostics!,
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: StudySpace.md),
-              Panel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SectionHeading('外观与更新', icon: Icons.palette_outlined),
-                    if (onAppearance != null)
-                      _actionTile(
-                        Icons.palette_outlined,
-                        '外观与主题',
-                        '浅色、深色和主题配色',
-                        onAppearance!,
-                      ),
-                    if (onUpdate != null)
-                      _actionTile(
-                        Icons.system_update_alt_outlined,
-                        '检查更新',
-                        '检查新版本和启动时自动检查',
-                        onUpdate!,
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: StudySpace.md),
-              Panel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SectionHeading('提醒与数据维护', icon: Icons.tune_outlined),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.notifications_outlined),
-                      title: const Text('系统提醒'),
-                      subtitle: const Text('上课通知、截止提醒、免打扰和后台同步'),
-                      enabled: ready,
-                      onTap: onReminders,
+                  if (onPlatformBackup != null)
+                    _actionTile(
+                      Icons.backup_outlined,
+                      '平台账号与会话备份',
+                      '按平台导出或恢复账号和登录会话',
+                      onPlatformBackup!,
                     ),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.inventory_2_outlined),
-                      title: const Text('数据与工具'),
-                      subtitle: const Text('备份、恢复、导出和 AI 用量设置'),
-                      enabled: ready,
-                      onTap: onTools,
+                ],
+              ),
+              _group(
+                '答题与 AI',
+                Icons.auto_awesome_outlined,
+                '答题模型、转写服务、题库和同步状态。',
+                [
+                  if (onAi != null)
+                    _actionTile(
+                      Icons.auto_awesome_outlined,
+                      'AI 配置',
+                      '答题模型、转写服务和导入导出',
+                      onAi!,
                     ),
-                  ],
-                ),
+                  if (onAiGovernance != null)
+                    _actionTile(
+                      Icons.query_stats_outlined,
+                      'AI 用量与模型策略',
+                      '查看用量和耗时，设置每日上限及各平台模型',
+                      onAiGovernance!,
+                    ),
+                  if (onHistoricalBank != null)
+                    _actionTile(
+                      Icons.library_add_outlined,
+                      '批量补录历史作业',
+                      '读取可核验答案后补录到共享题库',
+                      onHistoricalBank!,
+                    ),
+                  if (onDiagnostics != null)
+                    _actionTile(
+                      Icons.monitor_heart_outlined,
+                      '同步诊断',
+                      '查看平台同步阶段和失败原因',
+                      onDiagnostics!,
+                    ),
+                ],
+              ),
+              _group(
+                '外观与更新',
+                Icons.palette_outlined,
+                '主题配色和版本更新。',
+                [
+                  if (onAppearance != null)
+                    _actionTile(
+                      Icons.palette_outlined,
+                      '外观与主题',
+                      '浅色、深色和主题配色',
+                      onAppearance!,
+                    ),
+                  if (onUpdate != null)
+                    _actionTile(
+                      Icons.system_update_alt_outlined,
+                      '检查更新',
+                      '检查新版本和启动时自动检查',
+                      onUpdate!,
+                    ),
+                ],
+              ),
+              _group(
+                '数据与备份',
+                Icons.inventory_2_outlined,
+                '备份、恢复和导出。同步期间打开会先取消本次同步。',
+                [
+                  if (onBackup != null)
+                    _actionTile(
+                      Icons.lock_outline,
+                      '全量备份与恢复',
+                      '导出或恢复所有档案的课表、作业、资料、AI 配置和账号密码',
+                      onBackup!,
+                    ),
+                  if (onCalendar != null)
+                    _actionTile(
+                      Icons.calendar_month_outlined,
+                      '导出日历（.ics）',
+                      '导出已缓存的课表和已知截止时间',
+                      onCalendar!,
+                    ),
+                  if (onExtension != null)
+                    _actionTile(
+                      Icons.extension_outlined,
+                      '导出浏览器扩展快照',
+                      '只含作业标题、平台、状态和截止时间，不含链接或凭据',
+                      onExtension!,
+                    ),
+                  if (onTray != null)
+                    _actionTile(
+                      Icons.vertical_align_bottom,
+                      '收起到系统托盘',
+                      '保留学习台运行，双击托盘图标即可打开',
+                      onTray!,
+                    ),
+                  if (onDataTools != null)
+                    _actionTile(
+                      Icons.build_outlined,
+                      '更多数据工具',
+                      '备份选项、恢复和导入导出明细',
+                      onDataTools!,
+                    ),
+                ],
               ),
             ],
           ),
         ),
+      ),
+    ),
+  );
+
+  Widget _group(
+    String title,
+    IconData icon,
+    String description,
+    List<Widget> children,
+  ) => Padding(
+    padding: const EdgeInsets.only(bottom: StudySpace.md),
+    child: Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SectionHeading(title, icon: icon),
+          const SizedBox(height: StudySpace.xs),
+          Text(description),
+          const SizedBox(height: StudySpace.sm),
+          ...children,
+        ],
       ),
     ),
   );
@@ -361,45 +365,6 @@ class _SettingsPageState extends State<SettingsPage> {
     enabled: ready,
     onTap: ready ? action : null,
   );
-
-  Widget _courseTile(BuildContext context, Site site) {
-    final options = courses[site] ?? const <String>[];
-    final selected = selectedCourses[site] ?? const <String>{};
-    final summary = options.isEmpty
-        ? '同步该平台后读取课程目录'
-        : selected.isEmpty
-        ? '同步全部课程 · 共 ${options.length} 门'
-        : '已选 ${selected.length} 门 · 共 ${options.length} 门';
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(switch (site) {
-        Site.classviva => Icons.functions_rounded,
-        Site.chaoxing => Icons.menu_book_outlined,
-        Site.unipus => Icons.translate_rounded,
-        Site.gdut => Icons.school_outlined,
-      }),
-      title: Text(site.title),
-      subtitle: Text(summary),
-      trailing: const Icon(Icons.chevron_right),
-      enabled: ready && options.isNotEmpty,
-      onTap: options.isEmpty
-          ? null
-          : () async {
-              final result = await showCourseSelectionDialog(
-                context,
-                site,
-                options,
-                selected,
-              );
-              if (result != null) {
-                await _saveCourses(
-                  site,
-                  result.length == options.length ? const <String>{} : result,
-                );
-              }
-            },
-    );
-  }
 }
 
 class PlatformsPage extends StatelessWidget {
@@ -414,10 +379,9 @@ class PlatformsPage extends StatelessWidget {
     required this.onOpen,
     required this.onLogin,
     required this.onSync,
-    this.onTools,
-    this.onFullBackup,
-    this.onPlatformBackup,
-    this.onDiagnostics,
+    required this.courses,
+    required this.selectedCourses,
+    required this.onCoursesChanged,
   });
 
   final StudyStore store;
@@ -429,10 +393,9 @@ class PlatformsPage extends StatelessWidget {
   final Future<void> Function(Site) onOpen;
   final Future<void> Function(Site) onLogin;
   final Future<void> Function(Site) onSync;
-  final Future<void> Function()? onTools;
-  final Future<void> Function()? onFullBackup;
-  final Future<void> Function()? onPlatformBackup;
-  final VoidCallback? onDiagnostics;
+  final Map<Site, List<String>> courses;
+  final Map<Site, Set<String>> selectedCourses;
+  final Future<void> Function(Site, Set<String>) onCoursesChanged;
 
   Future<void> editAccount(BuildContext context, Site site) async {
     try {
@@ -502,47 +465,36 @@ class PlatformsPage extends StatelessWidget {
         spacing: gap,
         runSpacing: gap,
         children: [
-          SizedBox(
-            width: bounds.maxWidth,
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  if (onFullBackup != null)
-                    FilledButton.icon(
-                      onPressed: ready ? onFullBackup : null,
-                      icon: const Icon(Icons.lock_outline),
-                      label: const Text('全量备份与恢复'),
-                    ),
-                  if (onTools != null)
-                    FilledButton.tonalIcon(
-                      onPressed: ready ? onTools : null,
-                      icon: const Icon(Icons.inventory_2_outlined),
-                      label: const Text('数据与工具'),
-                    ),
-                  if (onDiagnostics != null)
-                    OutlinedButton.icon(
-                      onPressed: ready ? onDiagnostics : null,
-                      icon: const Icon(Icons.monitor_heart_outlined),
-                      label: const Text('同步诊断'),
-                    ),
-                  OutlinedButton.icon(
-                    onPressed: ready ? onPlatformBackup : null,
-                    icon: const Icon(Icons.backup_outlined),
-                    label: const Text('平台账号与会话备份'),
-                  ),
-                ],
-              ),
-            ),
-          ),
           for (final site in Site.values)
             SizedBox(width: width, child: _siteCard(context, site)),
         ],
       );
     },
   );
+
+  String _courseSummary(Site site) {
+    final options = courses[site] ?? const <String>[];
+    final selected = selectedCourses[site] ?? const <String>{};
+    if (options.isEmpty) return '同步该平台后读取课程目录';
+    if (selected.isEmpty) return '同步全部课程 · 共 ${options.length} 门';
+    return '已选 ${selected.length} 门 · 共 ${options.length} 门';
+  }
+
+  Future<void> _pickCourses(BuildContext context, Site site) async {
+    final options = courses[site] ?? const <String>[];
+    if (options.isEmpty) return;
+    final result = await showCourseSelectionDialog(
+      context,
+      site,
+      options,
+      selectedCourses[site] ?? const <String>{},
+    );
+    if (result == null) return;
+    await onCoursesChanged(
+      site,
+      result.length == options.length ? const <String>{} : result,
+    );
+  }
 
   Widget _siteCard(BuildContext context, Site site) {
     final theme = Theme.of(context);
@@ -551,6 +503,7 @@ class PlatformsPage extends StatelessWidget {
     final status = reading
         ? '正在读取原站…'
         : messages[site] ?? (lastSync == null ? '等待首次同步' : '已载入缓存');
+    final courseOptions = courses[site] ?? const <String>[];
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -600,6 +553,13 @@ class PlatformsPage extends StatelessWidget {
             ),
           ],
           const SizedBox(height: StudySpace.md),
+          const SizedBox(height: StudySpace.sm),
+          Text(
+            _courseSummary(site),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
           Wrap(
             spacing: 8,
             runSpacing: 4,
@@ -624,6 +584,14 @@ class PlatformsPage extends StatelessWidget {
                 icon: const Icon(Icons.open_in_new_rounded, size: 17),
                 label: const Text('打开原站'),
               ),
+              if (site != Site.gdut)
+                TextButton.icon(
+                  onPressed: ready && courseOptions.isNotEmpty
+                      ? () => _pickCourses(context, site)
+                      : null,
+                  icon: const Icon(Icons.checklist_rounded, size: 17),
+                  label: const Text('同步课程范围'),
+                ),
               if (site == Site.unipus)
                 TextButton.icon(
                   onPressed: ready

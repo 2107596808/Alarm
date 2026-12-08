@@ -1,10 +1,8 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
-import 'ai_governance.dart';
 import 'backup_file.dart';
 import 'backup_protection.dart';
 import 'full_backup.dart';
@@ -15,6 +13,8 @@ import 'study_exports.dart';
 import 'study_profiles.dart';
 import 'study_ui.dart';
 import 'system_reminders.dart';
+
+enum StudyToolsAction { backup, calendar, extension, tray }
 
 class StudyToolsPage extends StatefulWidget {
   const StudyToolsPage({
@@ -27,6 +27,7 @@ class StudyToolsPage extends StatefulWidget {
     required this.refreshReminders,
     this.beforeRestore,
     this.profiles,
+    this.initialAction,
   });
 
   final StudyStore store;
@@ -37,6 +38,7 @@ class StudyToolsPage extends StatefulWidget {
   final Future<void> Function() refreshReminders;
   final Future<void> Function()? beforeRestore;
   final StudyProfiles? profiles;
+  final StudyToolsAction? initialAction;
 
   @override
   State<StudyToolsPage> createState() => _StudyToolsPageState();
@@ -47,6 +49,29 @@ class _StudyToolsPageState extends State<StudyToolsPage> {
   bool _sessions = false;
   bool _error = false;
   String? _status;
+
+  @override
+  void initState() {
+    super.initState();
+    final action = widget.initialAction;
+    if (action == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      switch (action) {
+        case StudyToolsAction.backup:
+          _run(_backup);
+        case StudyToolsAction.calendar:
+          _run(_calendar);
+        case StudyToolsAction.extension:
+          _run(_extension);
+        case StudyToolsAction.tray:
+          _run(() async {
+            await widget.reminders.tray();
+            if (mounted) Navigator.of(context).pop();
+          });
+      }
+    });
+  }
 
   Future<void> _run(Future<void> Function() operation) async {
     if (_busy) return;
@@ -201,7 +226,7 @@ class _StudyToolsPageState extends State<StudyToolsPage> {
   Widget build(BuildContext context) => PopScope(
     canPop: !_busy,
     child: Scaffold(
-      appBar: AppBar(title: const Text('数据与工具')),
+      appBar: AppBar(title: const Text('全量备份与恢复')),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -252,64 +277,6 @@ class _StudyToolsPageState extends State<StudyToolsPage> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                ListTile(
-                  leading: const Icon(Icons.calendar_month_outlined),
-                  title: const Text('导出日历（.ics）'),
-                  subtitle: const Text('导出已缓存的课表和已知截止时间。没有具体时间的课节按全天事件显示。'),
-                  enabled: !_busy,
-                  onTap: () => _run(_calendar),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.extension_outlined),
-                  title: const Text('导出浏览器扩展快照'),
-                  subtitle: const Text('只包含作业标题、平台、状态和截止时间，不含原站链接或凭据。'),
-                  enabled: !_busy,
-                  onTap: () => _run(_extension),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.notifications_outlined),
-                  title: const Text('系统提醒'),
-                  subtitle: const Text('设置上课通知、作业截止提醒和免打扰。'),
-                  enabled: !_busy,
-                  onTap: () => _run(() async {
-                    await editSystemReminders(context, widget.reminders);
-                    await widget.refreshReminders();
-                  }),
-                ),
-                if (Platform.isWindows)
-                  ListTile(
-                    leading: const Icon(Icons.vertical_align_bottom),
-                    title: const Text('收起到系统托盘'),
-                    subtitle: const Text('保留学习台运行，双击托盘图标即可打开。'),
-                    enabled: !_busy,
-                    onTap: () => _run(() async {
-                      await widget.reminders.tray();
-                      if (context.mounted) Navigator.of(context).pop();
-                    }),
-                  ),
-                ListTile(
-                  leading: const Icon(Icons.query_stats_outlined),
-                  title: const Text('AI 用量与模型策略'),
-                  subtitle: const Text('查看用量和耗时，设置每日上限及各平台模型。'),
-                  enabled: !_busy,
-                  onTap: () => Navigator.of(context).push<void>(
-                    MaterialPageRoute(
-                      builder: (_) => AiGovernancePage(store: widget.store),
-                    ),
-                  ),
-                ),
-                if (widget.profiles case final profiles?)
-                  ListTile(
-                    leading: const Icon(Icons.switch_account_outlined),
-                    title: const Text('账号与学期档案'),
-                    subtitle: const Text('创建独立档案，或切换已有档案。'),
-                    enabled: !_busy,
-                    onTap: () => Navigator.of(context).push<void>(
-                      MaterialPageRoute(
-                        builder: (_) => StudyProfilesPage(profiles: profiles),
-                      ),
-                    ),
-                  ),
               ],
             ),
           ),
