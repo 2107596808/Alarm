@@ -412,7 +412,7 @@ bool _chaoxingMediaCdn(Uri uri) =>
     uri.scheme == 'https' &&
     uri.userInfo.isEmpty &&
     uri.port == 443 &&
-    const {'s2.cldisk.com', 's3.cldisk.com'}.contains(uri.host);
+    (uri.host == 'cldisk.com' || uri.host.endsWith('.cldisk.com'));
 
 Site? _mediaSite(Uri uri) {
   if (Site.chaoxing.permits(uri)) return Site.chaoxing;

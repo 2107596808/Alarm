@@ -202,6 +202,7 @@ void main() {
     final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy');
     final video = Uri.https('s2.cldisk.com', '/fixture.mp4');
     final image = Uri.https('s3.cldisk.com', '/fixture.png');
+    final poster = Uri.https('p.cldisk.com', '/star3/80_80c/hash.png');
     expect(schoolMediaUri(video, chapter), isTrue);
     expect(schoolMediaUri(image, chapter), isTrue);
     expect(schoolMediaUri(video), isFalse);
@@ -211,6 +212,19 @@ void main() {
     expect(
       schoolMediaUri(video.replace(host: 's2.cldisk.com.example'), chapter),
       isFalse,
+    );
+    expect(schoolMediaUri(poster, chapter), isTrue);
+    expect(schoolMediaUri(poster), isFalse);
+    expect(schoolMediaUri(poster, Uri.https('ucontent.unipus.cn')), isFalse);
+    expect(schoolMediaUri(poster.replace(scheme: 'http'), chapter), isFalse);
+    expect(schoolMediaUri(poster.replace(port: 8443), chapter), isFalse);
+    expect(
+      schoolMediaUri(poster.replace(host: 'p.cldisk.com.example'), chapter),
+      isFalse,
+    );
+    expect(
+      schoolMediaUri(Uri.https('cldisk.com', '/fixture.png'), chapter),
+      isTrue,
     );
     expect(questionMediaRangeHeader(video, null), 'bytes=0-');
     expect(questionMediaRangeHeader(image, null), isNull);

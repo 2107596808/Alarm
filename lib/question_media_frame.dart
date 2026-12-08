@@ -66,7 +66,7 @@ const questionMediaFrameScript =
     unipus.has(host) ? 'unipus' :
     host === 'classviva.hkust-gz.edu.cn' ? 'classviva' : '';
   const currentSite = site(location.hostname);
-  const chaoxingMediaHosts = new Set(['s2.cldisk.com', 's3.cldisk.com']);
+  const chaoxingMediaHost = host => host === 'cldisk.com' || host.endsWith('.cldisk.com');
   const secure = url => url.protocol === 'https:' && !url.port && !url.username && !url.password;
   const schoolOrigin = value => {
     try {
@@ -85,7 +85,7 @@ const questionMediaFrameScript =
       if (schoolOrigin(value)) return true;
       if (!value || currentSite !== 'chaoxing') return false;
       const url = new URL(value);
-      return secure(url) && chaoxingMediaHosts.has(url.hostname);
+      return secure(url) && chaoxingMediaHost(url.hostname);
     }))].slice(0, limit);
   }
   const playlist = /\.m(?:3u8|pd)(?:[?#]|$)/i;
