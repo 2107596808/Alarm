@@ -207,6 +207,7 @@ class SiteSync {
     this.failures = 0,
     this.workCount = 0,
     this.excludedWork = const {},
+    this.classroomActivities = const [],
   });
   final Timetable? timetable;
   final List<Work> work;
@@ -215,6 +216,7 @@ class SiteSync {
   final int failures;
   final int workCount;
   final Set<String> excludedWork;
+  final List<ClassroomActivities> classroomActivities;
 }
 
 Future<List<T?>> readBatches<S, T>(

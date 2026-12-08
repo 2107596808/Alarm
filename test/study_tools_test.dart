@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/ai_governance.dart';
 import 'package:study_alarm/android_background_sync.dart';
 import 'package:study_alarm/answer.dart';
+import 'package:study_alarm/chaoxing.dart';
 import 'package:study_alarm/full_backup.dart';
 import 'package:study_alarm/materials.dart';
 import 'package:study_alarm/lesson_agenda.dart';
@@ -277,6 +278,51 @@ void main() {
     expect(payload['days'], ['2026-12-01']);
     expect(payload['lessons'], hasLength(1));
     expect(payload['events'].single['course'], isTrue);
+  });
+
+  test('超星课堂活动只提醒进行中，重复同步去重，结束后可再次提醒', () {
+    final page = classroomActivityPage(
+      'https://mobilelearn.chaoxing.com/page/active/stuActiveList?courseid=1&clazzid=2&cpi=3&ut=s',
+    )!;
+    const preferences = ReminderPreferences(
+      classroomActivities: true,
+      quiet: false,
+    );
+    final data = StudyData();
+    ClassroomActivities? snapshot(int status) => parseChaoxingActivities(
+      {
+        'result': 1,
+        'data': {
+          'activeList': [
+            {'id': 9, 'activeType': 4, 'status': '$status', 'nameOne': '课堂提问'},
+            {'id': 8, 'activeType': 4, 'status': 2},
+            {'id': 7, 'activeType': 4, 'status': 0},
+          ],
+        },
+      },
+      page,
+      '大学英语',
+    );
+    data.updateClassroomActivities([snapshot(1)!], now);
+    final notice = data.notices.single;
+    expect(notice.title, '抢答 · 课堂提问');
+    expect(notice.activityPage, page);
+    final event = planReminders(data, preferences, now).single;
+    expect(event.activity, isTrue);
+    final saved = StudyData.fromJson(
+      jsonDecode(jsonEncode(data.toJson())) as Map<String, dynamic>,
+    );
+    expect(saved.notices.single.activityPage, page);
+    final next = now.add(const Duration(minutes: 1));
+    saved.updateClassroomActivities([snapshot(1)!], next);
+    expect(planReminders(saved, preferences, next).single.id, event.id);
+    expect(parseChaoxingActivities({'result': 0}, page, '大学英语'), isNull);
+    saved.updateClassroomActivities([], next);
+    expect(saved.notices.single.id, notice.id);
+    saved.updateClassroomActivities([snapshot(2)!], next);
+    expect(saved.notices, isEmpty);
+    saved.updateClassroomActivities([snapshot(1)!], next);
+    expect(planReminders(saved, preferences, next).single.id, isNot(event.id));
   });
 
   test('课表小组件区分上课中、下一节、无课与尚未同步', () {

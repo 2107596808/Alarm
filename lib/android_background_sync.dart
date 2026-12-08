@@ -92,6 +92,32 @@ bool applyBackgroundResults(StudyData data, Object? payload, DateTime now) {
             : allCatalog
                   .where((item) => courseSelected(selected, item.course))
                   .toList();
+        if (row['activities'] case final List rows when site == Site.chaoxing) {
+          final snapshots = <ClassroomActivities>[];
+          for (final item in rows.whereType<Map>()) {
+            final page = classroomActivityPage(item['page']);
+            final course = item['course'];
+            final active = item['active'];
+            if (page == null || course is! String || active is! Map) continue;
+            snapshots.add((
+              page: page,
+              course: course,
+              active: {
+                for (final MapEntry(:key, :value) in active.entries)
+                  if (key is String &&
+                      RegExp(r'^\d{1,20}$').hasMatch(key) &&
+                      value is Map &&
+                      value['title'] is String)
+                    key: (
+                      title: value['title'] as String,
+                      end: DateTime.tryParse('${value['end']}'),
+                    ),
+              },
+            ));
+          }
+          data.updateClassroomActivities(snapshots, stamp);
+          changed = changed || snapshots.isNotEmpty;
+        }
         if (site == Site.chaoxing &&
             items.isEmpty &&
             data.work.values.any((item) => item.site == site)) {
@@ -157,7 +183,10 @@ Future<void> runAndroidBackgroundSync() async {
           final result = await (switch (site) {
             Site.gdut => syncGdut(client),
             Site.classviva => syncClassviva(client),
-            Site.chaoxing => syncChaoxing(client),
+            Site.chaoxing => syncChaoxing(
+              client,
+              selectedCourses: snapshot.coursesFor(site),
+            ),
             Site.unipus => const UnipusReader().read(
               null,
               DateTime.now(),
@@ -173,6 +202,21 @@ Future<void> runAndroidBackgroundSync() async {
             'work': result.work.map((work) => work.toJson()).toList(),
             if (site == Site.unipus)
               'catalog': result.catalog.map((work) => work.toJson()).toList(),
+            if (site == Site.chaoxing)
+              'activities': [
+                for (final activity in result.classroomActivities)
+                  {
+                    'page': activity.page.toString(),
+                    'course': activity.course,
+                    'active': {
+                      for (final entry in activity.active.entries)
+                        entry.key: {
+                          'title': entry.value.title,
+                          'end': entry.value.end?.toIso8601String(),
+                        },
+                    },
+                  },
+              ],
             'excluded': result.excludedWork.toList(),
           });
         } catch (_) {

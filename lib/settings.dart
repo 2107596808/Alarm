@@ -83,6 +83,7 @@ class SettingsPage extends StatefulWidget {
     required this.nearDays,
     required this.onNearDaysChanged,
     required this.onReminders,
+    this.onQuickAnswer,
     this.onPlatforms,
     this.onAi,
     this.onAiGovernance,
@@ -103,6 +104,7 @@ class SettingsPage extends StatefulWidget {
   final int nearDays;
   final Future<void> Function(int) onNearDaysChanged;
   final Future<void> Function() onReminders;
+  final Future<void> Function()? onQuickAnswer;
   final Future<void> Function()? onPlatforms;
   final Future<void> Function()? onAi;
   final Future<void> Function()? onAiGovernance;
@@ -195,6 +197,13 @@ class _SettingsPageState extends State<SettingsPage> {
                     '上课通知、截止提醒、免打扰和后台同步',
                     widget.onReminders,
                   ),
+                  if (widget.onQuickAnswer case final open?)
+                    _actionTile(
+                      Icons.bolt_outlined,
+                      '超星自动抢答',
+                      '为当前课程开启抢答监测',
+                      open,
+                    ),
                 ],
               ),
               _group('平台与账号', Icons.hub_outlined, '登录状态、已保存的账号密码和学习档案。', [

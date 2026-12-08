@@ -40,7 +40,7 @@ internal object StudyReminderSchedule {
     fun save(context: Context, payload: String) {
         require(payload.length <= 800000)
         val snapshot = JSONObject(payload)
-        require(snapshot.getJSONArray("events").length() <= 1100)
+        require(snapshot.getJSONArray("events").length() <= 1150)
         snapshot.put("profile", profile(context))
         prefs(context).edit().putString("plan", snapshot.toString()).apply()
         reschedule(context)
@@ -62,8 +62,10 @@ internal object StudyReminderSchedule {
         val alarms = context.getSystemService(AlarmManager::class.java)
         val deadlines = alarm(context, 27320)
         val courses = alarm(context, 27324)
+        val activities = alarm(context, 27325)
         alarms.cancel(deadlines)
         alarms.cancel(courses)
+        alarms.cancel(activities)
         if (!allowed(context)) return
         val snapshot = snapshot(context)
         val rows = snapshot.optJSONArray("events") ?: return
@@ -73,13 +75,17 @@ internal object StudyReminderSchedule {
         val sentKey = "sent-${profile(context)}"
         val sent = try { JSONObject(preferences.getString(sentKey, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
         sent.keys().asSequence().filter { sent.optLong(it) <= now }.toList().forEach { sent.remove(it) }
-        for ((course, pending) in listOf(false to deadlines, true to courses)) {
+        for ((category, pending) in listOf(
+            "deadline" to deadlines, "course" to courses, "activity" to activities,
+        )) {
+            val course = category == "course"
+            val activity = category == "activity"
             var next = Long.MAX_VALUE
             val titles = mutableListOf<String>()
             val completed = mutableMapOf<String, Long>()
             for (index in 0 until rows.length()) {
                 val row = rows.optJSONObject(index) ?: continue
-                if (row.optBoolean("course") != course) continue
+                if (row.optBoolean("course") != course || row.optBoolean("activity") != activity) continue
                 val id = row.optString("id")
                 val expiry = row.optLong("expires")
                 val whenAt = row.optLong("when")
@@ -93,7 +99,7 @@ internal object StudyReminderSchedule {
                     next = minOf(next, deliverAt)
                 }
             }
-            if (completed.isNotEmpty() && notify(context, course, titles)) {
+            if (completed.isNotEmpty() && notify(context, course, activity, titles)) {
                 completed.forEach { (id, expiry) -> sent.put(id, expiry) }
             }
             if (next != Long.MAX_VALUE) {
@@ -109,25 +115,27 @@ internal object StudyReminderSchedule {
         preferences.edit().putString(sentKey, sent.toString()).apply()
     }
 
-    private fun notify(context: Context, course: Boolean, titles: List<String>): Boolean {
+    private fun notify(context: Context, course: Boolean, activity: Boolean, titles: List<String>): Boolean {
         val manager = context.getSystemService(NotificationManager::class.java)
-        val channel = if (course) "study-classes" else "study-deadlines"
-        val title = if (course) "上课提醒" else "截止提醒"
+        val channel = if (activity) "study-activities" else if (course) "study-classes" else "study-deadlines"
+        val title = if (activity) "超星课堂活动" else if (course) "上课提醒" else "截止提醒"
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(NotificationChannel(
-                channel, if (course) title else "作业截止提醒",
-                if (course) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT,
+                channel, if (course || activity) title else "作业截止提醒",
+                if (course || activity) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT,
             ))
         }
         val message = if (titles.size == 1) titles.single() else if (course) {
             "${titles.size} 门次即将开课\n" + titles.take(4).joinToString("\n")
+        } else if (activity) {
+            "${titles.size} 项课堂活动进行中\n" + titles.take(4).joinToString("\n")
         } else {
             "${titles.size} 项作业临期，打开学习台查看。"
         }
         @Suppress("DEPRECATION")
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel) else Notification.Builder(context)
         return try {
-            manager.notify(if (course) 27324 else 27320, builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+            manager.notify(if (activity) 27325 else if (course) 27324 else 27320, builder.setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle("学习台 · $title").setContentText(titles.singleOrNull() ?: message.substringBefore('\n'))
                 .setStyle(Notification.BigTextStyle().bigText(message))
                 .setContentIntent(openApp(context, course)).setAutoCancel(true).build())

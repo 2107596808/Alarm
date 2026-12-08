@@ -1,7 +1,7 @@
 name: study_alarm
 description: "个人课表、作业和临期提醒"
 publish_to: 'none'
-version: 0.1.60+61
+version: 0.1.61+62
 
 environment:
   sdk: ^3.13.0
@@ -39,6 +39,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/answer.js
+    - assets/chaoxing_quick_answer.js
     - assets/worksheet_flow.js
     - assets/login.js
     - assets/unipus_progress.js

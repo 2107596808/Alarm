@@ -8,10 +8,12 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:study_alarm/answer_bank.dart';
+import 'package:study_alarm/chaoxing_quick_answer.dart';
 import 'package:study_alarm/chaoxing_review.dart';
 import 'package:study_alarm/historical_answer_bank_page.dart';
 import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/school_session.dart';
+import 'package:study_alarm/sites.dart';
 import 'package:study_alarm/study.dart';
 import 'package:study_alarm/worksheet.dart';
 import 'package:study_alarm/worksheet_flow.dart';
@@ -20,6 +22,38 @@ import '../test/answer_bank_fixture.dart';
 import 'answer_webview_cases.dart'
     show PreviewStore, classvivaPage, localPage, tapAnswerOption;
 import 'question_video_fixture.dart';
+
+class _QuickAnswerSite extends SiteHttp {
+  _QuickAnswerSite() : super(Site.chaoxing, (_) async => [], (_, _) async {});
+
+  int reads = 0;
+
+  @override
+  Future<SitePage> fetch(
+    Uri url, {
+    Uri? from,
+    Map<String, String>? form,
+    Object? readQuery,
+  }) async {
+    expect(url.host, 'mobilelearn.chaoxing.com');
+    expect(url.path, '/v2/apis/active/student/activelist');
+    expect(url.queryParameters, {
+      'fid': '4',
+      'courseId': '1',
+      'classId': '2',
+      'showNotStartedActive': '1',
+    });
+    reads++;
+    return SitePage(url, '''
+      {"result":1,"data":{"activeList":[
+        {"id":11,"activeType":4,"status":2},
+        {"id":12,"activeType":4,"status":1},
+        {"id":13,"activeType":4,"status":1},
+        {"id":14,"activeType":2,"status":1}
+      ]}}
+    ''');
+  }
+}
 
 Future<void> _until(
   WidgetTester tester,
@@ -1677,6 +1711,162 @@ void registerWorksheetTests() {
     expect(await _read(browser, picked), ['a']);
   });
 
+  testWidgets('超星自动抢答等候老师开放，检查回执并跳过文字抢答', (tester) async {
+    final profile = await Directory.systemTemp.createTemp(
+      'study-quick-answer-',
+    );
+    final session = await SchoolSession.open(profile);
+    final client = _QuickAnswerSite();
+    final result = <String, String>{};
+    final opened = <String>[];
+    final monitor = ChaoxingQuickAnswer(
+      session: session,
+      connect: (_) => client,
+      onResult: (activity, outcome) => result[activity.key] = outcome,
+      attemptTimeout: const Duration(milliseconds: 700),
+      interceptRequest: (request) async {
+        if (request.url.path != '/page/answer/stuAnswer') return localPage('');
+        final id = request.url.queryParameters['activeId']!;
+        final attempt = opened.where((openedId) => openedId == id).length + 1;
+        opened.add(id);
+        return localPage('''
+          <main id="quickAnswer">
+            <div id="answerButton">
+              ${id == '13' ? '<textarea></textarea>' : ''}
+              <button id="qiangdabutton" class="btn-quick enable"
+                onclick="getAnswerPage.stuAnswerPrepare()">准备</button>
+            </div>
+            <div id="qiangdaSuccessed" aria-hidden="true"></div>
+          </main>
+          <script>
+            const button = document.querySelector('#qiangdabutton');
+            window.getAnswerPage = {
+              \$el: document.querySelector('#quickAnswer'),
+              pptActive: {id: '$id', status: 1},
+              isHaveAuthAnswer: 1,
+              ifAnswerNeedEnter: ${id == '13' ? 1 : 0},
+              ifWatiStuInPosition: 1,
+              ifInPosttion: 0,
+              teacherOpenAnswer: 0,
+              stuAnswerPrepare() {
+                this.ifInPosttion = 1;
+                button.hidden = true;
+                setTimeout(() => {
+                  this.teacherOpenAnswer = 1;
+                  button.hidden = false;
+                  button.textContent = '抢';
+                  button.setAttribute('onclick', 'getAnswerPage.answer()');
+                }, ${id == '12' && attempt == 1 ? 1500 : 100});
+              },
+              answer() {
+                if (!this.ifInPosttion || !this.teacherOpenAnswer || this.ifAnswerNeedEnter) return;
+                const receipt = document.querySelector('#qiangdaSuccessed');
+                receipt.setAttribute('aria-label', '抢答成功');
+                receipt.setAttribute('aria-hidden', 'false');
+              }
+            };
+          </script>
+        ''');
+      },
+    );
+    addTearDown(monitor.dispose);
+    monitor.start((
+      page: Uri.https(
+        'mobilelearn.chaoxing.com',
+        '/page/active/stuActiveList',
+        {'courseid': '1', 'clazzid': '2', 'cpi': '3', 'ut': 's'},
+      ),
+      title: '课堂',
+      fid: '4',
+    ));
+    try {
+      await _until(
+        tester,
+        () => result.length == 2,
+        '两项抢答结果',
+        timeout: const Duration(seconds: 70),
+      );
+    } catch (_) {
+      fail(
+        '等待两项抢答结果超时：result=$result opened=$opened '
+        'reads=${client.reads} state=${monitor.state}',
+      );
+    }
+    expect(result, {'2:12': '原站确认抢答成功', '2:13': '需要先输入答案，请打开原站'});
+    await _until(
+      tester,
+      () => client.reads >= 2,
+      '重复读取活动列表',
+      timeout: const Duration(seconds: 20),
+    );
+    expect(opened.where((id) => id == '12').length, greaterThan(1));
+    expect(opened.where((id) => id == '13'), ['13']);
+    monitor.stop();
+    expect(monitor.until, isNull);
+  });
+
+  testWidgets('超星共用选项按每空选项代码读取与写回', (tester) async {
+    final page = Uri.https(
+      'mooc1.chaoxing.com',
+      '/mooc-ans/work/doHomeWorkNew',
+    );
+    final browser = await _open(tester, Site.chaoxing, page, {
+      page: '''
+        <div id="RightCon"><form id="form1"><div class="TiMu">
+          <input type="hidden" id="answertype101" name="answertype101" value="20">
+          <div class="Zy_TItle">The sky is <span class="drag-blank-fill">__</span>
+            and grass is <span class="drag-blank-fill">__</span>.</div>
+          <div class="commonTm">
+            <ul class="mark_letter"><li>A. Blue</li><li>B. Green</li><li>C. Red</li></ul>
+            <div class="B-answerCon"><input type="hidden" value="C">
+              <label><span class="num_option">B</span></label>
+              <label><span class="num_option">A</span></label>
+              <label><span class="num_option check_answer">C</span></label></div>
+            <div class="B-answerCon"><input type="hidden">
+              <label><span class="num_option">C</span></label>
+              <label><span class="num_option">B</span></label>
+              <label><span class="num_option">A</span></label></div>
+          </div>
+        </div></form></div>
+        <script>
+          document.querySelectorAll('.B-answerCon').forEach(box => {
+            box.onclick = event => {
+              if (!event.target.matches('.num_option')) return;
+              for (const option of box.querySelectorAll('.num_option')) {
+                option.classList.toggle('check_answer', option === event.target);
+              }
+              box.querySelector('input').value = event.target.textContent;
+              const index = [...document.querySelectorAll('.B-answerCon')].indexOf(box);
+              document.querySelectorAll('.drag-blank-fill')[index].textContent = event.target.textContent;
+            };
+          });
+        </script>
+      ''',
+    });
+    await _startWorksheet(tester);
+    final drafts = tester
+        .widget<WorksheetView>(find.byType(WorksheetView))
+        .drafts;
+    expect(drafts, hasLength(2));
+    expect(drafts.first.blank.prompt, contains('【第 1 空】'));
+    expect(drafts.first.blank.prompt, contains('【第 2 空】'));
+    expect(drafts.first.selection.single, drafts.first.blank.options[2].key);
+    final first = find.widgetWithText(RadioListTile<String>, 'A. Blue').first;
+    final second = find.widgetWithText(RadioListTile<String>, 'B. Green').last;
+    await tester.tap(first);
+    await tester.ensureVisible(second);
+    await tester.tap(second);
+    await tester.pump();
+    await _write(tester, 2);
+    expect(
+      await _read(
+        browser,
+        '[...document.querySelectorAll(".B-answerCon input")].map(node => node.value)',
+      ),
+      ['A', 'B'],
+    );
+  });
+
   testWidgets('超星阅读理解按子题采集与写回，AI 读取对应原文', (tester) async {
     final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => api.close(force: true));
@@ -2793,6 +2983,73 @@ void registerWorksheetTests() {
       'Museum',
     );
     expect(await _read(browser, 'window.submissions'), 0);
+  });
+
+  testWidgets('U校园选词读取延迟展开的原文和听力，只绑定本题组', (tester) async {
+    final page = Uri.https('ucontent.unipus.cn', '/fixture/transcript/pc.html');
+    const clip = 'https://ucontent.unipus.cn/fixture/reading.mp3';
+    final browser = await _open(tester, Site.unipus, page, {
+      page:
+          '''
+        <div class="pc-header-task-activity">听力必修</div>
+        <main class="question-abs-question">
+          <section class="uls-bc">
+            <button id="script" aria-expanded="false" aria-controls="passage">Script</button>
+            <div class="u-ls-audio-bar" data-src="$clip">&nbsp;</div>
+            <p>Listen to the passage and pick a word.
+              <span class="uls-bc__blank-slot"><button class="uls-bc__blank">Choose</button></span></p>
+            <button class="uls-bc__option"><span class="uls-bc__option-label">A</span>
+              <span class="uls-bc__option-text">Library</span></button>
+            <button class="uls-bc__option"><span class="uls-bc__option-label">B</span>
+              <span class="uls-bc__option-text">Museum</span></button>
+          </section>
+          <section class="question-common-abs-fill-blank"><p>Enter a separate answer.</p><input></section>
+        </main>
+        <script>
+          const script = document.querySelector('#script');
+          script.onclick = () => {
+            script.setAttribute('aria-expanded', 'true');
+            setTimeout(() => {
+              const passage = document.createElement('p');
+              passage.id = 'passage';
+              passage.textContent = 'We met at the library on Tuesday.';
+              script.after(passage);
+            }, 150);
+          };
+          const blank = document.querySelector('.uls-bc__blank');
+          blank.onclick = () => blank.classList.add('is-active');
+          for (const word of document.querySelectorAll('.uls-bc__option')) {
+            word.onclick = () => {
+              if (!blank.classList.contains('is-active')) return;
+              blank.className = 'uls-bc__blank has-value';
+              blank.innerHTML = '<span class="uls-bc__blank-text">' +
+                word.querySelector('.uls-bc__option-text').textContent + '</span> ×';
+            };
+          }
+        </script>
+      ''',
+    });
+    await _startWorksheet(tester);
+    final drafts = tester
+        .widget<WorksheetView>(find.byType(WorksheetView))
+        .drafts;
+    expect(drafts, hasLength(2));
+    final bank = drafts.singleWhere((draft) => draft.blank.isChoice);
+    final text = drafts.singleWhere((draft) => !draft.blank.isChoice);
+    expect(bank.blank.prompt, contains('We met at the library on Tuesday.'));
+    expect(bank.blank.clips.single.sources.single.toString(), clip);
+    expect(text.blank.prompt, isNot(contains('We met at the library')));
+    expect(text.blank.clips, isEmpty);
+    await tester.tap(find.text('A. Library'));
+    await tester.pump();
+    await _write(tester, 1);
+    expect(
+      await _read(
+        browser,
+        'document.querySelector(".uls-bc__blank-text").textContent',
+      ),
+      'Library',
+    );
   });
 
   testWidgets('统一作答 U校园读取无提交按钮的必修题，跳过批阅和非必修', (tester) async {

@@ -233,7 +233,7 @@
           inserted.add(root);
         });
       }
-      const fieldSelector = "input, textarea, select, .uls-bc__blank-slot, .uls-ds__blank-slot";
+      const fieldSelector = "input, textarea, select, .drag-blank-fill, .uls-bc__blank-slot, .uls-ds__blank-slot";
       const originalsFields = [...node.querySelectorAll(fieldSelector)];
       clone.querySelectorAll(fieldSelector).forEach((field, position) => {
         const index = fields.indexOf(originalsFields[position]);
@@ -636,7 +636,7 @@
     return assigned;
   }
 
-  if (operation === 'prepareMedia') {
+  function prepareMediaFrames() {
     const frames = documents.flatMap(({doc}) => [...doc.querySelectorAll('iframe[src]')])
       .filter(frame => frame.matches(documentViewers) || !frame.contentDocument &&
         (frame.closest('#RightCon') || playerType(frame) || documentScreen(frame)))
@@ -664,6 +664,7 @@
       frame.contentWindow?.postMessage({studyAlarmMediaProbe: nonce}, origin);
     }))).then(() => true);
   }
+  if (operation === 'prepareMedia' && site !== 'unipus') return prepareMediaFrames();
 
   function questionDetails(fields, nodes, group, clips = [], options = [], extra = [], references = []) {
     const optionRows = options.map(option => option.row);
@@ -765,8 +766,9 @@
       if (original !== node && !clone.contains(copy)) return;
       const field = fields.indexOf(original);
       if (field >= 0) {
-        if (site !== 'chaoxing') copy.replaceWith(` 【第 ${field + 1} 空】 `);
-        else copy.remove();
+        if (site !== 'chaoxing' || original.matches('.drag-blank-fill')) {
+          copy.replaceWith(` 【第 ${field + 1} 空】 `);
+        } else copy.remove();
       } else if (omitted.includes(original) || original.matches(`${bankDecorations}, ${mediaPlayers}, iframe, input, select, textarea, button`) ||
           original.matches(excluded) && !original.matches('mjx-container')) {
         if (original === node) clone.replaceChildren();
@@ -986,6 +988,7 @@
     const copies = stems.map(stem => {
       const clone = stem.cloneNode(true);
       clone.querySelectorAll('i.fl, .newZy_TItle, script, style').forEach(node => node.remove());
+      clone.querySelectorAll('.drag-blank-fill').forEach(node => node.replaceWith(' ___ '));
       return clone;
     });
     const stemText = () => copies.map(clone => clone.textContent).join(' ')
@@ -1634,6 +1637,7 @@
 
   function normalizeQuestionType(label, type = -1) {
     const text = String(label || '').normalize('NFKC').replace(/[\s:：.．、()（）\[\]{}]/g, '').toLowerCase();
+    if (type === 20 || /共用选项/.test(text)) return 'shared-options';
     if (/(?:连线|匹配|matching)/i.test(text) || type === 11) return 'matching';
     if (/(?:多选|多项选择|不定项|x型|multiple)/i.test(text) || type === 1) return 'multiple';
     if (/(?:判断|是非|正误|truefalse|boolean)/i.test(text) || type === 3) return 'boolean';
@@ -1889,6 +1893,47 @@
     return choices.some(Boolean) ? {left, candidates, choices} : null;
   }
 
+  function chaoxingSharedOptions(question) {
+    const banks = ownedQuestionNodes(question, '.commonTm ul.mark_letter').filter(visible);
+    const boxes = ownedQuestionNodes(question, '.commonTm .B-answerCon').filter(visible);
+    const stem = ownedQuestionNodes(question, '.Zy_TItle')[0];
+    const blanks = stem ? [...stem.querySelectorAll('.drag-blank-fill')].filter(visible) : [];
+    if (banks.length !== 1 || !blanks.length || boxes.length !== blanks.length ||
+        boxes.length > 100) return null;
+    const rows = [...banks[0].children].filter(row => row.matches('li') && visible(row));
+    const candidates = rows.map((row, index) => choiceOption(row,
+      String.fromCharCode(65 + index), ':scope > i, .num_option, .answerLabel, .option-label'));
+    const labels = new Set(candidates.map(option => option.label));
+    if (labels.size !== candidates.length) return null;
+    const choices = boxes.map(box => {
+      const controls = [...box.querySelectorAll('label .num_option')].filter(visible);
+      const byCode = new Map(controls.map(control => [
+        control.textContent.trim().toUpperCase().match(/^([A-Z])[.．、:：)）]?$/)?.[1],
+        control
+      ]));
+      if (controls.length !== candidates.length || byCode.size !== controls.length) return null;
+      const options = candidates.map(candidate => {
+        const control = byCode.get(candidate.label);
+        return unipusClickable(control) ? {...candidate, control} : null;
+      });
+      const selected = () => {
+        const marked = options.filter(option => option?.control.matches('.check_answer'));
+        return marked.length > 1 ? null : marked.map(option => option.key);
+      };
+      return checkedChoices(options, 'single', {
+        empty: () => selected()?.length === 0,
+        selected,
+        apply([option], replace = false) {
+          if (!box.contains(option.control) || !unipusClickable(option.control) ||
+              !replace && !this.empty()) return false;
+          if (!sameSelection(selected(), new Set([option.key]))) option.control.click();
+          return sameSelection(selected(), new Set([option.key]));
+        }
+      });
+    });
+    return choices.every(Boolean) ? {stem, blanks, candidates, choices} : null;
+  }
+
   function choiceItems(options, images, media) {
     const imageMetadata = new Map(images.map((image, index) => [image, media[index]]));
     return options.map(({key, reviewKey, text, label, images: pictures, row, labelNode, inlinePrefix}) => {
@@ -2043,6 +2088,10 @@
   const unipusSequence = '.sequence-view .sortable-list-wrapper';
   const unipusParts = `${unipusChoices}, ${unipusTextBlocks}, .uls-bc, .uls-ds, .sequence-view`;
   const unipusSharedStem = '.uls-sc__material-audio, .uls-sc__material-video, .uls-sc__material-image, .uls-sc__content-label, .uls-sc__material-text';
+  const unipusTranscript = '.uls-sc__material-text, .audio-material--script, .audio-material--transcript, ' +
+    '[class*="audio-material--text"], [class*="audio-material--content"], [class*="listen-transcript"]';
+  const unipusMaterialScope = `.uls-sc, ${unipusQuestion}, .uls-bc, .uls-ds`;
+  const unipusScriptLabel = /^(?:(?:show|view|hide)\s+)?(?:audio\s+)?(?:scripts?|transcripts?)$|^(?:(?:展开|收起|显示|查看|隐藏)\s*)?(?:听力原文|录音原文|原文|听力文本)$/i;
   const unipusMenus = '.uls-ds__menu--portal, .uls-ds__mobile-menu';
   const unipusTrigger = '.uls-ds__select-trigger';
   const unipusBankActive = '.uls-bc__blank.is-active, .uls-bc__blank[aria-pressed=true]';
@@ -2063,6 +2112,46 @@
           /^(?:提\s*交\s*(?:答\s*案|作\s*答)?|submit(?:\s+answers?)?)$/i.test(label?.trim() ?? ''))));
     return {submit, optional: unipusOptional(doc),
       oral: [...doc.querySelectorAll(`${unipusOral}, .question-vocabulary`)].some(visible)};
+  }
+
+  if (operation === 'prepareMedia' && site === 'unipus') {
+    const transcripts = documents.map(async ({doc}) => {
+      const status = unipusStatus(doc);
+      if (!status || status.optional || !activeDocument(doc)) return;
+      const prepared = doc.studyAlarmUnipusPrepared ??= new WeakSet();
+      const triggers = [...doc.querySelectorAll('button, [role=button], [class*="audio-material--btn"]')]
+        .filter(button => unipusClickable(button) &&
+          unipusScriptLabel.test(textOf(button) || button.getAttribute('aria-label') || '') &&
+          !button.closest(`${unipusOral}, .summary, .component-analysis, [role=dialog]`));
+      const waits = [];
+      for (const button of triggers.slice(0, 12)) {
+        const root = button.closest(unipusMaterialScope);
+        const controls = button.getAttribute('aria-controls');
+        const panel = () => controls && doc.getElementById(controls);
+        const belongs = node => root.contains(node) && !node.matches('form') &&
+          !node.querySelector('input, textarea, select');
+        if (!root || panel() && !belongs(panel())) continue;
+        const ready = () => visible(panel()) && belongs(panel()) && !!textOf(panel()) ||
+          [...root.querySelectorAll(unipusTranscript)].some(node => visible(node) &&
+            !node.contains(button) && textOf(node).length > 12);
+        const state = button.getAttribute('aria-expanded');
+        if (controls) {
+          const panels = doc.studyAlarmUnipusTranscripts ??= new WeakMap();
+          if (!panels.has(root)) panels.set(root, new Set());
+          panels.get(root).add(controls);
+        }
+        if (state === 'true' || ready() || prepared.has(button) ||
+            state !== 'false' && !button.matches('[class*="audio-material--btn"]')) continue;
+        prepared.add(button);
+        button.click();
+        waits.push(ready);
+      }
+      const until = Date.now() + 950;
+      while (waits.some(ready => !ready()) && Date.now() < until && activeDocument(doc)) {
+        await new Promise(resolve => setTimeout(resolve, 45));
+      }
+    });
+    return Promise.all([prepareMediaFrames(), ...transcripts]).then(() => true);
   }
 
   function unipusVideoTarget(doc) {
@@ -2246,16 +2335,25 @@
   function unipusDetails(fields, nodes, group, scope, options) {
     const listenSpeak = scope.closest('.uls-sc');
     const root = listenSpeak ?? scope.closest(unipusQuestion) ?? scope;
-    const audioBars = `${unipusAudioBar}, .uls-directions__audio, .uls-sc__material-audio`;
+    const audioBars = `${unipusAudioBar}, .question-pc-audio, .uls-directions__audio, .uls-sc__material-audio`;
     const inGroup = element => {
       if (listenSpeak && element.closest('.uls-sc') !== listenSpeak) return false;
       if (!listenSpeak && element.closest(unipusQuestion) !== root.closest(unipusQuestion)) return false;
-      if (scope.contains(element) || element.closest(unipusSharedStem)) return true;
+      if (scope.contains(element)) return true;
       const part = element.closest(unipusParts);
       return !part || part.contains(scope);
     };
-    const shared = [...root.querySelectorAll(`.uls-directions, .abs-direction, .question-common-abs-material, ${unipusSharedStem}`)]
-      .filter(node => visible(node) && inGroup(node) && !nodes.some(stem => stem?.contains(node)));
+    const doc = root.ownerDocument;
+    const mapped = [...new Set([root, scope])].flatMap(owner =>
+      [...(doc.studyAlarmUnipusTranscripts?.get(owner) ?? [])]
+        .map(id => doc.getElementById(id)).filter(node => node && owner.contains(node) &&
+          !node.matches('form') && !node.querySelector('input, textarea, select')));
+    const materials = [...new Set([...root.querySelectorAll(
+      `.uls-directions, .abs-direction, .question-common-abs-material, ${unipusSharedStem}, ${unipusTranscript}`
+    ), ...mapped])].filter(node => visible(node) && inGroup(node) &&
+      !node.closest(`${unipusOral}, .component-analysis, [role=dialog]`) &&
+      !nodes.some(stem => stem?.contains(node)));
+    const shared = materials.filter(node => !materials.some(parent => parent !== node && parent.contains(node)));
     const context = [...nodes, ...shared];
     const targets = questionClipTargets(root).filter(target => {
       const element = target.frame ?? target.element;
@@ -2263,17 +2361,24 @@
     });
     for (const bar of root.querySelectorAll(audioBars)) {
       if (!visible(bar) || !inGroup(bar) || bar.closest(unipusOral) ||
-          targets.some(({element}) => element && bar.contains(element))) continue;
+          targets.some(({element, clip}) => element && bar.contains(element) &&
+            (clip.sources.length || clip.captions.length || clip.blob))) continue;
+      const direct = [bar.getAttribute('data-src'), bar.getAttribute('data-audio-url')];
       let fiber = bar[Object.keys(bar).find(key => key.startsWith('__reactFiber$'))];
+      const candidates = [...direct];
       for (let level = 0; fiber && level < 9; level++, fiber = fiber.return) {
         const props = fiber.memoizedProps;
-        const audio = sources(bar, [bar.getAttribute('data-src'), props?.src, props?.audioUrl]
+        candidates.push(...[props?.src, props?.audioUrl]
           .filter(value => typeof value === 'string' && fileSuffix.test(value)));
-        if (!audio.length) continue;
-        targets.push({clip: {kind: 'audio', sources: audio, captions: [],
-          referrer: bar.ownerDocument.location.origin}, element: bar});
-        break;
+        if (candidates.some(Boolean)) break;
       }
+      const audio = sources(bar, candidates);
+      if (!audio.length) continue;
+      for (let index = targets.length - 1; index >= 0; index--) {
+        if (targets[index].element && bar.contains(targets[index].element)) targets.splice(index, 1);
+      }
+      targets.push({clip: {kind: 'audio', sources: audio, captions: [],
+        referrer: doc.location.origin}, element: bar});
     }
     if (!targets.length && context.some(node => node && (node.querySelector(unipusAudioBar) ||
         mediaInstruction.test(textOf(node))))) {
@@ -2382,7 +2487,9 @@
       const slots = [...section.querySelectorAll(bank ? '.uls-bc__blank-slot' : '.uls-ds__blank-slot')].filter(visible);
       const keys = slots.map((slot, index) => slot.dataset.blankIndex ?? String(index));
       const rows = [...section.querySelectorAll(bank ? '.uls-bc__option' : '.uls-ds__candidate')].filter(visible);
-      const options = unipusOptions(rows, '.uls-ds__candidate-label', '.uls-ds__candidate-text');
+      const options = unipusOptions(rows,
+        bank ? '.uls-bc__option-label' : '.uls-ds__candidate-label',
+        bank ? '.uls-bc__option-text' : '.uls-ds__candidate-text');
       const details = unipusDetails(slots, [section], group, section, options);
       slots.forEach((slot, index) => {
         const trigger = slot.querySelector(bank ? '.uls-bc__blank' : unipusTrigger);
@@ -2393,7 +2500,8 @@
         const mode = bank ? 'bank' : (shell ? shell.matches('.is-shared') : options.length > 0)
           ? 'shared' : 'inline';
         if (review && (mode === 'inline' || !(bank ? trigger.matches('.is-right') : shell?.matches('.is-right')))) return;
-        const read = () => bank ? textOf(trigger) : textOf(trigger.querySelector('.uls-ds__select-value'));
+        const read = () => bank ? textOf(trigger.querySelector('.uls-bc__blank-text') ?? trigger) :
+          textOf(trigger.querySelector('.uls-ds__select-value'));
         const empty = () => bank ? !trigger.matches('.has-value') :
           !shell?.matches('.has-value') && !read();
         addChoice(details, mode === 'inline' ? [] : options, 'single', {
@@ -2633,8 +2741,11 @@
     if (field.editor.empty()) return [];
     if (field.editor.selected) return field.editor.selected();
     const value = field.editor.read?.();
-    const picked = options.filter(option =>
-      value === (field.editor.mode === 'shared' ? option.label : option.text));
+    let picked = options.filter(option => value ===
+      (field.editor.mode === 'shared' ? option.label : option.text));
+    if (!picked.length && field.editor.mode === 'shared') {
+      picked = options.filter(option => value === option.text);
+    }
     return picked.length === 1 ? [picked[0].key] : null;
   }
 
@@ -2730,8 +2841,8 @@
       return !!await unipusWait(context, () => {
         const field = current();
         if (!field || field.editor.empty() || field.editor.trigger.getAttribute('aria-expanded') === 'true') return false;
-        const expected = inline ? pick.text : selectedOptions(field, answer)[0]?.label;
-        return field.editor.read() === expected;
+        return inline ? field.editor.read() === pick.text :
+          sameSelection(currentSelection(field), new Set([pick.key]));
       });
     } finally {
       await close?.();
@@ -2944,6 +3055,11 @@
         const { type, label: typeLabel, normalized: normalizedType } = chaoxingQuestionType(question);
         const essay = normalizedType === 'essay' || essayTypes.has(type);
         const matching = !review && (normalizedType === 'matching' || type === 11) && chapterTask ? matchingQuestion(question, form) : null;
+        const shared = !review && normalizedType === 'shared-options' ? chaoxingSharedOptions(question) : null;
+        if (!review && normalizedType === 'shared-options' && !shared) {
+          recordSkipped('shared-options-structure', {question, trail, index});
+          return;
+        }
         const historicalText = review && (normalizedType === 'blank' || type === 2 || /填空|完型|完形/.test(typeLabel)) ? reviewedText(question) : [];
         const fields = review || normalizedType === 'matching' || type === 11 ? [] : essay
           ? ownedQuestionNodes(question, 'textarea[id^="answer"]')
@@ -2967,7 +3083,7 @@
         const choice = review ? chosen && checkedChoices(reviewOptions, reviewKind, {
           empty: () => false, selected: () => reviewOptions.filter(option => chosen.includes(option.reviewKey)).map(option => option.key)
         }) : fields.length || normalizedType === 'matching' || type === 11 ? null : choicesFor(question, type, typeLabel, normalizedType);
-        if (!fields.length && !choice && !matching && !historicalText.length) {
+        if (!fields.length && !choice && !matching && !shared && !historicalText.length) {
           recordSkipped('no-writable-control', {question, trail, index, detail: normalizedType || String(type)});
           return;
         }
@@ -3017,6 +3133,25 @@
         if (!targets.length && needsMedia && !extra.some(node =>
           /^(?:transcript|video script|audio script|讲稿|字幕)\s*[:：]?\s*\S/i.test(node.textContent.trim()))) {
           targets.push({clip: missingMedia(`${mediaStem} ${material.instruction}`)});
+        }
+        if (shared) {
+          const identity = questionIdentity(question);
+          if (retryState && !identity.questionId) return;
+          const details = questionDetails(shared.blanks, [shared.stem], group,
+            targets.map(target => target.clip), shared.candidates, extra, references);
+          const options = choiceItems(shared.candidates, details.images, details.media);
+          shared.choices.forEach((row, ordinal) => {
+            const number = ordinal + 1;
+            if (retryState?.filled.has(retryAnswerKey(identity, number))) return;
+            projected.push({
+              ...details, ...binding, ...identity, missingReferencedTable, quizKey: quiz,
+              courseId, chapterId, workTitle, id: `${group}:shared:${number}`,
+              label: `第 ${index + 1} 题 · 第 ${number} 空`,
+              number, total: shared.choices.length, kind: 'single',
+              options, editor: row.editor, choice: row, targets
+            });
+          });
+          return;
         }
         if (matching) {
           const matchingGroup = `${group}:matching:${fingerprint(taskId)}`;

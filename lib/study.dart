@@ -340,13 +340,45 @@ class Timetable {
   );
 }
 
+Uri? classroomActivityPage(Object? value) {
+  final url = value is String ? Uri.tryParse(value) : null;
+  if (url == null ||
+      !Site.chaoxing.permits(url) ||
+      url.host != 'mobilelearn.chaoxing.com' ||
+      url.path != '/page/active/stuActiveList' ||
+      url.hasFragment) {
+    return null;
+  }
+  final params = url.queryParameters;
+  if (params.length != 4 ||
+      params['ut'] != 's' ||
+      [
+        'courseid',
+        'clazzid',
+        'cpi',
+      ].any((key) => !RegExp(r'^\d{1,20}$').hasMatch(params[key] ?? ''))) {
+    return null;
+  }
+  return url;
+}
+
 class Notice {
-  const Notice(this.id, this.title, this.detail, this.created, {this.workKey});
+  const Notice(
+    this.id,
+    this.title,
+    this.detail,
+    this.created, {
+    this.workKey,
+    this.activityPage,
+    this.activityEnd,
+  });
   final String id;
   final String title;
   final String detail;
   final DateTime created;
   final String? workKey;
+  final Uri? activityPage;
+  final DateTime? activityEnd;
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -354,6 +386,8 @@ class Notice {
     'detail': detail,
     'created': created.toIso8601String(),
     'workKey': workKey,
+    if (activityPage != null) 'activityPage': activityPage.toString(),
+    if (activityEnd != null) 'activityEnd': activityEnd!.toIso8601String(),
   };
 
   factory Notice.fromJson(Map<String, dynamic> data) => Notice(
@@ -362,8 +396,18 @@ class Notice {
     data['detail'] as String,
     DateTime.parse(data['created'] as String),
     workKey: data['workKey'] as String?,
+    activityPage: classroomActivityPage(data['activityPage']),
+    activityEnd: data['activityEnd'] is String
+        ? DateTime.tryParse(data['activityEnd'] as String)
+        : null,
   );
 }
+
+typedef ClassroomActivities = ({
+  Uri page,
+  String course,
+  Map<String, ({String title, DateTime? end})> active,
+});
 
 final _chapterDate = RegExp(
   r'^\s*(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*[-/月]\s*(\d{1,2})(?:日)?\s*$',
@@ -405,6 +449,16 @@ class StudyData {
       selectedCourses.remove(site);
     } else {
       selectedCourses[site] = values;
+      if (site == Site.chaoxing) {
+        notices.removeWhere((notice) {
+          if (notice.activityPage == null ||
+              values.contains(notice.detail.split(' · ').first.trim())) {
+            return false;
+          }
+          read.remove(notice.id);
+          return true;
+        });
+      }
     }
   }
 
@@ -612,6 +666,12 @@ class StudyData {
       desired.add(_deadlineNoticeId(item.key, reminderDeadline(item, now)!));
     }
     notices.removeWhere((notice) {
+      if (notice.activityPage != null &&
+          (site == null || site == Site.chaoxing) &&
+          !(notice.activityEnd?.isAfter(now) ?? true)) {
+        read.remove(notice.id);
+        return true;
+      }
       if (!notice.id.startsWith('due:')) return false;
       if (site != null && notice.workKey?.startsWith('${site.name}:') != true) {
         return false;
@@ -660,6 +720,53 @@ class StudyData {
     final known = notices.map((notice) => notice.id).toSet();
     for (final notice in additions) {
       if (known.add(notice.id)) notices.insert(0, notice);
+    }
+  }
+
+  void updateClassroomActivities(
+    Iterable<ClassroomActivities> snapshots,
+    DateTime now,
+  ) {
+    final selected = coursesFor(Site.chaoxing);
+    for (final snapshot in snapshots) {
+      final course = snapshot.course.split(' · ').first.trim();
+      if (selected.isNotEmpty && !selected.contains(course)) continue;
+      final clazz = snapshot.page.queryParameters['clazzid'];
+      final prefix = 'classroom:$clazz:';
+      final active = <String, Notice>{
+        for (final entry in snapshot.active.entries)
+          if (entry.value.end?.isAfter(now) ?? true)
+            '$prefix${entry.key}': Notice(
+              '$prefix${entry.key}',
+              entry.value.title,
+              snapshot.course,
+              now,
+              activityPage: snapshot.page,
+              activityEnd: entry.value.end,
+            ),
+      };
+      notices.removeWhere((notice) {
+        if (!notice.id.startsWith(prefix) || active.containsKey(notice.id)) {
+          return false;
+        }
+        read.remove(notice.id);
+        return true;
+      });
+      for (var index = 0; index < notices.length; index++) {
+        final previous = notices[index];
+        final latest = active.remove(previous.id);
+        if (latest != null) {
+          notices[index] = Notice(
+            latest.id,
+            latest.title,
+            latest.detail,
+            previous.created,
+            activityPage: latest.activityPage,
+            activityEnd: latest.activityEnd,
+          );
+        }
+      }
+      addNotices(active.values);
     }
   }
 

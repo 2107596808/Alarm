@@ -22,11 +22,13 @@ class ReminderPreferences {
     this.quietEnd = 8,
     this.backgroundSync = false,
     this.classLeadMinutes = 0,
+    this.classroomActivities = false,
   });
 
-  final bool enabled, repeat, quiet, backgroundSync;
+  final bool enabled, repeat, quiet, backgroundSync, classroomActivities;
   final int leadHours, quietStart, quietEnd, classLeadMinutes;
-  bool get sendsNotifications => enabled || classLeadMinutes > 0;
+  bool get sendsNotifications =>
+      enabled || classLeadMinutes > 0 || classroomActivities;
 
   factory ReminderPreferences.fromJson(Object? value) {
     if (value is! Map) return const ReminderPreferences();
@@ -45,6 +47,7 @@ class ReminderPreferences {
       quietStart: hour('quietStart', 22),
       quietEnd: hour('quietEnd', 8),
       backgroundSync: value['backgroundSync'] == true,
+      classroomActivities: value['classroomActivities'] == true,
       classLeadMinutes: switch (value['classLeadMinutes']) {
         final int lead when classLeadOptions.contains(lead) => lead,
         _ => 0,
@@ -61,6 +64,7 @@ class ReminderPreferences {
     'quietEnd': quietEnd,
     'backgroundSync': backgroundSync,
     'classLeadMinutes': classLeadMinutes,
+    'classroomActivities': classroomActivities,
   };
 
   DateTime afterQuiet(DateTime when) {
@@ -87,6 +91,7 @@ typedef ReminderEvent = ({
   int when,
   int expires,
   bool course,
+  bool activity,
 });
 
 List<ReminderEvent> planReminders(
@@ -137,6 +142,7 @@ List<ReminderEvent> planReminders(
         when: adjusted.millisecondsSinceEpoch,
         expires: due.millisecondsSinceEpoch,
         course: false,
+        activity: false,
       ));
     }
   }
@@ -176,10 +182,43 @@ List<ReminderEvent> planReminders(
         when: adjusted.millisecondsSinceEpoch,
         expires: item.start.millisecondsSinceEpoch,
         course: true,
+        activity: false,
       ));
     }
   }
-  return [...events.take(300), ...courses.take(800)]
+  final activities = <ReminderEvent>[];
+  if (preferences.classroomActivities) {
+    for (final notice in data.notices) {
+      if (notice.activityPage == null) continue;
+      final selected = data.coursesFor(Site.chaoxing);
+      if (selected.isNotEmpty &&
+          !selected.contains(notice.detail.split(' · ').first.trim())) {
+        continue;
+      }
+      final freshUntil = notice.created.add(const Duration(minutes: 5));
+      final end = notice.activityEnd;
+      final expires = end != null && end.isBefore(freshUntil)
+          ? end
+          : freshUntil;
+      final when = preferences.afterQuiet(notice.created);
+      if (!expires.isAfter(now) || !when.isBefore(expires)) continue;
+      activities.add((
+        id: sha256
+            .convert(
+              utf8.encode('${notice.id}\n${notice.created.toIso8601String()}'),
+            )
+            .toString(),
+        title: '${notice.detail} · ${notice.title}'.characters
+            .take(140)
+            .toString(),
+        when: when.millisecondsSinceEpoch,
+        expires: expires.millisecondsSinceEpoch,
+        course: false,
+        activity: true,
+      ));
+    }
+  }
+  return [...activities.take(50), ...events.take(300), ...courses.take(800)]
     ..sort((left, right) => left.when.compareTo(right.when));
 }
 
@@ -222,6 +261,7 @@ String androidReminderPayload(
           'when': event.when,
           'expires': event.expires,
           if (event.course) 'course': true,
+          if (event.activity) 'activity': true,
         },
     ],
   });
@@ -330,17 +370,23 @@ class SystemReminders {
         final due = waiting.where((event) => event.when <= epoch).toList();
         if (due.isNotEmpty) {
           final courses = due.where((event) => event.course).length;
-          final tasks = due.length - courses;
+          final activities = due.where((event) => event.activity).length;
+          final tasks = due.length - courses - activities;
           final text = due.length == 1
-              ? '${due.single.course ? '上课提醒' : '截止提醒'}：${due.single.title}'
+              ? '${due.single.activity
+                    ? '课堂活动'
+                    : due.single.course
+                    ? '上课提醒'
+                    : '截止提醒'}：${due.single.title}'
               : [
+                  if (activities > 0) '$activities 项课堂活动进行中',
                   if (courses > 0) '$courses 门次即将上课',
                   if (tasks > 0) '$tasks 项作业临期',
                 ].join(' · ');
           try {
             await _channel.invokeMethod<void>('notify', {
               'text': text,
-              'course': courses > 0,
+              'course': courses > 0 && activities == 0,
             });
             for (final event in due) {
               _sent[event.id] = event.expires;
@@ -393,6 +439,7 @@ Future<void> editSystemReminders(
   var repeat = previous.repeat;
   var quiet = previous.quiet;
   var background = previous.backgroundSync;
+  var classroomActivities = previous.classroomActivities;
   var lead = previous.leadHours;
   var classLead = previous.classLeadMinutes;
   var start = previous.quietStart;
@@ -445,6 +492,13 @@ Future<void> editSystemReminders(
                 title: const Text('截止时间系统通知'),
                 value: enabled,
                 onChanged: (value) => setState(() => enabled = value),
+              ),
+              SwitchListTile(
+                title: const Text('超星课堂活动系统通知'),
+                subtitle: const Text('同步发现进行中的抢答、签到或随堂练习时提醒'),
+                value: classroomActivities,
+                onChanged: (value) =>
+                    setState(() => classroomActivities = value),
               ),
               TextFormField(
                 initialValue: '$lead',
@@ -521,6 +575,7 @@ Future<void> editSystemReminders(
                   quietEnd: end,
                   backgroundSync: background,
                   classLeadMinutes: classLead,
+                  classroomActivities: classroomActivities,
                 ),
               );
             },

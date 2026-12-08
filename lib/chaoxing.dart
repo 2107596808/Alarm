@@ -7,6 +7,8 @@ import 'study.dart';
 import 'chapter_progress.dart';
 
 typedef _Course = ({Uri entry, String title});
+typedef ChaoxingActivityCourse = ({Uri page, String title, String fid});
+typedef ChaoxingQuickActivity = ({String key, String title, Uri page});
 typedef _Chapter = ({
   Uri link,
   String title,
@@ -79,6 +81,8 @@ Future<SiteSync> syncChaoxing(
   SiteHttp http, {
   Map<String, int> chapterPriority = const {},
   void Function(List<Work>)? onWork,
+  void Function(List<ClassroomActivities>)? onActivities,
+  void Function(ChaoxingActivityCourse)? onActivityCourse,
   Set<String> selectedCourses = const {},
 }) async {
   final interaction = await http.fetch(
@@ -133,6 +137,7 @@ Future<SiteSync> syncChaoxing(
 
   final allWork = <String, Work>{};
   final excludedWork = <String>{};
+  final classroomActivities = <ClassroomActivities>[];
   var failures = 0;
   final directories = await readBatches(
     courses.values.where(
@@ -141,7 +146,12 @@ Future<SiteSync> syncChaoxing(
           courseSelected(selectedCourses, course.title),
     ),
     (course) async {
-      final chapters = await _chapters(http, course);
+      final chapters = await _chapters(
+        http,
+        course,
+        classroomActivities.add,
+        onActivityCourse,
+      );
       return [
         for (final chapter in chapters)
           (chapter: chapter, course: course.title),
@@ -149,6 +159,7 @@ Future<SiteSync> syncChaoxing(
     },
     failed: (_) => failures++,
   );
+  if (classroomActivities.isNotEmpty) onActivities?.call(classroomActivities);
   final queue = directories.nonNulls.expand((list) => list).indexed.toList();
   int priority(_Chapter chapter) =>
       chapterPriority['${chapter.clazz}:${chapter.id}'] ?? 3;
@@ -181,10 +192,16 @@ Future<SiteSync> syncChaoxing(
     failures: failures,
     workCount: allWork.values.where((item) => !item.stale).length,
     excludedWork: excludedWork,
+    classroomActivities: classroomActivities,
   );
 }
 
-Future<List<_Chapter>> _chapters(SiteHttp http, _Course course) async {
+Future<List<_Chapter>> _chapters(
+  SiteHttp http,
+  _Course course,
+  void Function(ClassroomActivities) onActivities,
+  void Function(ChaoxingActivityCourse)? onActivityCourse,
+) async {
   final page = await http.fetch(course.entry);
   final document = page.document;
   final path = document
@@ -194,6 +211,33 @@ Future<List<_Chapter>> _chapters(SiteHttp http, _Course course) async {
   final courseId = _value(document, 'courseid');
   final clazz = _value(document, 'clazzid');
   final cpi = _value(document, 'cpi');
+  final fid = _value(document, 'fid');
+  final activityEntry = document
+      .querySelector('a[data-url*="/page/active/stuActiveList"]')
+      ?.attributes['data-url'];
+  if (activityEntry != null) {
+    final taskPage = page.url.resolve(activityEntry);
+    final activityPage = classroomActivityPage(
+      taskPage
+          .replace(
+            queryParameters: {
+              'courseid': courseId,
+              'clazzid': clazz,
+              'cpi': cpi,
+              'ut': 's',
+            },
+          )
+          .toString(),
+    );
+    if (activityPage != null && RegExp(r'^\d{1,20}$').hasMatch(fid)) {
+      final target = (page: activityPage, title: course.title, fid: fid);
+      onActivityCourse?.call(target);
+      try {
+        final activity = await readChaoxingActivities(http, target);
+        if (activity != null) onActivities(activity.snapshot);
+      } catch (_) {}
+    }
+  }
   final url = page.url
       .resolve(path)
       .replace(
@@ -263,6 +307,99 @@ Future<List<_Chapter>> _chapters(SiteHttp http, _Course course) async {
     throw const SiteProblem('无法识别超星章节的打开方式。');
   }
   return chapters;
+}
+
+Future<({ClassroomActivities snapshot, List<ChaoxingQuickActivity> quick})?>
+readChaoxingActivities(SiteHttp http, ChaoxingActivityCourse course) async {
+  final params = course.page.queryParameters;
+  final query = {
+    'fid': course.fid,
+    'courseId': params['courseid']!,
+    'classId': params['clazzid']!,
+  };
+  final response = await http.fetch(
+    course.page.replace(
+      path: '/v2/apis/active/student/activelist',
+      queryParameters: {...query, 'showNotStartedActive': '1'},
+    ),
+    from: course.page,
+  );
+  final raw = jsonDecode(response.text);
+  final snapshot = parseChaoxingActivities(raw, course.page, course.title);
+  if (snapshot == null) return null;
+  final quick = <String, ChaoxingQuickActivity>{};
+  final now = DateTime.now();
+  for (final row in (raw as Map)['data']['activeList'] as List) {
+    if (row is! Map ||
+        '${row['activeType']}' != '4' ||
+        '${row['status']}' != '1') {
+      continue;
+    }
+    final id = '${row['id']}';
+    final activity = snapshot.active[id];
+    if (activity == null || !(activity.end?.isAfter(now) ?? true)) continue;
+    final key = '${query['classId']}:$id';
+    quick[key] = (
+      key: key,
+      title: activity.title,
+      page: course.page.replace(
+        path: '/page/answer/stuAnswer',
+        queryParameters: {...query, 'activeId': id, 'timetable': '0'},
+      ),
+    );
+  }
+  return (snapshot: snapshot, quick: quick.values.toList());
+}
+
+ClassroomActivities? parseChaoxingActivities(
+  Object? response,
+  Uri page,
+  String course,
+) {
+  if (response is! Map ||
+      '${response['result']}' != '1' ||
+      response['data'] is! Map ||
+      response['data']['activeList'] is! List) {
+    return null;
+  }
+  final active = <String, ({String title, DateTime? end})>{};
+  for (final row in response['data']['activeList'] as List) {
+    if (row is! Map || '${row['status']}' != '1') continue;
+    final id = '${row['id']}';
+    final type = '${row['activeType']}';
+    if (!RegExp(r'^\d{1,20}$').hasMatch(id) ||
+        !RegExp(r'^\d{1,4}$').hasMatch(type)) {
+      return null;
+    }
+    if (const {'19', '27', '38', '40', '50', '52', '53'}.contains(type)) {
+      continue;
+    }
+    final category = switch (type) {
+      '2' => '签到',
+      '4' => '抢答',
+      '5' => '主题讨论',
+      '42' => '随堂练习',
+      _ => '课堂活动',
+    };
+    final name = clean(
+      [row['nameOne'], row['nameTwo']]
+          .whereType<String>()
+          .map(clean)
+          .where((value) => value.isNotEmpty)
+          .toSet()
+          .join(' · '),
+    );
+    final millis = int.tryParse('${row['endTime']}');
+    active[id] = (
+      title: name.isEmpty || name == category
+          ? category
+          : '$category · ${String.fromCharCodes(name.runes.take(180))}',
+      end: millis != null && millis >= 946684800000 && millis < 4133980800000
+          ? DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true)
+          : null,
+    );
+  }
+  return (page: page, course: course, active: active);
 }
 
 Future<List<Work>> _readChapter(

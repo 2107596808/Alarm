@@ -11,6 +11,7 @@ import 'ai_governance.dart';
 import 'answer_bank.dart';
 import 'app_update.dart';
 import 'chaoxing.dart';
+import 'chaoxing_quick_answer.dart';
 import 'chaoxing_review.dart';
 import 'gdut_api.dart';
 import 'gdut_page.dart';
@@ -238,6 +239,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   SchoolSession? session;
   SchoolLogin? login;
   GdutTaskController? _gdutTasks;
+  ChaoxingQuickAnswer? _quickAnswer;
+  final _activityCourses = ValueNotifier(<String, ChaoxingActivityCourse>{});
   Shelf shelf = Shelf.home;
   WorkFilter filter = WorkFilter.all;
   Site? selectedSite;
@@ -277,6 +280,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     _backgroundRefresh?.cancel();
     _reminders.dispose();
     _gdutTasks?.dispose();
+    _quickAnswer?.dispose();
+    _activityCourses.dispose();
     for (final run in inFlight.values) {
       run.cancel();
     }
@@ -298,6 +303,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
 
   @override
   Future<AppExitResponse> didRequestAppExit() async {
+    _quickAnswer?.stop();
     try {
       await session?.checkpoint();
     } catch (_) {}
@@ -335,6 +341,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           store: store,
           initialCheck: check,
           beforeRestart: () async {
+            _quickAnswer?.stop();
             await session?.checkpoint();
             if (ready) await store.save(data);
           },
@@ -479,6 +486,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
 
   Future<void> _changeSelectedCourses(Site site, Set<String> courses) async {
     if (!mounted || !ready) return;
+    if (_quickAnswer?.course case final current?
+        when site == Site.chaoxing &&
+            courses.isNotEmpty &&
+            !courseSelected(courses, current.title)) {
+      _quickAnswer?.stop();
+    }
     setState(() => data.setSelectedCourses(site, courses));
     await persist();
     if (inFlight.containsKey(site)) {
@@ -540,6 +553,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             await editSystemReminders(context, _reminders);
             await _refreshSystemReminders();
           },
+          onQuickAnswer: ready ? _showQuickAnswer : null,
           onPlatforms: () => _showShelfFromSettings(Shelf.platforms),
           onAi: () => _showShelfFromSettings(Shelf.ai),
           onAiGovernance: () => Navigator.of(context).push<void>(
@@ -573,6 +587,143 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
               ? () => _showStudyTools(StudyToolsAction.tray)
               : null,
           onDataTools: _showStudyTools,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showQuickAnswer() async {
+    final school = session;
+    if (!ready || !mounted || school == null || _toolsOpen) return;
+    final monitor = _quickAnswer ??= ChaoxingQuickAnswer(
+      session: school,
+      interceptRequest: widget.interceptBrowserRequest,
+      connect: (current) => widget.siteClient(
+        Site.chaoxing,
+        (url) => school.cookies(url, isCurrent: current),
+        (url, cookies) => school.receive(url, cookies, isCurrent: current),
+      ),
+      onResult: (activity, outcome) {
+        if (!mounted) return;
+        final now = DateTime.now();
+        setState(() {
+          data.addNotices([
+            Notice(
+              'quick:${activity.key}:${now.microsecondsSinceEpoch}',
+              '${activity.title} · $outcome',
+              '超星自动抢答',
+              now,
+            ),
+          ]);
+        });
+        unawaited(persist());
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('${activity.title} · $outcome')));
+      },
+    );
+    final selected = data.coursesFor(Site.chaoxing);
+    List<ChaoxingActivityCourse> courses() =>
+        _activityCourses.value.values
+            .where(
+              (course) =>
+                  selected.isEmpty || courseSelected(selected, course.title),
+            )
+            .toList()
+          ..sort((left, right) => left.title.compareTo(right.title));
+    final loading = courses().isEmpty;
+    final directory = loading
+        ? (inFlight[Site.chaoxing]?.result ?? sync(Site.chaoxing))
+        : Future<void>.value();
+    String? selectedClass;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => FutureBuilder<void>(
+        future: directory,
+        builder: (context, refresh) => ListenableBuilder(
+          listenable: Listenable.merge([monitor, _activityCourses]),
+          builder: (context, _) => StatefulBuilder(
+            builder: (context, setDialogState) {
+              final choices = courses();
+              final active = monitor.until;
+              final current = active == null
+                  ? choices
+                            .where(
+                              (course) =>
+                                  course.page.queryParameters['clazzid'] ==
+                                  selectedClass,
+                            )
+                            .firstOrNull ??
+                        choices.firstOrNull
+                  : monitor.course;
+              return AlertDialog(
+                title: const Text('超星自动抢答'),
+                scrollable: true,
+                content: SizedBox(
+                  width: 430,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 12,
+                    children: [
+                      if (active == null && choices.isNotEmpty)
+                        DropdownButtonFormField<String>(
+                          initialValue:
+                              current?.page.queryParameters['clazzid'],
+                          isExpanded: true,
+                          decoration: const InputDecoration(labelText: '监测课程'),
+                          items: [
+                            for (final course in choices)
+                              DropdownMenuItem(
+                                value: course.page.queryParameters['clazzid'],
+                                child: Text(
+                                  course.title,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: (value) =>
+                              setDialogState(() => selectedClass = value),
+                        ),
+                      if (active != null)
+                        Text(
+                          '${current?.title ?? ''} · ${formatChina(active)} 结束',
+                        ),
+                      if (choices.isEmpty && active == null)
+                        Text(
+                          refresh.connectionState == ConnectionState.done
+                              ? '没有读到课程任务入口。请确认超星已经登录并同步课程。'
+                              : '正在同步超星课程…',
+                        ),
+                      const Text(
+                        '开启后每 12 秒检查这门课，最多运行 90 分钟。请保持学习台运行。需要先输入答案的活动会提示手动处理。',
+                      ),
+                      Text(monitor.state),
+                      if (monitor.latest case final latest?) Text(latest),
+                    ],
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('关闭面板'),
+                  ),
+                  if (active != null)
+                    FilledButton(
+                      onPressed: monitor.stop,
+                      child: const Text('停止'),
+                    ),
+                  if (active == null)
+                    FilledButton(
+                      onPressed: current == null || !monitor.canStart
+                          ? null
+                          : () => monitor.start(current),
+                      child: const Text('开启自动抢答'),
+                    ),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -635,6 +786,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   }
 
   Future<void> _cancelSyncForTransfer() async {
+    _quickAnswer?.stop();
     final pending = inFlight.values.map((run) {
       run.cancel();
       return run.result;
@@ -760,6 +912,25 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           client,
           chapterPriority: _chapterPriority(now),
           selectedCourses: target == null ? selectedCourses : const {},
+          onActivityCourse: (course) {
+            if (!mounted || run.cancelled) return;
+            final id = course.page.queryParameters['clazzid']!;
+            final known = _activityCourses.value;
+            if (known[id] != course) {
+              _activityCourses.value = {...known, id: course};
+            }
+          },
+          onActivities: (activities) {
+            if (!mounted || run.cancelled) return;
+            setState(() {
+              final unread = data.unread.map((notice) => notice.id).toSet();
+              data.updateClassroomActivities(activities, DateTime.now());
+              added += data.unread
+                  .where((notice) => !unread.contains(notice.id))
+                  .length;
+            });
+            unawaited(persist());
+          },
           onWork: (works) {
             if (!mounted || run.cancelled) return;
             final visible = selectedCourses.isEmpty
@@ -1225,6 +1396,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                     itemBuilder: (context, index) {
                       final notice = data.notices[index];
                       final read = data.read.contains(notice.id);
+                      final activity = notice.activityPage != null;
+                      final canOpen = activity || notice.workKey != null;
                       final colors = Theme.of(context).colorScheme;
                       return ListTile(
                         contentPadding: const EdgeInsets.symmetric(
@@ -1232,7 +1405,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                           vertical: 6,
                         ),
                         leading: Icon(
-                          notice.workKey == null
+                          activity
+                              ? Icons.record_voice_over_outlined
+                              : notice.workKey == null
                               ? Icons.event_note_outlined
                               : Icons.schedule_outlined,
                           color: read
@@ -1247,13 +1422,17 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                 : FontWeight.w700,
                           ),
                         ),
-                        subtitle: Text(notice.detail),
-                        trailing: notice.workKey == null
-                            ? null
-                            : const Icon(Icons.chevron_right),
-                        onTap: notice.workKey == null
-                            ? null
-                            : () => Navigator.pop(context, notice),
+                        subtitle: Text(
+                          activity
+                              ? '${notice.detail} · 同步时进行中'
+                              : notice.detail,
+                        ),
+                        trailing: canOpen
+                            ? const Icon(Icons.chevron_right)
+                            : null,
+                        onTap: canOpen
+                            ? () => Navigator.pop(context, notice)
+                            : null,
                       );
                     },
                   ),
@@ -1282,6 +1461,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     if (chosen != null && mounted) {
       setState(() => data.read.add(chosen.id));
       unawaited(persist());
+      if (chosen.activityPage case final page?) {
+        await openSite(Site.chaoxing, page: page);
+        return;
+      }
       final work = data.work[chosen.workKey];
       if (work != null && mounted) await openWork(work);
     }
