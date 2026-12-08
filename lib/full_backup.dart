@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'answer.dart' show aiEndpoint;
 import 'backup_protection.dart';
 import 'chaoxing_review.dart';
+import 'gdut_task_preferences.dart' show gdutTaskSettingsKey;
 import 'material_backup.dart';
 import 'materials.dart';
 import 'platform_backup.dart';
@@ -16,7 +17,12 @@ const fullBackupLimit = 32 * 1024 * 1024;
 const fullBackupTooLarge = FormatException('全量备份超过 32 MB，无法在本机处理。');
 const _format = 'StudyAlarm.full';
 const _invalid = FormatException('全量备份格式无效或版本不受支持。');
-const _localSettings = ['reminders', 'ai-policy', 'ai-usage'];
+const _localSettings = [
+  'reminders',
+  'ai-policy',
+  'ai-usage',
+  gdutTaskSettingsKey,
+];
 
 class FullBackup {
   const FullBackup({

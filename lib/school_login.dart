@@ -387,6 +387,12 @@ class SchoolLogin {
           return _challengeRequired;
         } else if (state == 'consent') {
           return _consentRequired;
+        } else if (state == 'formChanged') {
+          return const LoginResult(
+            false,
+            'Classviva 登录表单在提交前被重置，请在应用内登录。',
+            verification: true,
+          );
         } else if (state == 'failed') {
           if (site == Site.classviva &&
               route == ClassvivaLoginRoute.automatic &&

@@ -318,10 +318,15 @@ void registerLoginTests() {
               <button id="loginbtn" type="submit">Platform account</button>
             </form>
             <script>
+              const username = document.getElementById("username");
+              const password = document.getElementById("password");
+              username.addEventListener("focusout", () => {
+                setTimeout(() => { password.value = ""; }, 50);
+              }, {once: true});
               document.querySelector("form").onsubmit = event => {
                 event.preventDefault();
-                if (["guest-student", "guest@hkust-gz.edu.cn"].includes(document.getElementById("username").value) &&
-                    document.getElementById("password").value === "fixture-password") {
+                if (["guest-student", "guest@hkust-gz.edu.cn"].includes(username.value) &&
+                    password.value === "fixture-password") {
                   location.href = "/my/?passed=true";
                 } else {
                   document.querySelector('#loginerrormessage').textContent = "Invalid login, please try again";

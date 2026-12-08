@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'materials.dart';
 import 'chapter_progress.dart';
+import 'windows_credential_store.dart';
 
 enum Site {
   gdut('广工教务', '课表', 'https://jxfw.gdut.edu.cn/'),
@@ -1030,6 +1031,14 @@ class StudyStore {
   static const _secure = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
   );
+  static WindowsCredentialStore? _windowsCredentials;
+
+  static void useWindowsCredentialStore() {
+    _windowsCredentials = WindowsCredentialStore(
+      getApplicationSupportDirectory,
+    );
+  }
+
   static Future<void> _pendingSecureAccess = Future.value();
   final Directory? supportDirectory;
   final String storageKeyPrefix;
@@ -1046,14 +1055,19 @@ class StudyStore {
     return next;
   }
 
-  static Future<String?> _readSecret(String key) =>
-      _accessSecure(() => _secure.read(key: key));
-
-  static Future<void> _writeSecret(String key, String? value) => _accessSecure(
-    () => value == null
-        ? _secure.delete(key: key)
-        : _secure.write(key: key, value: value),
+  static Future<String?> _readSecret(String key) => _accessSecure(
+    () => _windowsCredentials?.read(key) ?? _secure.read(key: key),
   );
+
+  static Future<void> _writeSecret(String key, String? value) =>
+      _accessSecure(() {
+        if (_windowsCredentials case final storage?) {
+          return storage.write(key, value);
+        }
+        return value == null
+            ? _secure.delete(key: key)
+            : _secure.write(key: key, value: value);
+      });
 
   MaterialLibrary get materials => MaterialLibrary(directory);
 

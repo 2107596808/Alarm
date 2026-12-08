@@ -99,12 +99,12 @@
     loginName = username.replace(/@hkust-gz\.edu\.cn$/i, "");
   }
   const initial = !submitted.includes(realm) && !prepared.includes(realm);
+  const set = (input, value) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  };
   if (initial || fillOnly) {
-    const set = (input, value) => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-    };
     set(user, loginName);
     set(field, password);
   }
@@ -166,6 +166,12 @@
     if (usable(checkbox) && !checkbox.checked) checkbox.click();
   }
   if (classviva) {
+    if (user.value !== loginName) set(user, loginName);
+    if (field.value !== password) set(field, password);
+    if (!usable(user) || !usable(field) || !usable(button) ||
+        user.value !== loginName || field.value !== password) {
+      return { state: "formChanged", realm };
+    }
     window.studyAlarmClassvivaLoginErrors = new Map(errorNodes.map(node => [node, node.textContent.trim()]));
   }
   button.click();

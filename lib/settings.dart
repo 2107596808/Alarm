@@ -197,34 +197,29 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ],
               ),
-              _group(
-                '平台与账号',
-                Icons.hub_outlined,
-                '登录状态、已保存的账号密码和学习档案。',
-                [
-                  if (onPlatforms != null)
-                    _actionTile(
-                      Icons.hub_outlined,
-                      '平台账号与登录',
-                      '登录状态、账号密码、自动续登和同步课程范围',
-                      onPlatforms!,
-                    ),
-                  if (onProfiles != null)
-                    _actionTile(
-                      Icons.switch_account_outlined,
-                      '账号与学期档案',
-                      '创建或切换独立学习档案',
-                      onProfiles!,
-                    ),
-                  if (onPlatformBackup != null)
-                    _actionTile(
-                      Icons.backup_outlined,
-                      '平台账号与会话备份',
-                      '按平台导出或恢复账号和登录会话',
-                      onPlatformBackup!,
-                    ),
-                ],
-              ),
+              _group('平台与账号', Icons.hub_outlined, '登录状态、已保存的账号密码和学习档案。', [
+                if (onPlatforms != null)
+                  _actionTile(
+                    Icons.hub_outlined,
+                    '平台账号与登录',
+                    '登录状态、账号密码、自动续登和同步课程范围',
+                    onPlatforms!,
+                  ),
+                if (onProfiles != null)
+                  _actionTile(
+                    Icons.switch_account_outlined,
+                    '账号与学期档案',
+                    '创建或切换独立学习档案',
+                    onProfiles!,
+                  ),
+                if (onPlatformBackup != null)
+                  _actionTile(
+                    Icons.backup_outlined,
+                    '平台账号与会话备份',
+                    '按平台导出或恢复账号和登录会话',
+                    onPlatformBackup!,
+                  ),
+              ]),
               _group(
                 '答题与 AI',
                 Icons.auto_awesome_outlined,
@@ -260,27 +255,22 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                 ],
               ),
-              _group(
-                '外观与更新',
-                Icons.palette_outlined,
-                '主题配色和版本更新。',
-                [
-                  if (onAppearance != null)
-                    _actionTile(
-                      Icons.palette_outlined,
-                      '外观与主题',
-                      '浅色、深色和主题配色',
-                      onAppearance!,
-                    ),
-                  if (onUpdate != null)
-                    _actionTile(
-                      Icons.system_update_alt_outlined,
-                      '检查更新',
-                      '检查新版本和启动时自动检查',
-                      onUpdate!,
-                    ),
-                ],
-              ),
+              _group('外观与更新', Icons.palette_outlined, '主题配色和版本更新。', [
+                if (onAppearance != null)
+                  _actionTile(
+                    Icons.palette_outlined,
+                    '外观与主题',
+                    '浅色、深色和主题配色',
+                    onAppearance!,
+                  ),
+                if (onUpdate != null)
+                  _actionTile(
+                    Icons.system_update_alt_outlined,
+                    '检查更新',
+                    '检查新版本和启动时自动检查',
+                    onUpdate!,
+                  ),
+              ]),
               _group(
                 '数据与备份',
                 Icons.inventory_2_outlined,
@@ -382,6 +372,7 @@ class PlatformsPage extends StatelessWidget {
     required this.courses,
     required this.selectedCourses,
     required this.onCoursesChanged,
+    this.onCourseSelection,
   });
 
   final StudyStore store;
@@ -396,6 +387,7 @@ class PlatformsPage extends StatelessWidget {
   final Map<Site, List<String>> courses;
   final Map<Site, Set<String>> selectedCourses;
   final Future<void> Function(Site, Set<String>) onCoursesChanged;
+  final VoidCallback? onCourseSelection;
 
   Future<void> editAccount(BuildContext context, Site site) async {
     try {
@@ -584,6 +576,14 @@ class PlatformsPage extends StatelessWidget {
                 icon: const Icon(Icons.open_in_new_rounded, size: 17),
                 label: const Text('打开原站'),
               ),
+              if (site == Site.gdut)
+                TextButton.icon(
+                  onPressed: ready && onCourseSelection != null
+                      ? onCourseSelection
+                      : null,
+                  icon: const Icon(Icons.bolt_outlined, size: 17),
+                  label: const Text('选课'),
+                ),
               if (site != Site.gdut)
                 TextButton.icon(
                   onPressed: ready && courseOptions.isNotEmpty

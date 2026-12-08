@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Platform, SocketException;
+import 'dart:io' show PathAccessException, Platform, SocketException;
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
@@ -12,6 +12,9 @@ import 'answer_bank.dart';
 import 'app_update.dart';
 import 'chaoxing.dart';
 import 'chaoxing_review.dart';
+import 'gdut_api.dart';
+import 'gdut_page.dart';
+import 'gdut_task_controller.dart';
 import 'historical_answer_bank_page.dart';
 import 'school_browser.dart';
 import 'school_session.dart';
@@ -32,6 +35,7 @@ import 'update_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows) StudyStore.useWindowsCredentialStore();
   StudyProfiles? profiles;
   try {
     profiles = await StudyProfiles.open();
@@ -233,6 +237,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   StudyData data = StudyData();
   SchoolSession? session;
   SchoolLogin? login;
+  GdutTaskController? _gdutTasks;
   Shelf shelf = Shelf.home;
   WorkFilter filter = WorkFilter.all;
   Site? selectedSite;
@@ -271,6 +276,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     _catalogSearch.dispose();
     _backgroundRefresh?.cancel();
     _reminders.dispose();
+    _gdutTasks?.dispose();
     for (final run in inFlight.values) {
       run.cancel();
     }
@@ -905,14 +911,15 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       if (!run.cancelled) {
         try {
           run.stage = '保存登录状态';
-          await session!.checkpoint(
-            site: site,
-            isCurrent: () => !run.cancelled,
-          );
+          await session!
+              .checkpoint(site: site, isCurrent: () => !run.cancelled)
+              .timeout(const Duration(seconds: 10));
         } catch (_) {
           if (mounted && !run.cancelled) {
             run.fail(SyncOutcome.storage);
-            setState(() => messages[site] = '本次登录状态未能保存，请检查系统凭据存储。');
+            setState(() {
+              messages[site] = '${messages[site]} · 登录状态未保存';
+            });
           }
         }
       }
@@ -924,7 +931,15 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       added += data.notices.length - before;
     });
     run.stage = '保存本地快照';
-    await persist(onFailure: () => run.fail(SyncOutcome.storage));
+    await persist(
+      onFailure: () {
+        if (!mounted || run.cancelled) return;
+        run.fail(SyncOutcome.storage);
+        setState(() {
+          messages[site] = '${messages[site]} · 本地快照未保存';
+        });
+      },
+    );
     if (mounted && !run.cancelled && added > 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -953,11 +968,14 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     try {
       await store.save(data);
       if (mounted && widget.systemServices) unawaited(_reminders.refresh(data));
-    } catch (_) {
+    } catch (error) {
       onFailure?.call();
       if (mounted) {
+        final message = error is PathAccessException
+            ? '本地快照保存失败。系统拒绝写入学习台数据目录。'
+            : '本地快照保存失败。';
         ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('本地快照保存失败。')));
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     }
   }
@@ -1025,6 +1043,30 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       syncPaused.remove(site);
       await sync(site);
     }
+  }
+
+  Future<void> _showCourseSelection() async {
+    final gdutSession = session;
+    final gdutLogin = login;
+    if (gdutSession == null || gdutLogin == null) return;
+    final tasks = _gdutTasks ??= GdutTaskController(
+      GdutClient(
+        readCookies: (url) =>
+            gdutSession.cookies(url, isCurrent: () => mounted),
+        writeCookies: (url, cookies) =>
+            gdutSession.receive(url, cookies, isCurrent: () => mounted),
+      ),
+    );
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => GdutPage(
+          store: store,
+          session: gdutSession,
+          login: gdutLogin,
+          tasks: tasks,
+        ),
+      ),
+    );
   }
 
   Future<void> openWork(Work work, {bool readPublishedAnswers = false}) async {
@@ -1387,6 +1429,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                                         site: data.coursesFor(site),
                                     },
                                     onCoursesChanged: _changeSelectedCourses,
+                                    onCourseSelection: _showCourseSelection,
                                   ),
                                   Shelf.ai => AiPage(store: store),
                                 },
@@ -1750,10 +1793,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
 
   Widget emptyTimetable() =>
       section('广工教务', Icons.calendar_view_week_outlined, [
-        empty(
-          '连接广工教务，读取本周及接下来三周的安排。',
-          icon: Icons.school_outlined,
-        ),
+        empty('连接广工教务，读取本周及接下来三周的安排。', icon: Icons.school_outlined),
         Align(
           alignment: Alignment.centerLeft,
           child: FilledButton.tonal(
@@ -1816,8 +1856,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           '${tasks.length} 项作业',
           Icons.fact_check_outlined,
           tasks.isEmpty
-            ? [empty('当前筛选下没有作业。', icon: Icons.filter_list_off_outlined)]
-            : tasks.map(workTile).toList(),
+              ? [empty('当前筛选下没有作业。', icon: Icons.filter_list_off_outlined)]
+              : tasks.map(workTile).toList(),
         ),
       ],
     );
@@ -1961,9 +2001,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                     '${entry.value.length} 项${site == Site.unipus ? '必修任务' : '作业'}',
                     style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
                   ),
-                  childrenPadding: const EdgeInsets.only(
-                    bottom: StudySpace.sm,
-                  ),
+                  childrenPadding: const EdgeInsets.only(bottom: StudySpace.sm),
                   children: [
                     for (final task in entry.value)
                       ListTile(
