@@ -3,20 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'study.dart';
+import 'study_ui.dart';
 
 const _weekdays = ['一', '二', '三', '四', '五', '六', '日'];
-const _courseColors = [
-  Color(0xfff8cdc5),
-  Color(0xffd1e2fc),
-  Color(0xfff8e6ab),
-  Color(0xffcde9d6),
-  Color(0xffe5d7f5),
-  Color(0xffffddc2),
-  Color(0xffc5e9e9),
-  Color(0xfff7d6e8),
-  Color(0xffdfe9bd),
-  Color(0xffd5dcf7),
-];
 
 class TimetablePage extends StatelessWidget {
   const TimetablePage({
@@ -72,21 +61,28 @@ class TimetablePage extends StatelessWidget {
             .toList()
           ..sort();
     final colorsByTitle = {
-      for (final (position, title) in titles.indexed)
-        title: _courseColors[position % _courseColors.length],
+      for (final title in titles)
+        title: StudyCourseColors.indexOfTitle(title, titles),
     };
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: desktop ? 28 : 8),
+      padding: EdgeInsets.symmetric(
+        horizontal: desktop ? StudySpace.xl : StudySpace.sm,
+      ),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1260),
+          constraints: const BoxConstraints(maxWidth: StudyWidth.wide),
           child: Column(
             children: [
               Padding(
-                padding: EdgeInsets.fromLTRB(4, desktop ? 12 : 2, 4, 8),
+                padding: EdgeInsets.fromLTRB(
+                  StudySpace.xs,
+                  desktop ? StudySpace.md : StudySpace.xs,
+                  StudySpace.xs,
+                  StudySpace.sm,
+                ),
                 child: Row(
                   children: [
                     Expanded(
@@ -119,8 +115,8 @@ class TimetablePage extends StatelessWidget {
                       ],
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 8,
+                          horizontal: StudySpace.xs,
+                          vertical: StudySpace.sm,
                         ),
                         child: Row(
                           children: [
@@ -164,12 +160,12 @@ class TimetablePage extends StatelessWidget {
               ),
               Expanded(
                 child: Card(
-                  margin: const EdgeInsets.only(bottom: 8),
+                  margin: const EdgeInsets.only(bottom: StudySpace.sm),
                   elevation: 0,
                   clipBehavior: Clip.antiAlias,
                   color: colors.surfaceContainerLowest,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(StudyRadius.card),
                     side: BorderSide(color: colors.outlineVariant),
                   ),
                   child: _WeekGrid(
@@ -234,7 +230,7 @@ class _WeekGrid extends StatelessWidget {
   final List<DateTime> dates;
   final String today;
   final List<Lesson> lessons;
-  final Map<String, Color> colorsByTitle;
+  final Map<String, int> colorsByTitle;
 
   @override
   Widget build(BuildContext context) {
@@ -264,13 +260,23 @@ class _WeekGrid extends StatelessWidget {
       builder: (context, box) {
         final roomy = box.maxWidth >= 660;
         final axis = (roomy ? 64 : 40) * scale;
-        final row = (roomy ? 62 : 53) * scale;
+        // Fit all periods on one screen: size each row from the height that is
+        // actually available, never exceeding the comfortable default.
+        final headerHeight = 51 * scale;
+        final periods = lessonPeriodTimes.length;
+        final available = box.maxHeight.isFinite
+            ? (box.maxHeight - headerHeight) / periods
+            : double.infinity;
+        final row = math.min(
+          (roomy ? 62 : 53) * scale,
+          available.isFinite ? math.max(available, 30 * scale) : double.infinity,
+        );
         final width = math.max(box.maxWidth, axis + 7 * 36 * scale);
         final dayWidth = (width - axis) / 7;
         final line = colors.outlineVariant.withValues(alpha: 0.46);
         final highlight = colors.primary.withValues(alpha: 0.055);
         final header = Container(
-          height: 51 * scale,
+          height: headerHeight,
           decoration: BoxDecoration(
             color: colors.surfaceContainerLow,
             border: Border(bottom: BorderSide(color: colors.outlineVariant)),
@@ -299,7 +305,7 @@ class _WeekGrid extends StatelessWidget {
                         color: day == todayIndex
                             ? colors.primaryContainer
                             : null,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(StudyRadius.chip),
                       ),
                       child: Center(
                         child: Text(
@@ -370,25 +376,28 @@ class _WeekGrid extends StatelessWidget {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Text(
-                              '${index + 1}',
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                fontWeight: FontWeight.w800,
+                            if (row >= 34 * scale)
+                              Text(
+                                '${index + 1}',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                ),
                               ),
-                            ),
-                            FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                '${slot.start}\n${slot.end}',
-                                softWrap: false,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: colors.onSurfaceVariant,
-                                  fontSize: roomy ? 11 : 9.5,
-                                  height: 1.12,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
+                            Flexible(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  '${slot.start}\n${slot.end}',
+                                  softWrap: false,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: colors.onSurfaceVariant,
+                                    fontSize: roomy ? 11 : 9.5,
+                                    height: 1.12,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
@@ -407,7 +416,7 @@ class _WeekGrid extends StatelessWidget {
                     height: row * (item.block.end - item.block.start + 1),
                     child: _CourseBlock(
                       lesson: item.block.lesson,
-                      color: colorsByTitle[item.block.lesson.title]!,
+                      colorIndex: colorsByTitle[item.block.lesson.title]!,
                     ),
                   ),
             ],
@@ -427,13 +436,18 @@ class _WeekGrid extends StatelessWidget {
                     children: [
                       if (lessons.isEmpty)
                         const Padding(
-                          padding: EdgeInsets.all(12),
+                          padding: EdgeInsets.all(StudySpace.md),
                           child: Text('本周没有已同步的课程。'),
                         ),
                       grid,
                       if (unplaced.isNotEmpty) ...[
                         const Padding(
-                          padding: EdgeInsets.fromLTRB(12, 14, 12, 4),
+                          padding: EdgeInsets.fromLTRB(
+                            StudySpace.md,
+                            StudySpace.md,
+                            StudySpace.md,
+                            StudySpace.xs,
+                          ),
                           child: Text('日期或节次待确认'),
                         ),
                         for (final lesson in unplaced)
@@ -462,36 +476,34 @@ class _WeekGrid extends StatelessWidget {
 }
 
 class _CourseBlock extends StatelessWidget {
-  const _CourseBlock({required this.lesson, required this.color});
+  const _CourseBlock({required this.lesson, required this.colorIndex});
 
   final Lesson lesson;
-  final Color color;
+  final int colorIndex;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final textColor = dark
-        ? theme.colorScheme.onSurface
-        : const Color(0xff292b2e);
-    final background = dark
-        ? Color.alphaBlend(
-            color.withValues(alpha: 0.28),
-            theme.colorScheme.surfaceContainer,
-          )
-        : color;
+    final blockColors = StudyCourseColors.resolve(colorIndex, theme.brightness);
+    final textColor = blockColors.foreground;
+    final background = blockColors.background;
     return Padding(
-      padding: const EdgeInsets.all(2),
+      padding: const EdgeInsets.all(StudySpace.xs),
       child: Material(
         color: background,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(StudyRadius.chip),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () => _showLesson(context, lesson),
           child: LayoutBuilder(
             builder: (context, box) {
               final compact = box.maxWidth < 66;
-              final font = compact ? 10.5 : 13.0;
+              // Shrink the type when the fitted rows leave little room, so the
+              // title and classroom stay readable on a single screen.
+              final short = box.maxHeight < 52;
+              final font = short
+                  ? (compact ? 9.5 : 11.0)
+                  : (compact ? 10.5 : 13.0);
               final room = lesson.room.isNotEmpty && box.maxWidth >= 28;
               final scaler = MediaQuery.textScalerOf(context);
               final roomHeight = room ? scaler.scale(font - 1) * 1.2 + 3 : 0;
@@ -502,8 +514,8 @@ class _CourseBlock extends StatelessWidget {
                       .clamp(1, compact ? 5 : 4);
               return Padding(
                 padding: EdgeInsets.symmetric(
-                  horizontal: compact ? 2 : 6,
-                  vertical: 3,
+                  horizontal: compact ? StudySpace.xs : StudySpace.sm,
+                  vertical: StudySpace.xs,
                 ),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -525,7 +537,7 @@ class _CourseBlock extends StatelessWidget {
                     if (room)
                       Flexible(
                         child: Padding(
-                          padding: const EdgeInsets.only(top: 3),
+                          padding: const EdgeInsets.only(top: StudySpace.xs),
                           child: Text(
                             lesson.room,
                             overflow: TextOverflow.clip,

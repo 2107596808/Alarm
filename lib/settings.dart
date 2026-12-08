@@ -163,9 +163,14 @@ class _SettingsPageState extends State<SettingsPage> {
     body: SafeArea(
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
+          constraints: const BoxConstraints(maxWidth: StudyWidth.settings),
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 20, 16, 32),
+            padding: const EdgeInsets.fromLTRB(
+              StudySpace.lg,
+              StudySpace.lg,
+              StudySpace.lg,
+              StudySpace.xxl,
+            ),
             children: [
               Panel(
                 child: Column(
@@ -175,9 +180,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       '学习与临期',
                       icon: Icons.schedule_outlined,
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: StudySpace.sm),
                     const Text('临期窗口会影响工作台统计、临期筛选和作业排序。系统通知提前时间在提醒设置中单独配置。'),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: StudySpace.md),
                     DropdownButtonFormField<int>(
                       initialValue: nearDays,
                       decoration: const InputDecoration(
@@ -203,7 +208,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: StudySpace.md),
               Panel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -212,9 +217,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       '课程同步',
                       icon: Icons.menu_book_outlined,
                     ),
-                    const SizedBox(height: 4),
+              const SizedBox(height: StudySpace.xs),
                     const Text('选择后，全量同步只更新选中的课程。未选择时同步全部课程。'),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: StudySpace.sm),
                     for (final site in [
                       Site.classviva,
                       Site.chaoxing,
@@ -224,7 +229,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: StudySpace.md),
               Panel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -254,7 +259,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: StudySpace.md),
               Panel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -287,7 +292,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: StudySpace.md),
               Panel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -310,7 +315,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: StudySpace.md),
               Panel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -558,7 +563,7 @@ class PlatformsPage extends StatelessWidget {
                 Site.chaoxing => Icons.menu_book_outlined,
                 Site.unipus => Icons.translate_rounded,
               }),
-              const SizedBox(width: 12),
+              const SizedBox(width: StudySpace.md),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -580,13 +585,13 @@ class PlatformsPage extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: StudySpace.md),
           InlineStatus(
             status,
             icon: reading ? Icons.sync_rounded : Icons.history_rounded,
           ),
           if (lastSync != null) ...[
-            const SizedBox(height: 7),
+            const SizedBox(height: StudySpace.sm),
             Text(
               '上次同步 ${formatChina(lastSync)}',
               style: theme.textTheme.bodySmall?.copyWith(
@@ -594,7 +599,7 @@ class PlatformsPage extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 12),
+          const SizedBox(height: StudySpace.md),
           Wrap(
             spacing: 8,
             runSpacing: 4,
@@ -723,7 +728,7 @@ class _AccountEditorState extends State<_AccountEditor> {
             autocorrect: false,
             enableSuggestions: false,
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: StudySpace.md),
           TextField(
             controller: password,
             decoration: InputDecoration(
@@ -734,7 +739,7 @@ class _AccountEditorState extends State<_AccountEditor> {
             autocorrect: false,
             enableSuggestions: false,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: StudySpace.sm),
           CheckboxListTile(
             value: remember,
             onChanged: busy
@@ -758,7 +763,7 @@ class _AccountEditorState extends State<_AccountEditor> {
             ),
           ),
           if (widget.site == Site.classviva) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: StudySpace.sm),
             DropdownButtonFormField<ClassvivaLoginRoute>(
               initialValue: classvivaRoute,
               isExpanded: true,
@@ -774,10 +779,10 @@ class _AccountEditorState extends State<_AccountEditor> {
                     },
             ),
           ],
-          const SizedBox(height: 12),
+          const SizedBox(height: StudySpace.md),
           const InlineStatus('登录状态和密码均只保存在此设备。', icon: Icons.lock_outline),
           if (error case final message?) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: StudySpace.sm),
             InlineStatus(message, error: true),
           ],
         ],
@@ -896,7 +901,7 @@ class _PlatformLoginPageState extends State<PlatformLoginPage> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(StudySpace.md),
         child: InlineStatus(
           _message ?? '请完成平台要求的验证。',
           icon: Icons.verified_user_outlined,
@@ -957,11 +962,11 @@ class _PlatformLoginPageState extends State<PlatformLoginPage> {
           ? _verificationPage()
           : Center(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(StudySpace.lg),
                 child: SizedBox(
                   width: 460,
                   child: Panel(
-                    padding: const EdgeInsets.all(22),
+                    padding: const EdgeInsets.all(StudySpace.xl),
                     child: _loading
                         ? const Center(
                             child: CircularProgressIndicator(
@@ -976,15 +981,15 @@ class _PlatformLoginPageState extends State<PlatformLoginPage> {
                                 _account?.username ?? '保存平台账号',
                                 icon: Icons.account_circle_outlined,
                               ),
-                              const SizedBox(height: 10),
+                              const SizedBox(height: StudySpace.md),
                               const Text('学习台优先恢复会话，失效后使用保存的账号继续登录。'),
-                              const SizedBox(height: 18),
+                              const SizedBox(height: StudySpace.lg),
                               FilledButton.icon(
                                 onPressed: _busy ? null : _signIn,
                                 icon: const Icon(Icons.login_rounded),
                                 label: Text(_busy ? '正在登录…' : '自动登录'),
                               ),
-                              const SizedBox(height: 8),
+                              const SizedBox(height: StudySpace.sm),
                               OutlinedButton.icon(
                                 onPressed: _busy ? null : _edit,
                                 icon: const Icon(Icons.key_outlined),
@@ -997,7 +1002,7 @@ class _PlatformLoginPageState extends State<PlatformLoginPage> {
                                 child: const Text('应用内验证登录'),
                               ),
                               if (_message case final message?) ...[
-                                const SizedBox(height: 10),
+                                const SizedBox(height: StudySpace.md),
                                 InlineStatus(message),
                               ],
                             ],
@@ -1605,14 +1610,14 @@ class _AiPageState extends State<AiPage> {
   Widget build(BuildContext context) => Align(
     alignment: Alignment.topLeft,
     child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 1040),
+      constraints: const BoxConstraints(maxWidth: StudyWidth.content),
       child: LayoutBuilder(
         builder: (context, bounds) {
           final modelSettings = Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _connectionPanel(),
-              const SizedBox(height: 16),
+              const SizedBox(height: StudySpace.lg),
               _capabilitiesPanel(),
             ],
           );
@@ -1625,16 +1630,16 @@ class _AiPageState extends State<AiPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(child: modelSettings),
-                    const SizedBox(width: 16),
+                    const SizedBox(width: StudySpace.lg),
                     Expanded(child: audio),
                   ],
                 )
               else ...[
                 modelSettings,
-                const SizedBox(height: 16),
+                const SizedBox(height: StudySpace.lg),
                 audio,
               ],
-              const SizedBox(height: 16),
+              const SizedBox(height: StudySpace.lg),
               _actionsPanel(),
             ],
           );
@@ -1648,9 +1653,9 @@ class _AiPageState extends State<AiPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SectionHeading('答题模型', icon: Icons.hub_outlined),
-        const SizedBox(height: 8),
+        const SizedBox(height: StudySpace.sm),
         const Text('使用兼容 Chat Completions 的服务。AI 填答会向此服务发送题目和相关资料。'),
-        const SizedBox(height: 16),
+        const SizedBox(height: StudySpace.lg),
         TextField(
           enabled: !busy,
           controller: address,
@@ -1666,7 +1671,7 @@ class _AiPageState extends State<AiPage> {
             prefixIcon: Icon(Icons.link_rounded),
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: StudySpace.md),
         TextField(
           enabled: !busy,
           controller: model,
@@ -1676,7 +1681,7 @@ class _AiPageState extends State<AiPage> {
           autocorrect: false,
           enableSuggestions: false,
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: StudySpace.md),
         TextField(
           enabled: !busy,
           controller: secret,
@@ -1688,7 +1693,7 @@ class _AiPageState extends State<AiPage> {
           autocorrect: false,
           enableSuggestions: false,
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: StudySpace.md),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -1697,8 +1702,8 @@ class _AiPageState extends State<AiPage> {
               onPressed: busy || discoveringModels ? null : _discoverModels,
               icon: discoveringModels
                   ? const SizedBox(
-                      width: 18,
-                      height: 18,
+                      width: StudySpace.lg,
+                      height: StudySpace.lg,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.travel_explore_outlined),
@@ -1735,7 +1740,7 @@ class _AiPageState extends State<AiPage> {
           ],
         ),
         if (selectedModel case final selected?) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: StudySpace.sm),
           Text(
             selected.capabilities.summary.isEmpty
                 ? selected.capabilities.hasKnownMetadata
@@ -1759,7 +1764,7 @@ class _AiPageState extends State<AiPage> {
       child: Column(
         children: [
           const SectionHeading('模型能力', icon: Icons.tune_rounded),
-          const SizedBox(height: 6),
+          const SizedBox(height: StudySpace.xs),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('模型支持图片输入'),
@@ -1790,7 +1795,7 @@ class _AiPageState extends State<AiPage> {
                   ),
           ),
           if (reasoning != null) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: StudySpace.md),
             DropdownButtonFormField<ReasoningLevel>(
               initialValue: reasoning,
               isExpanded: true,
@@ -1820,7 +1825,7 @@ class _AiPageState extends State<AiPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SectionHeading('转写设置', icon: Icons.graphic_eq_rounded),
-        const SizedBox(height: 6),
+        const SizedBox(height: StudySpace.xs),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('音视频转写'),
@@ -1831,7 +1836,7 @@ class _AiPageState extends State<AiPage> {
               : (enabled) => setState(() => transcription = enabled),
         ),
         if (transcription) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: StudySpace.md),
           DropdownButtonFormField<TranscriptionMode>(
             key: ValueKey(audioMode),
             initialValue: audioMode,
@@ -1848,7 +1853,7 @@ class _AiPageState extends State<AiPage> {
                   },
           ),
           if (audioMode.usesLocal) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: StudySpace.md),
             DropdownButtonFormField<LocalSpeechModel>(
               key: ValueKey(localModel),
               initialValue: localModel,
@@ -1864,9 +1869,9 @@ class _AiPageState extends State<AiPage> {
                       if (value != null) setState(() => localModel = value);
                     },
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: StudySpace.sm),
             LocalSpeechDownload(key: ValueKey(localModel), model: localModel),
-            const SizedBox(height: 8),
+            const SizedBox(height: StudySpace.sm),
             InlineStatus(
               audioMode == TranscriptionMode.local
                   ? '音轨在设备上识别，不上传到转写服务；使用远程 AI 答题时仍会发送转写文字。'
@@ -1880,7 +1885,7 @@ class _AiPageState extends State<AiPage> {
   );
 
   List<Widget> _remoteAudioFields() => [
-    const SizedBox(height: 12),
+    const SizedBox(height: StudySpace.md),
     DropdownButtonFormField<TranscriptionProvider>(
       key: const ValueKey('transcription-provider'),
       initialValue: audioProvider,
@@ -1899,7 +1904,7 @@ class _AiPageState extends State<AiPage> {
               if (value != null) setState(() => audioProvider = value);
             },
     ),
-    const SizedBox(height: 12),
+    const SizedBox(height: StudySpace.md),
     TextField(
       controller: usingMimo ? mimoModel : audioModel,
       enabled: !busy,
@@ -1911,7 +1916,7 @@ class _AiPageState extends State<AiPage> {
       autocorrect: false,
       enableSuggestions: false,
     ),
-    const SizedBox(height: 12),
+    const SizedBox(height: StudySpace.md),
     TextField(
       controller: usingMimo ? mimoAddress : audioAddress,
       onChanged: usingMimo ? null : (_) => setState(() {}),
@@ -1926,7 +1931,7 @@ class _AiPageState extends State<AiPage> {
             : '填写 API 基础地址或 /audio/transcriptions 完整地址',
       ),
     ),
-    const SizedBox(height: 12),
+    const SizedBox(height: StudySpace.md),
     if (usingMimo || audioAddress.text.trim().isNotEmpty)
       TextField(
         key: ValueKey(audioProvider),
@@ -1942,7 +1947,7 @@ class _AiPageState extends State<AiPage> {
       )
     else
       const InlineStatus('转写复用答题模型的服务地址与 API Key。', icon: Icons.link_rounded),
-    const SizedBox(height: 12),
+    const SizedBox(height: StudySpace.md),
     if (usingMimo)
       DropdownButtonFormField<MimoAsrLanguage>(
         initialValue: mimoLanguage,
@@ -1978,7 +1983,7 @@ class _AiPageState extends State<AiPage> {
                 });
               },
       ),
-      const SizedBox(height: 8),
+      const SizedBox(height: StudySpace.sm),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('服务端自动分段'),
@@ -2030,11 +2035,11 @@ class _AiPageState extends State<AiPage> {
           ],
         ),
         if (testing) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: StudySpace.md),
           const LinearProgressIndicator(minHeight: 3, semanticsLabel: '测试中…'),
         ],
         if (message case final status?) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: StudySpace.md),
           InlineStatus(
             status,
             error: invalid,

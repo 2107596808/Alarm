@@ -36,12 +36,18 @@ abstract class TimetableWidgetProvider : AppWidgetProvider() {
 internal object TimetableWidgets {
     const val refreshAction = "cn.studyhub.study_alarm.REFRESH_TIMETABLE"
     private val zone = TimeZone.getTimeZone("Asia/Shanghai")
+    // Mirrors the first four entries of StudyCourseColors in lib/study_ui.dart.
     private val courseColors = listOf(
         R.drawable.timetable_card_mint to R.color.timetable_widget_on_mint,
         R.drawable.timetable_card_lilac to R.color.timetable_widget_on_lilac,
         R.drawable.timetable_card_apricot to R.color.timetable_widget_on_apricot,
         R.drawable.timetable_card_blue to R.color.timetable_widget_on_blue,
     )
+
+    private fun courseColorsFor(index: Int): Pair<Int, Int> {
+        val position = if (index < 0) 0 else index % courseColors.size
+        return courseColors[position]
+    }
 
     fun update(context: Context) {
         val manager = AppWidgetManager.getInstance(context)
@@ -203,7 +209,7 @@ internal object TimetableWidgets {
     private fun courseCard(context: Context, lesson: JSONObject, time: String, compact: Boolean): RemoteViews {
         val title = lesson.optString("title")
         val room = lesson.optString("room")
-        val (background, accent) = courseColors[Math.floorMod(title.hashCode(), courseColors.size)]
+        val (background, accent) = courseColorsFor(lesson.optInt("color", 0))
         return RemoteViews(context.packageName, R.layout.study_widget_row).apply {
             setImageViewResource(R.id.study_widget_card, background)
             setTextViewText(R.id.study_widget_class, title)

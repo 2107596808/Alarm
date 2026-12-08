@@ -2522,6 +2522,151 @@ void registerWorksheetTests() {
     });
   }
 
+  testWidgets('超星视频任务隔离外层章节页，隐藏目录和标签栏并撑满播放器', (tester) async {
+    final chapter = Uri.https('mooc1.chaoxing.com', '/mycourse/studentstudy');
+    final card = chapter.replace(path: '/mooc-ans/knowledge/cards');
+    final video = chapter.replace(path: '/ananas/modules/video/index.html');
+    final browser = await _open(tester, Site.chaoxing, chapter, {
+      chapter: '''
+        <div id="coursetree">
+          <div id="cur100" class="posCatalog_select posCatalog_active">
+            <input class="jobUnfinishCount" type="hidden" value="1">
+          </div>
+        </div>
+        <div class="prev_title_pos"><div class="prev_title">第三课时</div></div>
+        <div class="prev_list" id="prev_tab">
+          <ul class="prev_ul"><li class="active" id="dct1"><span class="spanText">Text B</span></li></ul>
+        </div>
+        <div class="course_main" id="qqqq">
+          <iframe height="500px" id="iframe" info="card" src="$card"></iframe>
+        </div>
+      ''',
+      card: '''
+        <div style="height:750px">章节前置内容</div>
+        <div id="video-task" class="ans-attach-ct videoContainer">
+          <div class="ans-job-icon ans-job-video">任务点</div>
+          <iframe class="ans-insertvideo-online" src="$video"></iframe>
+        </div>
+      ''',
+      video: '''
+        <video controls></video>
+        <script>window.playerInstance = crypto.randomUUID();</script>
+      ''',
+    });
+
+    Future<void> tapButton(String label) async {
+      final button = find.widgetWithText(TextButton, label).hitTestable();
+      await _until(
+        tester,
+        () =>
+            button.evaluate().firstOrNull?.widget is TextButton &&
+            (button.evaluate().first.widget as TextButton).enabled,
+        label,
+      );
+      await tester.tap(button);
+    }
+
+    const cardDoc = 'document.querySelector("#iframe").contentDocument';
+    const taskNode = '$cardDoc.querySelector("#video-task")';
+
+    // _chapterVideos is only read while opening the unified worksheet.
+    await tapButton('统一作答');
+    final initial = find.text('视频任务点 · 0/1 已完成').hitTestable();
+    await _until(tester, () => initial.evaluate().isNotEmpty, '读取真实结构的视频任务点');
+
+    await tapButton('在统一页播放');
+    await _until(
+      tester,
+      () async =>
+          await _read(
+            browser,
+            'document.documentElement.hasAttribute("data-study-alarm-chapter-video")',
+          ) ==
+          true,
+      '隔离一直延伸到外层章节页',
+    );
+
+    expect(
+      await _read(browser, 'document.getElementById("coursetree").offsetParent'),
+      isNull,
+      reason: '外层课程目录必须隐藏',
+    );
+    expect(
+      await _read(browser, 'document.getElementById("prev_tab").offsetParent'),
+      isNull,
+      reason: '外层标签栏必须隐藏',
+    );
+    expect(
+      await _read(browser, 'document.getElementById("prev_title_pos").offsetParent'),
+      isNull,
+      reason: '外层章节标题必须隐藏',
+    );
+    expect(
+      await _read(browser, 'document.querySelector("#iframe").hasAttribute("data-study-alarm-video-pane")'),
+      true,
+      reason: '外层 iframe 必须成为播放器面板',
+    );
+    expect(
+      await _read(browser, 'document.querySelector("#iframe").style.height'),
+      isNot('500px'),
+      reason: '外层固定高度必须被覆盖',
+    );
+    expect(
+      await _read(browser, '$taskNode.offsetParent'),
+      isNotNull,
+      reason: '视频任务块必须可见',
+    );
+    expect(
+      await _read(browser, '$cardDoc.querySelector(".ans-job-icon").offsetParent'),
+      isNotNull,
+    );
+
+    final back = find.byTooltip('返回并刷新视频进度').hitTestable();
+    await tester.tap(back);
+    await _until(tester, () => initial.evaluate().isNotEmpty, '返回后恢复原站布局');
+
+    expect(
+      await _read(browser, 'document.getElementById("coursetree").offsetParent'),
+      isNotNull,
+      reason: '还原后课程目录必须恢复',
+    );
+    expect(
+      await _read(browser, 'document.getElementById("prev_tab").offsetParent'),
+      isNotNull,
+      reason: '还原后标签栏必须恢复',
+    );
+    expect(
+      await _read(
+        browser,
+        'document.documentElement.hasAttribute("data-study-alarm-chapter-video")',
+      ),
+      false,
+      reason: '还原后外层隔离标记必须移除',
+    );
+    expect(
+      await _read(
+        browser,
+        'document.querySelector("#iframe").hasAttribute("data-study-alarm-video-pane")',
+      ),
+      false,
+    );
+    expect(
+      await _read(
+        browser,
+        '$cardDoc.documentElement.hasAttribute("data-study-alarm-chapter-video")',
+      ),
+      false,
+      reason: '还原后内层隔离标记必须移除',
+    );
+    expect(
+      await _read(
+        browser,
+        '$cardDoc.getElementById("study-alarm-chapter-video-style")',
+      ),
+      isNull,
+    );
+  });
+
   testWidgets('统一作答 U校园下拉和选择回显，同网址换题保护草稿', (tester) async {
     final page = Uri.https(
       'ucontent.unipus.cn',

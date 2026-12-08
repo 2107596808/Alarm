@@ -184,18 +184,18 @@ class _PlatformBackupPageState extends State<PlatformBackupPage> {
     body: SafeArea(
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 650),
+          constraints: const BoxConstraints(maxWidth: StudyWidth.form),
           child: ListView(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(StudySpace.lg),
             children: [
               Panel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const SectionHeading('在设备间迁移', icon: Icons.lock_outline),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: StudySpace.md),
                     const Text('按平台和数据类型选择。默认不选任何敏感项，导出时必须设置备份口令。请勿分享备份或口令。'),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: StudySpace.md),
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
@@ -213,11 +213,11 @@ class _PlatformBackupPageState extends State<PlatformBackupPage> {
                       ],
                     ),
                     if (busy) ...[
-                      const SizedBox(height: 12),
+                      const SizedBox(height: StudySpace.md),
                       const LinearProgressIndicator(),
                     ],
                     if (message case final result?) ...[
-                      const SizedBox(height: 10),
+                      const SizedBox(height: StudySpace.md),
                       InlineStatus(result, error: failed),
                     ],
                   ],

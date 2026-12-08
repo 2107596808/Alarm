@@ -336,9 +336,9 @@ class _MaterialsPageState extends State<MaterialsPage> {
         top: false,
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 700),
+            constraints: const BoxConstraints(maxWidth: StudyWidth.form),
             child: ListView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(StudySpace.lg),
               children: [
                 Panel(
                   child: Column(
@@ -348,11 +348,11 @@ class _MaterialsPageState extends State<MaterialsPage> {
                         widget.courseTitle ?? '超星课程 ${widget.courseId}',
                         icon: Icons.menu_book_outlined,
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: StudySpace.sm),
                       const Text(
                         '可一次选择多份 PDF、DOCX、PPTX、UTF-8 TXT 或 Markdown。AI 填答时会使用匹配的片段。',
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: StudySpace.md),
                       Wrap(
                         spacing: 8,
                         runSpacing: 6,
@@ -400,14 +400,14 @@ class _MaterialsPageState extends State<MaterialsPage> {
                     notice != null ||
                     skipped > 0 ||
                     materials.isEmpty) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: StudySpace.md),
                   Panel(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         if (busy) ...[
                           const LinearProgressIndicator(minHeight: 3),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: StudySpace.sm),
                           InlineStatus(progress ?? '正在准备课程资料…'),
                         ],
                         if (error case final problem?)
@@ -425,7 +425,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
                   ),
                 ],
                 if (materials.isNotEmpty) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: StudySpace.md),
                   Panel(
                     child: Column(
                       children: [
@@ -433,12 +433,12 @@ class _MaterialsPageState extends State<MaterialsPage> {
                           '${materials.length} 份资料',
                           icon: Icons.folder_outlined,
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: StudySpace.sm),
                         for (final (index, material) in materials.indexed) ...[
                           if (index > 0) const Divider(height: 1),
                           ListTile(
                             contentPadding: const EdgeInsets.symmetric(
-                              vertical: 5,
+                              vertical: StudySpace.xs,
                             ),
                             leading: const Icon(Icons.description_outlined),
                             title: Text(material.title),
@@ -516,7 +516,7 @@ class _MaterialEditorState extends State<_MaterialEditor> {
               maxLength: 160,
               validator: (value) => value!.trim().isEmpty ? '请填写资料名称' : null,
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: StudySpace.md),
             TextFormField(
               controller: chapter,
               decoration: const InputDecoration(
@@ -526,7 +526,7 @@ class _MaterialEditorState extends State<_MaterialEditor> {
               maxLength: 120,
             ),
             if (widget.file == null) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: StudySpace.md),
               TextFormField(
                 controller: text,
                 decoration: const InputDecoration(labelText: '摘录内容'),

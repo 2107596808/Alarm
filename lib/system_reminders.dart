@@ -189,6 +189,13 @@ String androidReminderPayload(
   DateTime now,
 ) {
   final agenda = LessonAgenda(data.timetable, now);
+  final titles =
+      data.timetable?.weeks.values
+          .expand((week) => week.lessons.map((lesson) => lesson.title))
+          .toSet()
+          .toList() ??
+      const <String>[];
+  titles.sort();
   return jsonEncode({
     'days': agenda.days.toList()..sort(),
     'lessons': [
@@ -200,6 +207,7 @@ String androidReminderPayload(
           'time': item.timeLabel,
           'title': item.lesson.title.characters.take(80).toString(),
           'room': item.lesson.room.characters.take(60).toString(),
+          'color': StudyCourseColors.indexOfTitle(item.lesson.title, titles),
         },
     ],
     'quietStart': preferences.quiet

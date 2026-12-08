@@ -1302,13 +1302,13 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                       const Divider(height: 2),
                     if (startupError != null)
                       Padding(
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.all(StudySpace.md),
                         child: Row(
                           children: [
                             Expanded(
                               child: InlineStatus(startupError!, error: true),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: StudySpace.sm),
                             TextButton(
                               onPressed: () {
                                 setState(() {
@@ -1349,15 +1349,15 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                           return SingleChildScrollView(
                             key: PageStorageKey(shelf),
                             padding: EdgeInsets.fromLTRB(
-                              desktop ? 34 : 16,
-                              desktop ? 28 : 16,
-                              desktop ? 34 : 16,
+                              desktop ? 34 : StudySpace.lg,
+                              desktop ? 28 : StudySpace.lg,
+                              desktop ? 34 : StudySpace.lg,
                               28,
                             ),
                             child: Center(
                               child: ConstrainedBox(
                                 constraints: const BoxConstraints(
-                                  maxWidth: 1260,
+                                  maxWidth: StudyWidth.wide,
                                 ),
                                 child: switch (shelf) {
                                   Shelf.home => overview(wideContent),
@@ -1435,13 +1435,13 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
               ),
             ),
             const Divider(height: 1),
-            const SizedBox(height: 14),
+            const SizedBox(height: StudySpace.md),
             for (final page in Shelf.values)
               Padding(
-                padding: const EdgeInsets.only(bottom: 4),
+                padding: const EdgeInsets.only(bottom: StudySpace.xs),
                 child: ListTile(
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(StudyRadius.control),
                   ),
                   minTileHeight: 48,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 13),
@@ -1479,8 +1479,8 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       color: theme.colorScheme.surfaceContainerLowest,
       child: Padding(
         padding: EdgeInsets.symmetric(
-          horizontal: desktop ? 34 : 12,
-          vertical: desktop ? 12 : 7,
+          horizontal: desktop ? 34 : StudySpace.md,
+          vertical: desktop ? StudySpace.md : StudySpace.sm,
         ),
         child: Row(
           children: [
@@ -1516,7 +1516,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                 child: const Icon(Icons.notifications_none_rounded),
               ),
             ),
-            SizedBox(width: desktop ? 10 : 4),
+            SizedBox(width: desktop ? StudySpace.md : StudySpace.xs),
             if (desktop)
               FilledButton.icon(
                 onPressed: ready && running.isEmpty ? () => sync() : null,
@@ -1570,7 +1570,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
 
     final day = section('今日课表', Icons.calendar_today_outlined, [
       if (lessons.isEmpty)
-        empty(calendar == null ? '登录广工教务后显示今日课程。' : '今天没有已同步的课程。')
+        empty(
+          calendar == null ? '登录广工教务后显示今日课程。' : '今天没有已同步的课程。',
+          icon: Icons.event_busy_outlined,
+        )
       else
         ...lessons.map(lessonTile),
     ], action: TextButton(onPressed: openToday, child: const Text('查看课表')));
@@ -1578,7 +1581,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       '作业待办',
       Icons.checklist_rounded,
       upcoming.isEmpty
-          ? [empty('暂无待办作业。')]
+          ? [empty('暂无待办作业。', icon: Icons.task_alt_outlined)]
           : upcoming.take(5).map(workTile).toList(),
       action: TextButton(
         onPressed: () => openTasks(WorkFilter.upcoming),
@@ -1589,7 +1592,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Panel(
-          padding: EdgeInsets.all(wide ? 24 : 16),
+          padding: EdgeInsets.all(wide ? StudySpace.xl : StudySpace.lg),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1601,10 +1604,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                             : theme.textTheme.titleLarge)
                         ?.copyWith(fontWeight: FontWeight.w800),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: StudySpace.lg),
               LayoutBuilder(
                 builder: (context, bounds) {
-                  const gap = 8.0;
+                  const gap = StudySpace.sm;
                   final labelSize = MediaQuery.textScalerOf(context).scale(14);
                   final width =
                       bounds.maxWidth >= (labelSize * 4 + 28) * 3 + gap * 2
@@ -1649,23 +1652,23 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: StudySpace.lg),
         if (wide)
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(child: day),
-              const SizedBox(width: 16),
+              const SizedBox(width: StudySpace.lg),
               Expanded(child: tasks),
             ],
           )
         else ...[
           day,
-          const SizedBox(height: 14),
+          const SizedBox(height: StudySpace.md),
           tasks,
         ],
         if (data.synced.length < Site.values.length && running.isEmpty) ...[
-          const SizedBox(height: 16),
+          const SizedBox(height: StudySpace.lg),
           section(
             '平台同步',
             Icons.hub_outlined,
@@ -1674,7 +1677,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                 (site) => !data.synced.containsKey(site),
               ))
                 ListTile(
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: StudySpace.xs,
+                  ),
                   title: Text(site.title),
                   subtitle: Text(messages[site] ?? '等待首次同步'),
                   trailing: const Icon(Icons.chevron_right, size: 18),
@@ -1708,17 +1713,20 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     final foreground = urgent ? warning.foreground : colors.primary;
     return Material(
       color: urgent ? warning.background : colors.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(StudyRadius.control),
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(StudyRadius.control),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+          padding: const EdgeInsets.symmetric(
+            horizontal: StudySpace.md,
+            vertical: 13,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Icon(icon, color: foreground, size: 19),
-              const SizedBox(height: 7),
+              const SizedBox(height: StudySpace.sm),
               Wrap(
                 spacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -1742,7 +1750,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
 
   Widget emptyTimetable() =>
       section('广工教务', Icons.calendar_view_week_outlined, [
-        empty('连接广工教务，读取本周及接下来三周的安排。'),
+        empty(
+          '连接广工教务，读取本周及接下来三周的安排。',
+          icon: Icons.school_outlined,
+        ),
         Align(
           alignment: Alignment.centerLeft,
           child: FilledButton.tonal(
@@ -1766,9 +1777,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Panel(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          padding: const EdgeInsets.symmetric(
+            horizontal: StudySpace.md,
+            vertical: StudySpace.md,
+          ),
           child: Wrap(
-            spacing: 8,
+            spacing: StudySpace.sm,
             runSpacing: 2,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
@@ -1797,11 +1811,13 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: StudySpace.lg),
         section(
           '${tasks.length} 项作业',
           Icons.fact_check_outlined,
-          tasks.isEmpty ? [empty('当前筛选下没有作业。')] : tasks.map(workTile).toList(),
+          tasks.isEmpty
+            ? [empty('当前筛选下没有作业。', icon: Icons.filter_list_off_outlined)]
+            : tasks.map(workTile).toList(),
         ),
       ],
     );
@@ -1868,9 +1884,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                         ),
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: StudySpace.md),
               Wrap(
-                spacing: 8,
+                spacing: StudySpace.sm,
                 runSpacing: 2,
                 children: [
                   for (final site in <Site?>[
@@ -1911,7 +1927,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: StudySpace.lg),
         if (courses.isEmpty)
           Panel(
             child: empty(
@@ -1920,6 +1936,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                   : unit != null
                   ? '尚未同步到本单元的必修任务。'
                   : '平台同步后，作业和必修任务会出现在这里。',
+              icon: Icons.folder_off_outlined,
             ),
           ),
         for (final site in Site.values)
@@ -1928,7 +1945,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
               for (final entry in groups.entries)
                 ExpansionTile(
                   key: PageStorageKey((site, entry.key, query.isNotEmpty)),
-                  tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+                  tilePadding: const EdgeInsets.symmetric(
+                    horizontal: StudySpace.xs,
+                  ),
                   shape: const Border(),
                   collapsedShape: const Border(),
                   initiallyExpanded: groups.length == 1 || query.isNotEmpty,
@@ -1942,16 +1961,20 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                     '${entry.value.length} 项${site == Site.unipus ? '必修任务' : '作业'}',
                     style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
                   ),
-                  childrenPadding: const EdgeInsets.only(bottom: 8),
+                  childrenPadding: const EdgeInsets.only(
+                    bottom: StudySpace.sm,
+                  ),
                   children: [
                     for (final task in entry.value)
                       ListTile(
                         contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 4,
+                          horizontal: StudySpace.md,
+                          vertical: StudySpace.xs,
                         ),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(
+                            StudyRadius.control,
+                          ),
                         ),
                         tileColor: theme.colorScheme.surfaceContainerLow,
                         title: Text(task.title),
@@ -1967,7 +1990,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                   ],
                 ),
             ]),
-            const SizedBox(height: 14),
+            const SizedBox(height: StudySpace.md),
           ],
       ],
     );
@@ -1983,7 +2006,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SectionHeading(title, icon: icon, action: action),
-        const SizedBox(height: 8),
+        const SizedBox(height: StudySpace.sm),
         for (var index = 0; index < content.length; index++) ...[
           if (index > 0) const Divider(height: 1),
           content[index],
@@ -1992,16 +2015,14 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     ),
   );
 
-  Widget empty(String message) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
-    child: Text(
-      message,
-      style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
-    ),
-  );
+  Widget empty(String message, {IconData icon = Icons.inbox_outlined}) =>
+      StudyEmpty(message, icon: icon);
 
   Widget lessonTile(Lesson lesson) => ListTile(
-    contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+    contentPadding: const EdgeInsets.symmetric(
+      horizontal: StudySpace.xs,
+      vertical: 5,
+    ),
     title: Text(
       lesson.title,
       style: const TextStyle(fontWeight: FontWeight.w600),
@@ -2009,7 +2030,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     subtitle: Padding(
       padding: const EdgeInsets.only(top: 5),
       child: Wrap(
-        spacing: 8,
+        spacing: StudySpace.sm,
         runSpacing: 5,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
@@ -2047,7 +2068,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         color: colors.onSurfaceVariant,
       ),
       child: Wrap(
-        spacing: 8,
+        spacing: StudySpace.sm,
         runSpacing: 6,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
@@ -2083,7 +2104,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     final canSetDeadline =
         work.site == Site.unipus && (work.due == null || localDue != null);
     return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 9),
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: StudySpace.xs,
+        vertical: 9,
+      ),
       horizontalTitleGap: 6,
       title: Text(
         work.title,
@@ -2111,14 +2135,14 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SizedBox(height: 3),
+          const SizedBox(height: StudySpace.xs),
           Text(
             [
               work.site.title,
               work.course,
             ].where((text) => text.isNotEmpty).join(' · '),
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: StudySpace.sm),
           workMetadata(work, DateTime.now()),
           if (work.site == Site.chaoxing)
             TextButton.icon(

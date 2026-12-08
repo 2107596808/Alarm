@@ -80,6 +80,110 @@ void main() {
     }
   });
 
+  test('语义状态色跟随主题与明暗，且都满足对比度', () {
+    for (final brightness in Brightness.values) {
+      for (final palette in StudyPalette.values) {
+        final colors =
+            studyTheme(palette: palette, brightness: brightness).colorScheme;
+        for (final status in StudyStatus.values) {
+          final resolved = status.resolve(colors);
+          final light = resolved.foreground.computeLuminance() + 0.05;
+          final dark = resolved.background.computeLuminance() + 0.05;
+          expect(
+            light > dark ? light / dark : dark / light,
+            greaterThan(4.5),
+            reason: '${palette.name} ${brightness.name} ${status.name}',
+          );
+        }
+      }
+    }
+  });
+
+  test('课程色板两端一致，索引按课程名排序稳定分配', () {
+    expect(StudyCourseColors.light, hasLength(StudyCourseColors.onLight.length));
+    expect(StudyCourseColors.dark, hasLength(StudyCourseColors.onDark.length));
+    expect(StudyCourseColors.light, hasLength(StudyCourseColors.dark.length));
+
+    const titles = ['英语', '高数', '体育'];
+    for (final title in titles) {
+      final index = StudyCourseColors.indexOfTitle(title, titles);
+      expect(index, inInclusiveRange(0, StudyCourseColors.light.length - 1));
+      expect(
+        StudyCourseColors.indexOfTitle(title, titles),
+        index,
+        reason: '同一门课必须得到同一个颜色',
+      );
+    }
+    expect(StudyCourseColors.indexOfTitle('未知课程', titles), 0);
+
+    for (final brightness in Brightness.values) {
+      for (var index = 0; index < StudyCourseColors.light.length; index++) {
+        final resolved = StudyCourseColors.resolve(index, brightness);
+        final light = resolved.foreground.computeLuminance() + 0.05;
+        final dark = resolved.background.computeLuminance() + 0.05;
+        expect(
+          light > dark ? light / dark : dark / light,
+          greaterThan(3),
+          reason: '课程块 $index ${brightness.name}',
+        );
+      }
+    }
+
+    // Indices wrap so a long course list keeps reusing the palette.
+    expect(
+      StudyCourseColors.resolve(
+        StudyCourseColors.light.length,
+        Brightness.light,
+      ).background,
+      StudyCourseColors.light.first,
+    );
+  });
+
+  testWidgets('作答状态按语义显示图标和底色', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: studyTheme(),
+        home: const Scaffold(
+          body: Column(
+            children: [
+              InlineStatus('已写入 6 项', status: StudyStatus.success),
+              InlineStatus('请重新核对', status: StudyStatus.warning),
+              InlineStatus('读取失败', status: StudyStatus.error),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.text('已写入 6 项'), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_outline), findsOneWidget);
+    expect(find.byIcon(Icons.warning_amber_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.error_outline), findsOneWidget);
+  });
+
+  testWidgets('空态统一显示图标、文案和可选操作', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: studyTheme(),
+        home: Scaffold(
+          body: Column(
+            children: [
+              const StudyEmpty('今天没有已同步的课程。', icon: Icons.event_busy_outlined),
+              StudyEmpty(
+                '连接广工教务。',
+                icon: Icons.school_outlined,
+                action: FilledButton(onPressed: () {}, child: const Text('打开广工教务')),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.text('今天没有已同步的课程。'), findsOneWidget);
+    expect(find.byIcon(Icons.event_busy_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.school_outlined), findsOneWidget);
+    expect(find.text('打开广工教务'), findsOneWidget);
+  });
+
   testWidgets('窄屏可切换深浅和主题，不丢失当前页面，并响应系统设置', (tester) async {
     await tester.binding.setSurfaceSize(const Size(360, 760));
     addTearDown(() => tester.binding.setSurfaceSize(null));

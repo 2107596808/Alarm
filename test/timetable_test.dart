@@ -43,6 +43,40 @@ void main() {
     );
   });
 
+  testWidgets('可用高度不足时压缩行高，十二节课一屏放下', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1080, 620));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TimetablePage(
+            timetable: table,
+            selectedWeek: 13,
+            onWeekChanged: (_) {},
+            now: now,
+            desktop: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Every period's start/end pair renders as one two-line label, so all twelve
+    // periods must be laid out without any vertical scrolling.
+    for (final (index, period) in lessonPeriodTimes.indexed) {
+      expect(
+        find.text('${period.start}\n${period.end}'),
+        findsOneWidget,
+        reason: '第 ${index + 1} 节时间应在一屏内可见',
+      );
+    }
+
+    // The last period must be fully inside the viewport, not clipped.
+    final last = find.text('${lessonPeriodTimes.last.start}\n${lessonPeriodTimes.last.end}');
+    final box = tester.getRect(last);
+    expect(box.bottom, lessThanOrEqualTo(620));
+  });
+
   for (final width in [320.0, 1080.0]) {
     testWidgets('$width 宽度下显示七天、跨节色块、冲突课和周切换', (tester) async {
       await tester.binding.setSurfaceSize(Size(width, 800));

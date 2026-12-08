@@ -14,6 +14,7 @@ import 'materials.dart';
 import 'math_text.dart';
 import 'question_media.dart';
 import 'question_media_processing.dart';
+import 'study_ui.dart';
 
 class WorksheetDraft {
   WorksheetDraft(this.blank, Map row)
@@ -343,6 +344,21 @@ class _WorksheetViewState extends State<WorksheetView> {
     if (mounted && index != null) _select(index);
   }
 
+  /// Picks a semantic tone from the status wording so the message carries an
+  /// icon and background instead of a plain grey line.
+  static StudyStatus _statusTone(String message) {
+    if (RegExp('失败|错误|无法|未找到|变化|超时|已不在|拒绝').hasMatch(message)) {
+      return StudyStatus.error;
+    }
+    if (RegExp('请|需要|尚未|暂无|待').hasMatch(message)) {
+      return StudyStatus.warning;
+    }
+    if (RegExp('已写入|已完成|成功|已添加|一致').hasMatch(message)) {
+      return StudyStatus.success;
+    }
+    return StudyStatus.info;
+  }
+
   @override
   Widget build(BuildContext context) {
     final color = Theme.of(context).colorScheme;
@@ -376,14 +392,13 @@ class _WorksheetViewState extends State<WorksheetView> {
                       !keyboardOpen &&
                       constraints.maxHeight >= 240)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      message,
-                      style: TextStyle(color: color.onSurfaceVariant),
-                    ),
+                  padding: const EdgeInsets.fromLTRB(
+                    StudySpace.lg,
+                    StudySpace.md,
+                    StudySpace.lg,
+                    0,
                   ),
+                  child: InlineStatus(message, status: _statusTone(message)),
                 ),
               Expanded(child: question),
               if (constraints.maxHeight >= (keyboardOpen ? 260 : 150))
@@ -419,13 +434,15 @@ class _WorksheetViewState extends State<WorksheetView> {
     final theme = Theme.of(context);
     final color = theme.colorScheme;
     final navigationStyle = IconButton.styleFrom(
-      minimumSize: const Size.square(44),
-      padding: const EdgeInsets.all(8),
+      minimumSize: const Size.square(StudySize.controlHeight),
+      padding: const EdgeInsets.all(StudySpace.sm),
     );
     final actionStyle = FilledButton.styleFrom(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      minimumSize: const Size(0, 44),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      padding: const EdgeInsets.symmetric(horizontal: StudySpace.md),
+      minimumSize: const Size(0, StudySize.controlHeight),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(StudyRadius.control),
+      ),
     );
     return Material(
       color: color.surfaceContainerLowest,
@@ -439,14 +456,14 @@ class _WorksheetViewState extends State<WorksheetView> {
             width: double.infinity,
             constraints: const BoxConstraints(maxWidth: 912),
             padding: EdgeInsets.symmetric(
-              horizontal: wide ? 24 : 8,
-              vertical: 8,
+              horizontal: wide ? StudySpace.xl : StudySpace.sm,
+              vertical: StudySpace.sm,
             ),
             child: Wrap(
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 6,
-              runSpacing: 4,
+              spacing: StudySpace.sm,
+              runSpacing: StudySpace.xs,
               children: [
                 Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
@@ -467,9 +484,13 @@ class _WorksheetViewState extends State<WorksheetView> {
                           backgroundColor: color.surfaceContainer,
                           foregroundColor: color.onSurface,
                           minimumSize: const Size(44, 40),
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: StudySpace.md,
+                          ),
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.circular(
+                              StudyRadius.chip,
+                            ),
                           ),
                         ),
                         child: Text('${_index + 1} / ${_questions.length}'),
@@ -486,12 +507,12 @@ class _WorksheetViewState extends State<WorksheetView> {
                   ],
                 ),
                 Wrap(
-                  spacing: 4,
+                  spacing: StudySpace.xs,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     if (wide && changed > 0)
                       Padding(
-                        padding: const EdgeInsets.only(right: 10),
+                        padding: const EdgeInsets.only(right: StudySpace.md),
                         child: Text(
                           '$changed 项待写入',
                           style: theme.textTheme.labelMedium?.copyWith(
@@ -547,20 +568,20 @@ class _WorksheetViewState extends State<WorksheetView> {
     return SingleChildScrollView(
       key: PageStorageKey(('worksheet-question', _index)),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: EdgeInsets.all(wide ? 24 : 12),
+      padding: EdgeInsets.all(wide ? StudySpace.xl : StudySpace.md),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 864),
+          constraints: const BoxConstraints(maxWidth: StudyWidth.content),
           child: SizedBox(
             width: double.infinity,
             child: Material(
               color: color.surfaceContainerLowest,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(StudyRadius.card),
                 side: BorderSide(color: color.outlineVariant),
               ),
               child: Padding(
-                padding: EdgeInsets.all(wide ? 26 : 16),
+                padding: EdgeInsets.all(wide ? StudySpace.xl : StudySpace.lg),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -592,12 +613,12 @@ class _WorksheetViewState extends State<WorksheetView> {
                           ),
                       ],
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: StudySpace.md),
                     _prompt(question, drafts),
                     if (figureData != null)
                       _WorksheetFigures(questionImages, figureData),
                     if (hasMaterials && widget.showMaterials) ...[
-                      const SizedBox(height: 16),
+                      const SizedBox(height: StudySpace.lg),
                       _WorksheetMaterials(
                         key: ValueKey(_index),
                         clips: question.clips,
@@ -608,7 +629,10 @@ class _WorksheetViewState extends State<WorksheetView> {
                         environment: widget.environment,
                       ),
                     ],
-                    Divider(height: 32, color: color.outlineVariant),
+                    Divider(
+                      height: StudySpace.xxl,
+                      color: color.outlineVariant,
+                    ),
                     if (drafts.first.sequence && drafts.first.editable) ...[
                       Text(
                         '每个选项使用一次。改选时会交换两项的位置。',
@@ -616,7 +640,7 @@ class _WorksheetViewState extends State<WorksheetView> {
                           color: color.onSurfaceVariant,
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: StudySpace.md),
                     ],
                     _answerControls(drafts),
                   ],
@@ -682,7 +706,7 @@ class _WorksheetViewState extends State<WorksheetView> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final columns = shortAnswers && constraints.maxWidth >= 520 ? 2 : 1;
-        const gap = 12.0;
+        const gap = StudySpace.md;
         final width = (constraints.maxWidth - (columns - 1) * gap) / columns;
         return Wrap(
           spacing: gap,
@@ -707,7 +731,7 @@ class _WorksheetViewState extends State<WorksheetView> {
     final color = theme.colorScheme;
     if (!blank.isChoice) {
       final border = OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(StudyRadius.control),
         borderSide: BorderSide(color: color.outlineVariant),
       );
       final showNumber =
@@ -741,8 +765,8 @@ class _WorksheetViewState extends State<WorksheetView> {
               borderSide: BorderSide(color: color.primary, width: 1.5),
             ),
             contentPadding: const EdgeInsets.symmetric(
-              horizontal: 14,
-              vertical: 14,
+              horizontal: StudySpace.md,
+              vertical: StudySpace.md,
             ),
             prefixIconConstraints: const BoxConstraints(minWidth: 50),
             prefixIcon: showNumber
@@ -805,7 +829,7 @@ class _WorksheetViewState extends State<WorksheetView> {
             _ => '单选题',
           }, style: theme.textTheme.labelLarge),
         if (!draft.editable) const Text('这项答案需在原站修改。'),
-        const SizedBox(height: 8),
+        const SizedBox(height: StudySpace.sm),
         if (multiple)
           options
         else
@@ -844,11 +868,11 @@ class _WorksheetViewState extends State<WorksheetView> {
     final color = Theme.of(context).colorScheme;
     final selected = draft.selection.contains(option.key);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: StudySpace.sm),
       child: Material(
         color: selected ? color.primaryContainer : color.surfaceContainerLowest,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(StudyRadius.control),
           side: BorderSide(
             color: selected ? color.primary : color.outlineVariant,
           ),
@@ -895,11 +919,14 @@ class _BlankNumber extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final color = theme.colorScheme;
-    final radius = BorderRadius.circular(6);
+    final radius = BorderRadius.circular(StudyRadius.chip);
     final digit = ConstrainedBox(
       constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        padding: const EdgeInsets.symmetric(
+          horizontal: StudySpace.sm,
+          vertical: StudySpace.xs,
+        ),
         child: Center(
           widthFactor: 1,
           child: Text(
@@ -944,7 +971,12 @@ class _QuestionNavigation extends StatelessWidget {
         .where((row) => row.every((draft) => draft.answered))
         .toSet();
     return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 20, 18, 20),
+      padding: const EdgeInsets.fromLTRB(
+        StudySpace.lg,
+        StudySpace.lg,
+        StudySpace.lg,
+        StudySpace.lg,
+      ),
       children: [
         Text(
           '题目导航',
@@ -952,24 +984,24 @@ class _QuestionNavigation extends StatelessWidget {
             fontWeight: FontWeight.w700,
           ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: StudySpace.sm),
         Text(
           '已答 ${filled.length} / ${questions.length} 题',
           style: theme.textTheme.bodySmall?.copyWith(
             color: color.onSurfaceVariant,
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: StudySpace.sm),
         LinearProgressIndicator(
           value: filled.length / questions.length,
           minHeight: 4,
-          borderRadius: BorderRadius.circular(4),
+          borderRadius: BorderRadius.circular(StudyRadius.chip),
           backgroundColor: color.surfaceContainerHigh,
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: StudySpace.lg),
         Wrap(
-          spacing: 6,
-          runSpacing: 6,
+          spacing: StudySpace.sm,
+          runSpacing: StudySpace.sm,
           children: [
             for (final (index, row) in questions.indexed)
               Semantics(
@@ -987,10 +1019,12 @@ class _QuestionNavigation extends StatelessWidget {
                         : filled.contains(row)
                         ? color.primaryContainer
                         : color.surfaceContainerLowest,
-                    minimumSize: const Size.square(44),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: const Size.square(StudySize.controlHeight),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: StudySpace.sm,
+                    ),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(StudyRadius.chip),
                     ),
                     side: BorderSide(
                       color: index == current || filled.contains(row)
@@ -1095,7 +1129,7 @@ class _WorksheetMaterialsState extends State<_WorksheetMaterials> {
       builder: (context) => AlertDialog(
         title: Text(document.title),
         content: SizedBox(
-          width: 620,
+          width: StudyWidth.form,
           child: FutureBuilder<MaterialContent>(
             future: pending,
             builder: (context, snapshot) {
@@ -1109,7 +1143,7 @@ class _WorksheetMaterialsState extends State<_WorksheetMaterials> {
                     children: [
                       for (final page in content.excerpts)
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
+                          padding: const EdgeInsets.only(bottom: StudySpace.md),
                           child: SelectableText(
                             '${page.location}\n${page.text}',
                           ),
@@ -1148,9 +1182,11 @@ class _WorksheetMaterialsState extends State<_WorksheetMaterials> {
     return Card.filled(
       margin: EdgeInsets.zero,
       color: theme.colorScheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(StudyRadius.control),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(StudySpace.md),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1163,7 +1199,7 @@ class _WorksheetMaterialsState extends State<_WorksheetMaterials> {
                   size: 18,
                   color: theme.colorScheme.primary,
                 ),
-                const SizedBox(width: 7),
+                const SizedBox(width: StudySpace.sm),
                 Expanded(
                   child: Text(
                     widget.clips.isEmpty ? '配套材料' : '题干音视频',
@@ -1174,7 +1210,7 @@ class _WorksheetMaterialsState extends State<_WorksheetMaterials> {
             ),
             if (widget.clips.any((clip) => clip.isVideo))
               Padding(
-                padding: const EdgeInsets.only(top: 6),
+                padding: const EdgeInsets.only(top: StudySpace.sm),
                 child: Text(
                   '材料预览不计入原站视频任务进度。',
                   style: theme.textTheme.bodySmall,
@@ -1221,10 +1257,10 @@ class _WorksheetMaterialsState extends State<_WorksheetMaterials> {
                 environment: widget.environment,
               ),
             if (frames.isNotEmpty) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: StudySpace.sm),
               for (final frame in frames)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.only(bottom: StudySpace.sm),
                   child: Image.memory(
                     base64Decode(frame.data.split(',').last),
                     semanticLabel: '视频画面 ${frame.timestamp}',
@@ -1452,7 +1488,7 @@ class _WorksheetFigures extends StatelessWidget {
     builder: (context, snapshot) {
       if (snapshot.connectionState != ConnectionState.done) {
         return const Padding(
-          padding: EdgeInsets.symmetric(vertical: 12),
+          padding: EdgeInsets.symmetric(vertical: StudySpace.md),
           child: LinearProgressIndicator(semanticsLabel: '正在加载题图'),
         );
       }
@@ -1462,7 +1498,7 @@ class _WorksheetFigures extends StatelessWidget {
           for (final (index, image) in images.indexed)
             if (snapshot.data?[image.key] case final bytes?)
               Padding(
-                padding: const EdgeInsets.only(top: 12),
+                padding: const EdgeInsets.only(top: StudySpace.md),
                 child: InkWell(
                   onTap: () => showDialog<void>(
                     context: context,
@@ -1483,7 +1519,7 @@ class _WorksheetFigures extends StatelessWidget {
               )
             else
               Padding(
-                padding: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsets.only(top: StudySpace.sm),
                 child: Text('题图 ${index + 1} 可在原站查看。'),
               ),
         ],

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'answer_bank.dart';
 import 'study.dart';
+import 'study_ui.dart';
 
 class HistoricalAnswerBankPage extends StatefulWidget {
   const HistoricalAnswerBankPage({
@@ -161,12 +162,12 @@ class _HistoricalAnswerBankPageState extends State<HistoricalAnswerBankPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(StudySpace.lg),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text('从已完成的超星、U校园作业读取可核验的满分答案。扫描不修改原站作答，确认后才上传。'),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: StudySpace.sm),
                     Text(
                       '已扫描 ${_results.length}/${widget.works.length} 份 · 可补录 $pending 题 · 已收录 $known 题',
                     ),
@@ -176,7 +177,7 @@ class _HistoricalAnswerBankPageState extends State<HistoricalAnswerBankPage> {
                     if (_checking) const Text('正在核对题库中的已有记录…'),
                     if (_uploading) const Text('正在上传已确认的答案…'),
                     if (_locked) const LinearProgressIndicator(),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: StudySpace.sm),
                     Wrap(
                       spacing: 8,
                       runSpacing: 4,

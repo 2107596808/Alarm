@@ -321,28 +321,47 @@
     const unifiedStyle = 'study-alarm-chapter-video-style';
     const pathAttribute = 'data-study-alarm-video-path';
     const paneAttribute = 'data-study-alarm-video-pane';
+    const viewState = 'studyAlarmChapterVideoView';
     const clearUnifiedView = doc => {
-      doc.documentElement.removeAttribute('data-study-alarm-chapter-video');
-      doc.getElementById(unifiedStyle)?.remove();
-      for (const node of doc.querySelectorAll(`[${pathAttribute}], [${paneAttribute}]`)) {
-        node.removeAttribute(pathAttribute);
-        node.removeAttribute(paneAttribute);
+      const targets = new Set(window[viewState]?.documents ?? []);
+      if (doc) targets.add(doc);
+      for (const target of targets) {
+        target.documentElement?.removeAttribute('data-study-alarm-chapter-video');
+        target.getElementById(unifiedStyle)?.remove();
+        for (const node of target.querySelectorAll(`[${pathAttribute}], [${paneAttribute}]`)) {
+          node.removeAttribute(pathAttribute);
+          node.removeAttribute(paneAttribute);
+        }
       }
+      delete window[viewState];
     };
-    const showUnifiedView = (doc, block) => {
-      clearUnifiedView(doc);
-      doc.documentElement.setAttribute('data-study-alarm-chapter-video', 'true');
-      const style = doc.createElement('style');
+    const isolateDocument = (owner, node) => {
+      owner.documentElement.setAttribute('data-study-alarm-chapter-video', 'true');
+      const style = owner.createElement('style');
       style.id = unifiedStyle;
       style.textContent = `
         html[data-study-alarm-chapter-video],
         html[data-study-alarm-chapter-video] body {
           margin: 0 !important;
-          min-height: 100% !important;
+          padding: 0 !important;
+          width: 100% !important;
+          min-width: 0 !important;
+          max-width: none !important;
+          min-height: 0 !important;
           background: #111 !important;
+          overflow: hidden !important;
         }
         html[data-study-alarm-chapter-video] body > :not([${pathAttribute}]) {
           display: none !important;
+        }
+        html[data-study-alarm-chapter-video] [${pathAttribute}]:not([${paneAttribute}]) {
+          display: block !important;
+          width: 100% !important;
+          min-width: 0 !important;
+          max-width: none !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          background: #111 !important;
         }
         html[data-study-alarm-chapter-video] [${pathAttribute}]:not([${paneAttribute}]) > :not([${pathAttribute}]) {
           display: none !important;
@@ -350,13 +369,16 @@
         html[data-study-alarm-chapter-video] [${paneAttribute}] {
           display: block !important;
           visibility: visible !important;
-          width: min(100%, 960px) !important;
+          width: 100% !important;
+          min-width: 0 !important;
+          max-width: none !important;
           margin: 0 auto !important;
-          padding: 12px !important;
+          padding: 0 !important;
           box-sizing: border-box !important;
           background: #111 !important;
         }
-        html[data-study-alarm-chapter-video] [${paneAttribute}] > iframe {
+        html[data-study-alarm-chapter-video] [${paneAttribute}] > iframe,
+        html[data-study-alarm-chapter-video] iframe[${paneAttribute}] {
           display: block !important;
           width: 100% !important;
           height: min(72vh, 720px) !important;
@@ -364,12 +386,27 @@
           border: 0 !important;
         }
       `;
-      doc.head?.append(style);
-      block.setAttribute(paneAttribute, 'true');
-      block.setAttribute(pathAttribute, 'true');
-      for (let node = block.parentElement; node && node !== doc.body; node = node.parentElement) {
-        node.setAttribute(pathAttribute, 'true');
+      (owner.head ?? owner.documentElement).append(style);
+      node.setAttribute(paneAttribute, 'true');
+      node.setAttribute(pathAttribute, 'true');
+      for (let parent = node.parentElement; parent && parent !== owner.body; parent = parent.parentElement) {
+        parent.setAttribute(pathAttribute, 'true');
       }
+    };
+    const showUnifiedView = (doc, block) => {
+      clearUnifiedView(doc);
+      const chain = [];
+      let owner = doc;
+      let node = block;
+      for (;;) {
+        chain.push(owner);
+        isolateDocument(owner, node);
+        const frame = owner.defaultView?.frameElement;
+        if (!frame?.ownerDocument) break;
+        owner = frame.ownerDocument;
+        node = frame;
+      }
+      window[viewState] = {documents: chain};
       block.scrollIntoView({block: 'start'});
     };
     const tasks = [];

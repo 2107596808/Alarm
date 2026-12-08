@@ -297,11 +297,11 @@ class _AiGovernancePageState extends State<AiGovernancePage> {
     appBar: AppBar(title: const Text('AI 用量与模型策略')),
     body: Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720),
+        constraints: const BoxConstraints(maxWidth: StudyWidth.form),
         child: Form(
           key: _form,
           child: ListView(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(StudySpace.lg),
             children: [
               if (_status case final status?) InlineStatus(status),
               if (_stats case final stats?) ...[
@@ -315,11 +315,11 @@ class _AiGovernancePageState extends State<AiGovernancePage> {
                   ),
                 if (stats.values.every((row) => row.requests == 0))
                   const Text('今天还没有答题请求。'),
-                const SizedBox(height: 12),
+                const SizedBox(height: StudySpace.md),
                 const Text(
                   '未返回用量的请求记为未知；上限在发出下一次请求前检查，当前请求可能超过上限。费用仅按填入单价估算，不含转写。',
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: StudySpace.md),
                 TextFormField(
                   controller: _budget,
                   keyboardType: TextInputType.number,
@@ -335,13 +335,13 @@ class _AiGovernancePageState extends State<AiGovernancePage> {
                 ),
                 _priceField(_input, '输入单价（每百万 token，选填）'),
                 _priceField(_output, '输出单价（每百万 token，选填）'),
-                const SizedBox(height: 16),
+                const SizedBox(height: StudySpace.lg),
                 const SectionHeading('按平台选择模型'),
                 const Text('沿用全局服务地址、密钥和图片选项。模型留空、思考强度选「沿用全局」即可恢复默认。'),
                 for (final site in Site.values.where(
                   (site) => site != Site.gdut,
                 )) ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: StudySpace.md),
                   TextFormField(
                     controller: _models[site],
                     maxLength: 256,
@@ -362,7 +362,7 @@ class _AiGovernancePageState extends State<AiGovernancePage> {
                         _efforts[site] = ReasoningLevel.fromValue(value),
                   ),
                 ],
-                const SizedBox(height: 20),
+                const SizedBox(height: StudySpace.lg),
                 FilledButton(
                   onPressed: _saving ? null : _save,
                   child: const Text('保存策略'),
