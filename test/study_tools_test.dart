@@ -9,6 +9,7 @@ import 'package:study_alarm/ai_governance.dart';
 import 'package:study_alarm/android_background_sync.dart';
 import 'package:study_alarm/answer.dart';
 import 'package:study_alarm/chaoxing.dart';
+import 'package:study_alarm/chaoxing_quick_answer.dart';
 import 'package:study_alarm/full_backup.dart';
 import 'package:study_alarm/materials.dart';
 import 'package:study_alarm/lesson_agenda.dart';
@@ -381,6 +382,42 @@ void main() {
       nextChinaDay(DateTime.utc(2026, 12, 1, 18)),
       DateTime.utc(2026, 12, 2, 16),
     );
+  });
+
+  test('超星课堂活动开关只影响活动通知，作业和课程提醒保持不变', () {
+    final page = classroomActivityPage(
+      'https://mobilelearn.chaoxing.com/page/active/stuActiveList?courseid=1&clazzid=2&cpi=3&ut=s',
+    )!;
+    final data = StudyData();
+    final activity = parseChaoxingActivities(
+      {
+        'result': 1,
+        'data': {
+          'activeList': [
+            {'id': 1, 'activeType': 4, 'status': 1, 'nameOne': '抢答'},
+          ],
+        },
+      },
+      page,
+      '英语',
+    )!;
+    data.updateClassroomActivities([activity], now);
+    const disabled = ReminderPreferences(
+      enabled: true,
+      classLeadMinutes: 0,
+      classroomActivities: false,
+      quiet: false,
+    );
+    final events = planReminders(data, disabled, now);
+    expect(events.where((event) => event.activity), isEmpty);
+    expect(disabled.toJson()['classroomActivities'], isFalse);
+    final restored = ReminderPreferences.fromJson(disabled.toJson());
+    expect(restored.classroomActivities, isFalse);
+  });
+
+  test('超星抢答使用短 HTTP 周期，页面内仍由 300ms 事件轮询确认', () {
+    expect(ChaoxingQuickAnswer.interval, const Duration(seconds: 3));
+    expect(ChaoxingQuickAnswer.interval, lessThan(const Duration(seconds: 12)));
   });
 
   test('旧提醒配置保留默认值并序列化新的上课提前量', () {

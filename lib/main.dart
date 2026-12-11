@@ -696,7 +696,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                               : '正在同步超星课程…',
                         ),
                       const Text(
-                        '开启后每 12 秒检查这门课，最多运行 90 分钟。请保持学习台运行。需要先输入答案的活动会提示手动处理。',
+                        '开启后每 3 秒检查这门课，最多运行 90 分钟。请保持学习台运行。需要先输入答案的活动会提示手动处理。',
                       ),
                       Text(monitor.state),
                       if (monitor.latest case final latest?) Text(latest),
@@ -816,11 +816,17 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   }
 
   Future<void> refreshSite(Site site, _SiteRefresh run) async {
+    // Future.timeout returns as soon as the deadline fires while the source
+    // future keeps running. Keep that source future attached to this run so
+    // inFlight is not released early and a retry cannot overlap the stale
+    // request. Cancellation closes the active client; the await below then
+    // settles only after the old task has actually stopped.
+    final task = syncSite(site, DateTime.now(), run);
     try {
-      await syncSite(site, DateTime.now(), run).timeout(
+      await task.timeout(
         run.target == null ? widget.syncTimeout : widget.targetSyncTimeout,
         onTimeout: () {
-          if (run.cancelled) return;
+          if (run.cancelled) return task;
           run.fail(SyncOutcome.timeout);
           run.cancel();
           if (mounted) {
@@ -830,6 +836,7 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             });
             unawaited(persist());
           }
+          return task;
         },
       );
     } finally {

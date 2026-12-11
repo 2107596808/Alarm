@@ -1152,6 +1152,90 @@ class StudyStore {
   late Directory directory;
   Future<void> _pendingWrite = Future.value();
   Future<void> get writesSettled => _pendingWrite;
+
+  Future<void> _enqueueWrite(Future<void> Function() operation) {
+    final previous = _pendingWrite;
+    final next = _pendingWrite = () async {
+      try {
+        await previous;
+      } catch (_) {}
+      await operation();
+    }();
+    return next;
+  }
+
+  Future<void> _restorePendingReplacement(File file) async {
+    final backup = File('${file.path}.bak');
+    if (!await backup.exists()) return;
+    if (await file.exists()) {
+      try {
+        await backup.delete();
+      } on FileSystemException {
+        // Keep the verified current snapshot when cleanup is blocked.
+      }
+      return;
+    }
+    try {
+      await backup.rename(file.path);
+    } on FileSystemException {
+      // Another process may still be finishing the replacement. Keep the
+      // backup for the next open rather than deleting the last good snapshot.
+    }
+  }
+
+  Future<void> _replaceFile(File temporary, File file) async {
+    try {
+      await temporary.rename(file.path);
+      return;
+    } on FileSystemException {
+      // Windows cannot rename over an existing file. Move the old snapshot to
+      // a durable backup first, then atomically put the flushed temp file in
+      // place. A crash in between is repaired by _restorePendingReplacement.
+      if (!await file.exists()) rethrow;
+    }
+    final backup = File('${file.path}.bak');
+    try {
+      await backup.delete();
+    } on FileSystemException {
+      // A stale backup can be absent or locked; the replacement below will
+      // report a concrete failure if it cannot be moved aside.
+    }
+    await file.rename(backup.path);
+    try {
+      await temporary.rename(file.path);
+    } catch (_) {
+      if (!await file.exists() && await backup.exists()) {
+        try {
+          await backup.rename(file.path);
+        } on FileSystemException {
+          // Keep the backup for the next startup recovery attempt.
+        }
+      }
+      rethrow;
+    }
+    try {
+      await backup.delete();
+    } on FileSystemException {
+      // The new snapshot is already installed; cleanup can be retried later.
+    }
+  }
+
+  Future<void> _writeJsonFile(File file, String encoded) async {
+    await file.parent.create(recursive: true);
+    final temporary = File(
+      '${file.path}.tmp-$pid-${DateTime.now().microsecondsSinceEpoch}',
+    );
+    try {
+      await temporary.writeAsString(encoded, flush: true);
+      await _replaceFile(temporary, file);
+    } finally {
+      try {
+        await temporary.delete();
+      } on FileSystemException {
+        // A failed cleanup is harmless because the filename is unique.
+      }
+    }
+  }
   String? _savedChapterLinks;
   String get _chapterLinksKey =>
       '${storageKeyPrefix}chaoxing.links.$_profileKey';
@@ -1187,21 +1271,22 @@ class StudyStore {
 
   Future<Object?> readLocalSettings(String name) async {
     final file = _localSettingsFile(name);
+    await _restorePendingReplacement(file);
     if (!await file.exists()) return null;
     return jsonDecode(await file.readAsString());
   }
 
-  Future<void> saveLocalSettings(String name, Object? settings) async {
+  Future<void> saveLocalSettings(String name, Object? settings) {
     final file = _localSettingsFile(name);
-    final temporary = File('${file.path}.tmp');
-    await temporary.writeAsString(jsonEncode(settings), flush: true);
-    await temporary.rename(file.path);
+    final encoded = jsonEncode(settings);
+    return _enqueueWrite(() => _writeJsonFile(file, encoded));
   }
 
   Future<StudyData> open({bool recoverCorruption = true}) async {
     directory = supportDirectory ?? await getApplicationSupportDirectory();
     await directory.create(recursive: true);
     final file = File('${directory.path}/study.json');
+    await _restorePendingReplacement(file);
     if (!await file.exists()) return StudyData();
     final links = <String, Uri>{};
     try {
@@ -1245,29 +1330,22 @@ class StudyStore {
   }
 
   Future<void> save(StudyData data) {
-    final encoded = jsonEncode(data.toJson());
     final links = {
       for (final item in data.work.values)
         if (item.site == Site.chaoxing && item.url != null)
           item.id: item.url.toString(),
     };
     final chapterLinks = links.isEmpty ? null : jsonEncode(links);
-    final previous = _pendingWrite;
-    _pendingWrite = () async {
-      try {
-        await previous;
-      } catch (_) {}
-      final temporary = File('${directory.path}/study.json.tmp');
-      await temporary.writeAsString(encoded, flush: true);
-      await temporary.rename('${directory.path}/study.json');
+    final encoded = jsonEncode(data.toJson());
+    return _enqueueWrite(() async {
+      await _writeJsonFile(File('${directory.path}/study.json'), encoded);
       if (chapterLinks != _savedChapterLinks) {
         try {
           await _writeSecret(_chapterLinksKey, chapterLinks);
           _savedChapterLinks = chapterLinks;
         } catch (_) {}
       }
-    }();
-    return _pendingWrite;
+    });
   }
 
   Future<SiteCredentials?> credentials(Site site) async {

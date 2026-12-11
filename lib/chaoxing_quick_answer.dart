@@ -43,7 +43,10 @@ class ChaoxingQuickAnswer extends ChangeNotifier {
   interceptRequest;
   final Duration attemptTimeout;
   static const duration = Duration(minutes: 90);
-  static const _interval = Duration(seconds: 12);
+  // The activity list is fetched once per cycle; keep this below the old 12 s
+  // delay without turning the monitor into a high-frequency HTTP poller.
+  static const interval = Duration(seconds: 3);
+  static const _interval = interval;
   static const _nativeTimeout = Duration(seconds: 5);
   late final _script = rootBundle.loadString('assets/chaoxing_quick_answer.js');
   final _handled = <String>{};
@@ -140,7 +143,7 @@ class ChaoxingQuickAnswer extends ChangeNotifier {
             onResult(activity, outcome);
           }
         }
-        _status('监测中 · 每 12 秒检查一次');
+        _status('监测中 · 每 3 秒检查一次');
       } on SiteProblem catch (problem) {
         if (!current()) return;
         if (problem.login) {
