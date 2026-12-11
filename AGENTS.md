@@ -13,6 +13,7 @@
 
 - Windows 全新构建需让原生 `PATH` 包含 `nuget.exe`。NuGet 默认缓存遇到访问拒绝时，在同一构建进程中将 `TEMP`、`TMP`、`NUGET_SCRATCH`、`NUGET_HTTP_CACHE_PATH` 和 `NUGET_PACKAGES` 指向可写的本地目录。
 - Android Release 若持续因生成的注册表引用 `integration_test` 而编译失败，可备份 `pubspec.yaml` 和 `pubspec.lock`，临时去掉 `integration_test` 开发依赖，重新运行离线依赖解析后打包。打包后恢复两个文件并重新解析依赖，再运行测试。
+- 集成测试用 `Directory.systemTemp.createTemp` 时会写入系统临时目录，本机该目录可能被拒绝访问（`OS Error: 拒绝访问, errno = 5`）。运行时把 `TEMP`、`TMP` 指向仓库内的可写目录，例如 `TEMP=I:/projects/Alarm/.tmp-integration TMP=I:/projects/Alarm/.tmp-integration flutter test integration_test/app_update_native_test.dart -d windows --no-pub`。
 
 ## Classviva 作答
 
