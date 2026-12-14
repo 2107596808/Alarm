@@ -988,13 +988,18 @@ Future<AnswerPreview> draftAnswers(
           AiProblem(:final status)
               when batch.first.question.images.isNotEmpty &&
                   const {400, 413, 415, 422, 501}.contains(status) =>
-            'AI 服务拒绝了题图请求（HTTP $status）。请检查模型的图片支持。',
+            '${cause.message} 请检查模型的图片支持。',
           AiProblem() => cause.message,
           FormatException() || TypeError() => 'AI 返回的答案格式无法读取。',
           TimeoutException() => '等待 AI 服务响应超时。',
           _ => '无法连接 AI 服务。',
         };
-        skipped.addEntries(batch.map((field) => MapEntry(field.blank, reason)));
+        final safeReason = settings.apiKey.isEmpty
+            ? reason
+            : reason.replaceAll(settings.apiKey, '[已隐藏]');
+        skipped.addEntries(
+          batch.map((field) => MapEntry(field.blank, safeReason)),
+        );
         continue;
       } finally {
         requestWatch.stop();
@@ -1429,6 +1434,9 @@ Future<List<dynamic>> _ask(
           onThinking: onThinking,
           onUsage: onUsage,
         );
+  if (text.trim().isEmpty) {
+    throw const AiProblem('AI 服务未返回答案正文，请检查上游服务或模型配置。');
+  }
   if (text.startsWith('```')) {
     text = text
         .replaceFirst(RegExp(r'^```(?:json)?\s*', caseSensitive: false), '')
@@ -1437,24 +1445,74 @@ Future<List<dynamic>> _ask(
   return jsonDecode(text) as List;
 }
 
+String _errorDetail(Map payload) {
+  final error = payload['error'];
+  final detail = error is Map ? error : payload;
+  final message = error is String
+      ? error
+      : detail['message'] ?? detail['detail'] ?? payload['message'];
+  final code = detail['code'] ?? detail['type'];
+  final text = [
+    if (code is String || code is int) '$code',
+    if (message is String) message,
+  ].join('：').replaceAll(RegExp(r'\s+'), ' ').trim();
+  return text.length > 300 ? '${text.substring(0, 300)}…' : text;
+}
+
+void _checkPayload(Object? payload) {
+  if (payload is! Map) return;
+  if (payload['error'] != null && payload['error'] != false ||
+      payload['type'] == 'error' ||
+      (payload['choices'] == null && payload['message'] is String)) {
+    final detail = _errorDetail(payload);
+    throw AiProblem(detail.isEmpty ? 'AI 服务报告错误，未提供原因。' : 'AI 服务报错：$detail');
+  }
+}
+
+Future<void> _checkHttp(HttpClientResponse response) async {
+  final status = response.statusCode;
+  if (status == 200) return;
+  var detail = '';
+  try {
+    final bytes = <int>[];
+    await for (final chunk in response) {
+      bytes.addAll(chunk.take(16384 - bytes.length));
+      if (bytes.length == 16384) break;
+    }
+    final raw = utf8.decode(bytes, allowMalformed: true).trim();
+    if (response.headers.contentType?.mimeType == 'text/plain' &&
+        !raw.startsWith('{') &&
+        !raw.startsWith('<')) {
+      detail = _errorDetail({'message': raw});
+    } else {
+      final payload = jsonDecode(raw);
+      if (payload is Map) detail = _errorDetail(payload);
+    }
+  } on FormatException {
+    // A gateway may return HTML instead of a JSON error.
+  } on IOException {
+    // Preserve the status even if the body was interrupted.
+  }
+  throw AiProblem(
+    'AI 服务返回 HTTP $status${detail.isEmpty ? '。' : '：$detail'}',
+    status: status,
+  );
+}
+
 Future<String> _readAssistantContent(
   HttpClientResponse response, {
   void Function(String delta)? onThinking,
   void Function(Map usage)? onUsage,
 }) async {
-  if (response.statusCode != 200) {
-    await response.drain<void>();
-    throw AiProblem(
-      'AI 服务返回 HTTP ${response.statusCode}。',
-      status: response.statusCode,
-    );
-  }
+  await _checkHttp(response);
   final body = StringBuffer();
   await for (final part in utf8.decoder.bind(response)) {
     body.write(part);
     if (body.length > 1000000) throw const AiProblem('AI 返回内容过长。');
   }
+  if (body.toString().trim().isEmpty) throw const AiProblem('AI 服务返回了空响应。');
   final payload = jsonDecode(body.toString()) as Map;
+  _checkPayload(payload);
   if (payload['usage'] case final Map usage) onUsage?.call(usage);
   final choices = payload['choices'] as List?;
   final message = choices?.firstOrNull as Map?;
@@ -1470,13 +1528,7 @@ Future<String> _readStreamingContent(
   void Function()? onAnswerChunk,
   void Function(Map usage)? onUsage,
 }) async {
-  if (response.statusCode != 200) {
-    await response.drain<void>();
-    throw AiProblem(
-      'AI 服务返回 HTTP ${response.statusCode}。',
-      status: response.statusCode,
-    );
-  }
+  await _checkHttp(response);
   final content = StringBuffer();
   final plain = StringBuffer();
   await for (final line
@@ -1492,9 +1544,7 @@ Future<String> _readStreamingContent(
     if (data.isEmpty) continue;
     try {
       final payload = jsonDecode(data);
-      if (payload case {'error': final Map _}) {
-        throw const AiProblem('AI 服务在流式作答中报告错误。');
-      }
+      _checkPayload(payload);
       if (payload case {'usage': final Map usage}) onUsage?.call(usage);
       final wasEmpty = content.isEmpty;
       _appendAssistantText(content, payload, onThinking);
@@ -1510,12 +1560,13 @@ Future<String> _readStreamingContent(
   if (raw.isEmpty) return '';
   try {
     final payload = jsonDecode(raw);
+    _checkPayload(payload);
     if (payload case {'usage': final Map usage}) onUsage?.call(usage);
     final fallback = StringBuffer();
     _appendAssistantText(fallback, payload, onThinking);
     return fallback.toString().trim();
   } on FormatException {
-    return '';
+    throw const AiProblem('AI 服务未返回有效的流式数据。');
   }
 }
 

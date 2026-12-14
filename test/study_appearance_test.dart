@@ -10,6 +10,84 @@ import 'package:study_alarm/study_ui.dart';
 import 'package:study_alarm/settings.dart';
 
 void main() {
+  testWidgets('作业定位今天：无当天作业时落在昨天与明天之间', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(StudyApp(home: StudyHome(store: _LoadingStore())));
+    final dynamic home = tester.state(find.byType(StudyHome));
+    final now = DateTime.now();
+    for (var i = -12; i <= 12; i++) {
+      if (i == 0) continue;
+      final w = Work(
+        id: 'd$i',
+        site: Site.unipus,
+        title: '作业编号$i',
+        course: '英语',
+        state: WorkState.pending,
+        due: now.add(Duration(days: i)),
+      );
+      home.data.work[w.key] = w;
+    }
+    await tester.tap(find.text('作业'));
+    await tester.pump();
+    final marker = find.textContaining('今天 · ');
+    expect(tester.getTopLeft(marker).dy, greaterThan(760));
+    await tester.tap(find.byTooltip('定位到今天'));
+    await tester.pump(); // Rebuild the date marker.
+    await tester.pump(); // Start scrolling after layout.
+    await tester.pump(const Duration(milliseconds: 500));
+    final y = tester.getTopLeft(marker).dy;
+    expect(y, inInclusiveRange(60, 650));
+    expect(tester.getTopLeft(find.text('作业编号-1')).dy, lessThan(y));
+    expect(tester.getTopLeft(find.text('作业编号1')).dy, greaterThan(y));
+  });
+
+  testWidgets('U校园单元目录按状态计数，筛选与搜索叠加', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 850));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(StudyApp(home: StudyHome(store: _LoadingStore())));
+    final dynamic home = tester.state(find.byType(StudyHome));
+    Work make(String id, WorkState state, String unit) => Work(
+      id: id,
+      site: Site.unipus,
+      title: id,
+      course: '英语 · $unit · Listening',
+      state: state,
+      url: Uri.https('uai.unipus.cn', '/app/cmgt/resource-detail/2030').replace(
+        fragment: id == unit ? 'study-unit-$unit' : 'study-task-$id/$unit',
+      ),
+    );
+    for (final w in [
+      make('before', WorkState.pending, 'u1'),
+      make('during', WorkState.inProgress, 'u1'),
+      make('after', WorkState.submitted, 'u1'),
+      make('other', WorkState.submitted, 'u2'),
+    ]) {
+      home.data.catalog[w.key] = w;
+    }
+    await home.openWork(make('u1', WorkState.inProgress, 'u1'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('待完成 2'), findsOneWidget);
+    expect(find.text('全部 3'), findsOneWidget);
+    expect(find.text('before'), findsOneWidget);
+    expect(find.text('after'), findsNothing);
+    await tester.tap(find.text('已完成 1'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('after'), findsOneWidget);
+    expect(find.text('other'), findsNothing);
+    await tester.enterText(find.byType(TextField).first, 'during');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('已完成 0'), findsOneWidget);
+    expect(find.text('进行中 1'), findsOneWidget);
+    await home.openWork(make('u2', WorkState.submitted, 'u2'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('other'), findsOneWidget);
+  });
+
   testWidgets('统一设置页按五组归并设置入口', (tester) async {
     tester.view.physicalSize = const Size(1400, 3000);
     tester.view.devicePixelRatio = 1;

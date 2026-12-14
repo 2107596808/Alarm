@@ -5445,8 +5445,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
             ),
           ),
         )
-      else if (_worksheet case final saved?
-          when saved.recordingView)
+      else if (_worksheet case final saved? when saved.recordingView)
         WorksheetRecordingView(
           key: ObjectKey(saved),
           page: saved.flow!,
@@ -6350,7 +6349,9 @@ class _AnswerReview extends StatelessWidget {
         .any((entry) => entry.blank.questionKey == draft.blank.questionKey);
     return AlertDialog(
       title: Text(
-        hasChoices
+        count == 0 && skipped.isNotEmpty
+            ? '未生成可用答案'
+            : hasChoices
             ? (count > 0 ? '核对 $count 项答案' : '${preview.skipped.length} 项保留未填')
             : (count > 0
                   ? '核对 $count 个空的答案'
@@ -6361,11 +6362,14 @@ class _AnswerReview extends StatelessWidget {
         child: ListView(
           shrinkWrap: true,
           children: [
-            if (previewOnly) const Text('这些题已有答案或草稿，当前仅供核对，不会覆盖。'),
+            if (previewOnly && count > 0) const Text('这些题已有答案或草稿，当前仅供核对，不会覆盖。'),
             if (note.isNotEmpty) Text(note),
-            if (thinking.isNotEmpty) _ThinkingPanel(text: thinking),
             for (final entry in skipped.entries)
               ExpansionTile(
+                leading: Icon(
+                  Icons.error_outline,
+                  color: Theme.of(context).colorScheme.error,
+                ),
                 tilePadding: EdgeInsets.zero,
                 title: Text(
                   '${entry.key}（${entry.value.length} '
@@ -6376,6 +6380,7 @@ class _AnswerReview extends StatelessWidget {
                     ListTile(title: Text(blank.label), dense: true),
                 ],
               ),
+            if (thinking.isNotEmpty) _ThinkingPanel(text: thinking),
             for (final draft in preview.answers) ...[
               ListTile(
                 title: Text(draft.blank.label),

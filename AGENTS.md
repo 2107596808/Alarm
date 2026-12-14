@@ -5,6 +5,8 @@
 - 构建产物统一收集到 `dist/`。Windows 发布包包含完整的 Release 目录内容。当前 Android APK 使用本机调试签名，覆盖升级需要沿用原签名。
 - 本机执行 Python 脚本走 `uv run python`。OpenList 发布凭据由环境变量或 `~/.trae-cn/secrets/openlist.env` 提供。
 
+- U 校园单元进入目录后优先展示未过期的待完成任务（含进行中），没有待完成任务时显示全部。状态计数按当前单元与搜索范围计算。窄屏回归：`flutter --no-version-check test --no-pub test/study_appearance_test.dart --plain-name U校园 -r expanded`。
+
 ## 构建与验证
 
 - 依次执行 `flutter pub get --offline`、`flutter analyze --no-pub`、`flutter test --no-pub`。本机 Flutter SDK 位于 `D:/flutter`，Windows 构建使用 Visual Studio 的 C++ 桌面工具和 Windows SDK。

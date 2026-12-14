@@ -144,6 +144,24 @@ enum Shelf {
   final IconData selectedIcon;
 }
 
+enum _TaskFilter {
+  all('全部'),
+  pending('待完成'),
+  active('进行中'),
+  done('已完成'),
+  expired('已过期');
+
+  const _TaskFilter(this.label);
+  final String label;
+  bool matches(Work task, StudyData data, DateTime now) => switch (this) {
+    all => true,
+    pending => task.incomplete && !data.isExpired(task, now),
+    active => task.state == WorkState.inProgress && !data.isExpired(task, now),
+    done => task.state == WorkState.submitted,
+    expired => task.incomplete && data.isExpired(task, now),
+  };
+}
+
 enum WorkFilter {
   all('全部'),
   upcoming('待办'),
@@ -243,8 +261,10 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
   final _activityCourses = ValueNotifier(<String, ChaoxingActivityCourse>{});
   Shelf shelf = Shelf.home;
   WorkFilter filter = WorkFilter.all;
+  final _todayAnchor = GlobalKey();
   Site? selectedSite;
   Site? _catalogSite;
+  _TaskFilter _taskFilter = _TaskFilter.all;
   final _catalogSearch = TextEditingController();
   ({String directory, String unit, String title})? _catalogUnit;
   int? selectedWeek;
@@ -1258,6 +1278,17 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         setState(() {
           shelf = Shelf.catalog;
           _catalogSite = Site.unipus;
+          final now = DateTime.now();
+          _taskFilter =
+              data.catalog.values.any(
+                (task) =>
+                    task.url?.path == resolved.path &&
+                    task.url != null &&
+                    unipusTaskUnit(task.url!) == unit &&
+                    _TaskFilter.pending.matches(task, data, now),
+              )
+              ? _TaskFilter.pending
+              : _TaskFilter.all;
           _catalogSearch.clear();
           _catalogUnit = (
             directory: resolved.path,
@@ -1739,6 +1770,12 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                 ),
               ),
             ),
+            if (shelf == Shelf.work)
+              IconButton(
+                tooltip: '定位到今天',
+                icon: const Icon(Icons.today_outlined),
+                onPressed: _scrollToToday,
+              ),
             IconButton(
               tooltip: '设置',
               icon: const Icon(Icons.settings_outlined),
@@ -2005,6 +2042,25 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         ),
       ]);
 
+  void _scrollToToday() {
+    setState(() {}); // Refresh the marker if the page stayed open overnight.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || shelf != Shelf.work) return;
+      final target = _todayAnchor.currentContext;
+      if (target == null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('当前列表没有可定位的截止日期。')));
+        return;
+      }
+      Scrollable.ensureVisible(
+        target,
+        alignment: 0.18,
+        duration: const Duration(milliseconds: 380),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
   Widget workList() {
     final now = DateTime.now();
     final tasks = orderedWork(
@@ -2015,6 +2071,22 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
       ),
       now,
     );
+    final today = chinaTime(now);
+    final start = DateTime.utc(
+      today.year,
+      today.month,
+      today.day,
+    ).subtract(const Duration(hours: 8));
+    final dated = tasks
+        .takeWhile((task) => data.reminderDeadline(task, now) != null)
+        .length;
+    final boundary = tasks.takeWhile((task) {
+      final due = data.reminderDeadline(task, now);
+      if (due == null) return false;
+      // Date-only chapter hints expire at the following midnight.
+      final hint = task.site == Site.chaoxing && task.due == null;
+      return due.isBefore(start) || hint && due.isAtSameMomentAs(start);
+    }).length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2059,7 +2131,26 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
           Icons.fact_check_outlined,
           tasks.isEmpty
               ? [empty('当前筛选下没有作业。', icon: Icons.filter_list_off_outlined)]
-              : tasks.map(workTile).toList(),
+              : [
+                  for (var i = 0; i <= tasks.length; i++) ...[
+                    if (dated > 0 && i == boundary)
+                      Padding(
+                        key: _todayAnchor,
+                        padding: const EdgeInsets.symmetric(
+                          vertical: StudySpace.sm,
+                        ),
+                        child: Text(
+                          '今天 · ${today.month}月${today.day}日',
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(
+                                color: Theme.of(context).colorScheme.primary,
+                                fontWeight: FontWeight.bold,
+                              ),
+                        ),
+                      ),
+                    if (i < tasks.length) workTile(tasks[i]),
+                  ],
+                ],
         ),
       ],
     );
@@ -2070,6 +2161,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
     final now = DateTime.now();
     final query = _catalogSearch.text.trim().toLowerCase();
     final unit = _catalogUnit;
+    final showFilters = _catalogSite == Site.unipus;
+    final counts = {for (final f in _TaskFilter.values) f: 0};
+    final totals = <String, int>{};
     final courses = <Site, Map<String, List<Work>>>{};
     for (final item in [
       ...data.work.values.where((item) => item.site != Site.unipus),
@@ -2088,6 +2182,13 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             unipusTaskUnit(url) != unit.unit) {
           continue;
         }
+      }
+      if (showFilters) {
+        for (final f in _TaskFilter.values) {
+          if (f.matches(item, data, now)) counts[f] = counts[f]! + 1;
+        }
+        totals.update(item.course, (n) => n + 1, ifAbsent: () => 1);
+        if (!_taskFilter.matches(item, data, now)) continue;
       }
       (courses[item.site] ??= {}).putIfAbsent(item.course, () => []).add(item);
     }
@@ -2140,13 +2241,17 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                       selected: site == _catalogSite,
                       onSelected: (_) => setState(() {
                         _catalogSite = site;
+                        _taskFilter = _TaskFilter.all;
                         _catalogUnit = null;
                       }),
                     ),
                   if (unit != null)
                     InputChip(
                       label: Text(unit.title),
-                      onDeleted: () => setState(() => _catalogUnit = null),
+                      onDeleted: () => setState(() {
+                        _catalogUnit = null;
+                        _taskFilter = _TaskFilter.all;
+                      }),
                     ),
                   ActionChip(
                     avatar: const Icon(
@@ -2166,6 +2271,27 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                     ),
                 ],
               ),
+              if (showFilters) ...[
+                const Divider(),
+                Wrap(
+                  spacing: StudySpace.sm,
+                  children: [
+                    for (final filter in _TaskFilter.values)
+                      if (filter != _TaskFilter.expired ||
+                          counts[filter] != 0 ||
+                          filter == _taskFilter)
+                        ChoiceChip(
+                          label: Text('${filter.label} ${counts[filter]}'),
+                          tooltip: filter == _TaskFilter.pending
+                              ? '包含未开始和进行中的任务'
+                              : null,
+                          selected: _taskFilter == filter,
+                          onSelected: (_) =>
+                              setState(() => _taskFilter = filter),
+                        ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -2173,7 +2299,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         if (courses.isEmpty)
           Panel(
             child: empty(
-              query.isNotEmpty
+              showFilters && counts[_TaskFilter.all]! > 0
+                  ? '当前范围没有${_taskFilter.label}任务。'
+                  : query.isNotEmpty
                   ? '没有匹配的课程或作业。'
                   : unit != null
                   ? '尚未同步到本单元的必修任务。'
@@ -2186,13 +2314,23 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
             section(site.title, Icons.folder_open_outlined, [
               for (final entry in groups.entries)
                 ExpansionTile(
-                  key: PageStorageKey((site, entry.key, query.isNotEmpty)),
+                  key: PageStorageKey((
+                    site,
+                    entry.key,
+                    query.isNotEmpty,
+                    unit?.unit,
+                    _taskFilter,
+                  )),
                   tilePadding: const EdgeInsets.symmetric(
                     horizontal: StudySpace.xs,
                   ),
                   shape: const Border(),
                   collapsedShape: const Border(),
-                  initiallyExpanded: groups.length == 1 || query.isNotEmpty,
+                  initiallyExpanded:
+                      groups.length == 1 ||
+                      query.isNotEmpty ||
+                      unit != null ||
+                      showFilters && _taskFilter != _TaskFilter.all,
                   title: Text(
                     entry.key,
                     style: theme.textTheme.titleSmall?.copyWith(
@@ -2200,7 +2338,9 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
                     ),
                   ),
                   subtitle: Text(
-                    '${entry.value.length} 项${site == Site.unipus ? '必修任务' : '作业'}',
+                    showFilters && _taskFilter != _TaskFilter.all
+                        ? '${_taskFilter.label} ${entry.value.length} / ${totals[entry.key]} 项'
+                        : '${entry.value.length} 项${site == Site.unipus ? '必修任务' : '作业'}',
                     style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
                   ),
                   childrenPadding: const EdgeInsets.only(bottom: StudySpace.sm),
