@@ -144,6 +144,11 @@ class _Worksheet {
   bool viewingSource = false;
   String? status;
   String? recordingAction;
+  String? recordingImageKey;
+  Future<Map<String, Uint8List>>? recordingImages;
+  bool showRecording = false;
+  bool get hasRecording => flow?.recordings.isNotEmpty == true;
+  bool get recordingView => hasRecording && (drafts.isEmpty || showRecording);
   WorksheetFlowPage? flow;
 }
 
@@ -1338,6 +1343,9 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     final hasSkippedRecord =
         skipped is Iterable &&
         skipped.any((row) => '$row'.toLowerCase().contains('truncat'));
+    if (value is Iterable && value.isEmpty && !hasReason && !hasSkippedRecord) {
+      return null;
+    }
     if ((value == null || value == false) && !hasReason && !hasSkippedRecord) {
       return null;
     }
@@ -1364,8 +1372,18 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     final recognized = parsed ?? (total - (skipped ?? 0)).clamp(0, total);
     final unrecognized = (skipped ?? (total - recognized)).clamp(0, total);
     final details = <String>['识别 $recognized/$total 题，$unrecognized 题未识别'];
-    final reasons = _statusSkippedReasons(status['skippedReasons']);
-    if (reasons != null) details.add('未识别原因：$reasons');
+    if (widget.site == Site.classviva && status['skipped'] is List) {
+      for (final item in (status['skipped'] as List).whereType<Map>()) {
+        final number = item['number'];
+        final reason = item['reason'] == 'no-writable-control'
+            ? '没有可识别的作答控件'
+            : item['reason'];
+        if (number != null) details.add('第 $number 题：$reason');
+      }
+    } else {
+      final reasons = _statusSkippedReasons(status['skippedReasons']);
+      if (reasons != null) details.add('未识别原因：$reasons');
+    }
     final truncation = _statusTruncation(status);
     if (truncation != null) details.add(truncation);
     return details.join('；');
@@ -1513,11 +1531,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           final sheet = _Worksheet([], generation, page)..flow = flow;
           _worksheet?.images.cancel();
           setState(() => _worksheet = sheet);
-          _recordingRefresh?.cancel();
-          _recordingRefresh = Timer.periodic(
-            const Duration(milliseconds: 650),
-            (_) => unawaited(_refreshRecordings(sheet, browser)),
-          );
+          _watchRecordings(sheet, browser);
           return;
         }
         if (editor == null &&
@@ -1587,6 +1601,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           _chapterVideoOverview = false;
           _worksheet = sheet;
         });
+        _watchRecordings(sheet, browser);
         return;
       }
       if (_chapterVideos.isNotEmpty) {
@@ -1597,6 +1612,11 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       if (status case {'editable': final int editable}
           when fromCatalog && widget.site == Site.unipus && editable > 0) {
         _recordWorksheetStatus(status);
+        return;
+      }
+      if (status case {'nativeActivity': true}
+          when fromCatalog && widget.site == Site.unipus) {
+        setState(() => _showOriginalPage = true);
         return;
       }
       if (status case {'videoOnly': true} when widget.site == Site.unipus) {
@@ -1641,6 +1661,15 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     } finally {
       _finishAnswer(request);
     }
+  }
+
+  void _watchRecordings(_Worksheet sheet, InAppWebViewController browser) {
+    _recordingRefresh?.cancel();
+    if (!sheet.hasRecording) return;
+    _recordingRefresh = Timer.periodic(
+      const Duration(milliseconds: 650),
+      (_) => unawaited(_refreshRecordings(sheet, browser)),
+    );
   }
 
   Future<void> _refreshRecordings(
@@ -2728,9 +2757,8 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
       if (action == WorksheetAction.submit || action == WorksheetAction.step) {
         if (!await _confirmWorksheetSubmit(
           action,
-          sheet.drafts.isEmpty
-              ? page.recordings.where((row) => row.score.isEmpty).length
-              : sheet.drafts.where((draft) => !draft.answered).length,
+          sheet.drafts.where((draft) => !draft.answered).length +
+              page.recordings.where((row) => row.score.isEmpty).length,
         )) {
           return;
         }
@@ -3140,6 +3168,17 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           : message.substring(0, 800);
     });
     return JsAlertResponse(handledByClient: true);
+  }
+
+  Widget? _recordingFigures(_Worksheet sheet) {
+    final images = sheet.flow!.oralImages;
+    if (images.isEmpty) return null;
+    final key = images.map((i) => '${i.key}:${i.ready}').join('|');
+    if (sheet.recordingImageKey != key) {
+      sheet.recordingImageKey = key;
+      sheet.recordingImages = _worksheetImages(sheet, images);
+    }
+    return WorksheetFigures(images, sheet.recordingImages!);
   }
 
   Future<Map<String, Uint8List>> _worksheetImages(
@@ -5028,8 +5067,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
     if (sheet == null) return null;
     final theme = Theme.of(context);
     final color = theme.colorScheme;
-    final oral =
-        sheet.drafts.isEmpty && sheet.flow?.recordings.isNotEmpty == true;
+    final oral = sheet.recordingView;
     final workTitle =
         sheet.drafts.firstOrNull?.blank.workTitle ?? sheet.flow?.title ?? '';
     final title = workTitle.isNotEmpty
@@ -5078,6 +5116,14 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
         ],
       ),
       actions: [
+        if (sheet.hasRecording && sheet.drafts.isNotEmpty)
+          TextButton.icon(
+            onPressed: canAnswer && !_recordingInProgress(sheet)
+                ? () => setState(() => sheet.showRecording = !oral)
+                : null,
+            icon: Icon(oral ? Icons.edit_outlined : Icons.mic_none),
+            label: Text(oral ? '答题' : '口语'),
+          ),
         if (widget.preferWorksheet)
           IconButton(
             tooltip: '查看原站',
@@ -5400,7 +5446,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           ),
         )
       else if (_worksheet case final saved?
-          when saved.drafts.isEmpty && saved.flow != null)
+          when saved.recordingView)
         WorksheetRecordingView(
           key: ObjectKey(saved),
           page: saved.flow!,
@@ -5408,6 +5454,7 @@ class _SchoolBrowserState extends State<SchoolBrowser> {
           stale: !_currentWorksheet(saved),
           status: saved.status,
           onReload: () => _reopenWorksheet(saved),
+          figures: _recordingFigures(saved),
           onRecordingAction: (action) => _runRecordingAction(saved, action),
           onWorksheetAction: (action) => _startWorksheetAction(saved, action),
         )

@@ -1774,7 +1774,7 @@ void registerWorksheetTests() {
       page: Uri.https(
         'mobilelearn.chaoxing.com',
         '/page/active/stuActiveList',
-        {'courseid': '1', 'clazzid': '2', 'cpi': '3', 'ut': 's'},
+        {'courseid': '1', 'clazzid': '2', 'cpi': '3', 'ut': 's', 'fid': '4'},
       ),
       title: '课堂',
       fid: '4',

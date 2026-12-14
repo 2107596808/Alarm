@@ -11,6 +11,7 @@ import 'package:study_alarm/school_browser.dart';
 import 'package:study_alarm/school_session.dart';
 import 'package:study_alarm/study.dart';
 import 'package:study_alarm/unipus.dart';
+import 'package:study_alarm/worksheet.dart' show WorksheetFigures;
 
 import 'answer_webview_cases.dart' show PreviewStore, tapAnswerOption;
 
@@ -144,6 +145,42 @@ List<Map<String, Object>> _drafts(List<Map> rows) => rows.map((row) {
 }).toList();
 
 void registerUnipusTests() {
+  testWidgets('U校园双问题共用音频和配图只读展示', (tester) async {
+    final profile = await Directory.systemTemp.createTemp('study-oral-pair-');
+    const html = '''
+      <div class="pc-header-task-activity">Task 2</div>
+      <section class="question-abs-question">
+        <div class="abs-direction">Listen first. Answer two questions.</div>
+        <div class="question-material"><canvas width="240" height="120"></canvas></div>
+        <div class="audio-origin"><button>First</button><button>Second</button></div>
+        <article class="oral-study-sentence">
+          <div class="sentence-html-container">Question 1</div>
+          <div class="ucomp-recorder"><button class="button-record">Record</button></div>
+        </article>
+      </section>
+    ''';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchoolBrowser(
+          site: Site.unipus,
+          entry: Uri.https(_content, '/course/pc.html'),
+          store: StudyStore(supportDirectory: profile),
+          preferWorksheet: true,
+          interceptRequest: (_) async => _response(html),
+        ),
+      ),
+    );
+    await _waitForUi(
+      tester,
+      () => find.text('问题音频 2').evaluate().isNotEmpty,
+      '问题音频 2',
+    );
+    expect(find.text('问题音频 1'), findsOneWidget);
+    expect(find.text('问题音频 2'), findsOneWidget);
+    expect(find.byType(WorksheetFigures), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('U校园 WebView 同步必修进度，部分失败保留上次状态', (tester) async {
     final profile = await Directory.systemTemp.createTemp('study-unipus-sync-');
     final session = await SchoolSession.open(profile);

@@ -217,20 +217,25 @@ Future<List<_Chapter>> _chapters(
       ?.attributes['data-url'];
   if (activityEntry != null) {
     final taskPage = page.url.resolve(activityEntry);
-    final activityPage = classroomActivityPage(
-      taskPage
-          .replace(
-            queryParameters: {
-              'courseid': courseId,
-              'clazzid': clazz,
-              'cpi': cpi,
-              'ut': 's',
-            },
-          )
-          .toString(),
-    );
-    if (activityPage != null && RegExp(r'^\d{1,20}$').hasMatch(fid)) {
-      final target = (page: activityPage, title: course.title, fid: fid);
+    final activityFid = RegExp(r'^\d{1,20}$').hasMatch(fid)
+        ? fid
+        : taskPage.queryParameters['fid'];
+    final activityPage = activityFid == null
+        ? null
+        : classroomActivityPage(
+            chaoxingActivityPage(
+              courseId: courseId,
+              clazzId: clazz,
+              cpi: cpi,
+              fid: activityFid,
+            ).toString(),
+          );
+    if (activityPage != null) {
+      final target = (
+        page: activityPage,
+        title: course.title,
+        fid: activityFid!,
+      );
       onActivityCourse?.call(target);
       try {
         final activity = await readChaoxingActivities(http, target);

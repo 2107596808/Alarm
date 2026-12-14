@@ -283,7 +283,12 @@ void main() {
 
   test('超星课堂活动只提醒进行中，重复同步去重，结束后可再次提醒', () {
     final page = classroomActivityPage(
-      'https://mobilelearn.chaoxing.com/page/active/stuActiveList?courseid=1&clazzid=2&cpi=3&ut=s',
+      chaoxingActivityPage(
+        courseId: '1',
+        clazzId: '2',
+        cpi: '3',
+        fid: '4',
+      ).toString(),
     )!;
     const preferences = ReminderPreferences(
       classroomActivities: true,
@@ -386,7 +391,12 @@ void main() {
 
   test('超星课堂活动开关只影响活动通知，作业和课程提醒保持不变', () {
     final page = classroomActivityPage(
-      'https://mobilelearn.chaoxing.com/page/active/stuActiveList?courseid=1&clazzid=2&cpi=3&ut=s',
+      chaoxingActivityPage(
+        courseId: '1',
+        clazzId: '2',
+        cpi: '3',
+        fid: '4',
+      ).toString(),
     )!;
     final data = StudyData();
     final activity = parseChaoxingActivities(
@@ -488,6 +498,51 @@ void main() {
     expect(snapshot.work[chapter.key]?.stale, isFalse);
     expect(snapshot.work[task.key], isNull);
     expect(applyBackgroundResults(snapshot, payload, now), isFalse);
+  });
+
+  test('超星活动页地址必须带 fid，缺参数时原站会停在空白加载页', () {
+    final page = chaoxingActivityPage(
+      courseId: '1',
+      clazzId: '2',
+      cpi: '3',
+      fid: '4',
+    );
+    expect(page.queryParameters, {
+      'courseid': '1',
+      'clazzid': '2',
+      'cpi': '3',
+      'ut': 's',
+      'fid': '4',
+    });
+    expect(classroomActivityPage(page.toString()), page);
+    expect(
+      classroomActivityPage(
+        'https://mobilelearn.chaoxing.com/page/active/stuActiveList'
+        '?courseid=1&clazzid=2&cpi=3&ut=s',
+      ),
+      isNull,
+    );
+    expect(
+      classroomActivityPage(
+        'https://mobilelearn.chaoxing.com/page/active/stuActiveList'
+        '?courseid=1&clazzid=2&cpi=3&fid=4&ut=s&t=1',
+      ),
+      isNull,
+    );
+    expect(
+      classroomActivityPage(
+        'https://mobilelearn.chaoxing.com/page/active/stuActiveList'
+        '?courseid=1&clazzid=2&cpi=3&fid=abc&ut=s',
+      ),
+      isNull,
+    );
+    expect(
+      classroomActivityPage(
+        'https://mobilelearn.chaoxing.com/page/active/stuActiveList'
+        '?courseid=1&clazzid=2&cpi=3&fid=4&ut=x',
+      ),
+      isNull,
+    );
   });
 
   testWidgets('公式渲染极限和分式，异常 TeX 可回退', (tester) async {

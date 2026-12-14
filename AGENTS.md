@@ -15,7 +15,14 @@
 - Android Release 若持续因生成的注册表引用 `integration_test` 而编译失败，可备份 `pubspec.yaml` 和 `pubspec.lock`，临时去掉 `integration_test` 开发依赖，重新运行离线依赖解析后打包。打包后恢复两个文件并重新解析依赖，再运行测试。
 - 集成测试用 `Directory.systemTemp.createTemp` 时会写入系统临时目录，本机该目录可能被拒绝访问（`OS Error: 拒绝访问, errno = 5`）。运行时把 `TEMP`、`TMP` 指向仓库内的可写目录，例如 `TEMP=I:/projects/Alarm/.tmp-integration TMP=I:/projects/Alarm/.tmp-integration flutter test integration_test/app_update_native_test.dart -d windows --no-pub`。
 
+## Android 模拟器验证
+
+- 学习台使用 `ndtest`（API 36、x86_64）模拟器，不使用实体手机。以 `-avd ndtest -port 5580 -no-snapshot -read-only` 启动独立实例，先用 `adb -s emulator-5580 emu avd name` 核对名称。所有设备操作都明确指定模拟器。
+- U 校园只读双音频和配图回归：`flutter --no-version-check test integration_test/study_app_test.dart --no-pub -d emulator-5580 --plain-name "U校园双问题共用音频和配图只读展示" --dart-define=ALARM_NATIVE_SUITE=unipus -r expanded`。Debug 测试版本号可能低于分架构 Release，Flutter 会尝试卸载重装，仅在临时只读实例内运行。
+
 ## Classviva 作答
+
+- Classviva 按同名 AnSwEr 控件分组单选、多选。下拉框后一段的字母配图仅在完整一一对应时绑定。安装 jsdom 26 到 `.build-tools/qa` 后，PowerShell 运行 `$env:NODE_PATH=".build-tools/qa/node_modules"; node tool/classviva_choices.cjs` 验证填入、撤销和配图回退。 中文下拉默认项（选择、请选择）按空值处理；一一匹配要求题干明确约束且各空共享同组选项，普通分类允许重复。公式未就绪或存在不支持的空时整题暂缓，避免后续空号错位。
 
 - 数学平台自动续登根据已保存的方式选择 Moodle 平台账号或学校统一认证。广州校区认证表单明确要求邮箱前缀时，只填账号前缀。选择平台账号却被导到学校认证时，会回到 Moodle 登录页。OAuth 回调和港科大 IdP 中转继续等待跳转，验证码和二次验证仍在应用内完成。
 - Classviva 原站窗口打开期间暂停该站后台同步，关闭后恢复。保存和提交都使用原站表单。回归测试用本地 HTML 验证两种填入方式的表单字段，并模拟最终提交返回 HTTP 403，验证草稿复制和返回测验页。运行 `flutter test integration_test/study_app_test.dart -d windows --plain-name 'Classviva 填入后保留原生保存'`。

@@ -76,6 +76,7 @@
     const record = {
       reason,
       ...(context.trail ? {trail: context.trail} : {}),
+      ...(context.number ? {number: context.number} : {}),
       ...(Number.isInteger(context.index) ? {index: context.index} : {}),
       ...(question ? {
         questionId: question.getAttribute('data-questionid') || question.getAttribute('data-question-id') ||
@@ -131,7 +132,8 @@
   }
 
   function worksheetBinding(doc, scope) {
-    if (!worksheet || !scope) return {};
+    const oralImage = site === 'unipus' && operation === 'image' && imageKey?.startsWith('oral:');
+    if (!scope || (!worksheet && !oralImage)) return {};
     const tokens = doc.studyAlarmWorksheetTokens ??= new WeakMap();
     if (!tokens.has(scope)) tokens.set(scope, crypto.randomUUID());
     const address = doc.location.href;
@@ -237,7 +239,11 @@
       const originalsFields = [...node.querySelectorAll(fieldSelector)];
       clone.querySelectorAll(fieldSelector).forEach((field, position) => {
         const index = fields.indexOf(originalsFields[position]);
-        if (index >= 0) field.replaceWith(doc.createTextNode(` 【第 ${index + 1} 空】 `));
+        if (index < 0) return;
+        const marker = doc.createTextNode(` 【第 ${index + 1} 空】 `);
+        const label = site === 'classviva' && field.closest('label');
+        if (label && copiedRows.includes(label)) label.before(marker);
+        else field.replaceWith(marker);
       });
       const originals = [...node.querySelectorAll(figures)];
       clone.querySelectorAll(figures).forEach((image, index) => {
@@ -1704,6 +1710,32 @@
     });
   }
 
+  function nativeChoices(question, fields, knownKind) {
+    if (fields.some(input => input.type !== fields[0].type || input.matches(':disabled')) ||
+        fields[0].type === 'radio' && (!fields[0].name || fields.some(input => input.name !== fields[0].name))) return null;
+    const options = fields.map((input, index) => {
+      const row = [...input.labels].find(label => question.contains(label) && visible(label)) ||
+        input.closest('li, .answerList, .option, [role=radio], [role=checkbox]');
+      if (!row || !visible(row)) return null;
+      return {...choiceOption(row, String.fromCharCode(65 + index)), control: input};
+    });
+    const kind = knownKind || (fields[0].type === 'checkbox' ? 'multiple' :
+      fields.length === 2 ? 'boolean' : 'single');
+    return checkedChoices(options, kind, {
+      empty: () => fields.every(input => !input.checked),
+      selected: () => options.filter(option => option.control.checked).map(option => option.key),
+      apply(selected, replace = false) {
+        const selectedControls = new Set(selected.map(option => option.control));
+        const changes = replace && fields[0].type === 'checkbox' ? options : selected;
+        for (const option of changes) {
+          if (!question.isConnected || !question.contains(option.control) || option.control.matches(':disabled')) return false;
+          if (option.control.checked !== selectedControls.has(option.control)) option.control.click();
+        }
+        return fields.every(input => input.checked === selectedControls.has(input));
+      }
+    });
+  }
+
   function choicesFor(question, type, typeLabel, normalizedType = normalizeQuestionType(typeLabel, type)) {
     const form = question.closest('form#form1');
     const knownKind = normalizedType && ['single', 'multiple', 'boolean'].includes(normalizedType)
@@ -1712,29 +1744,7 @@
     const fields = ownedQuestionNodes(question, 'input[type=radio], input[type=checkbox]').filter(input =>
       !input.closest(mediaExclusions) && input.form === form);
     if (fields.length && (!normalizedType || knownKind)) {
-      if (fields.some(input => input.type !== fields[0].type || input.matches(':disabled')) ||
-          fields[0].type === 'radio' && (!fields[0].name || fields.some(input => input.name !== fields[0].name))) return null;
-      const options = fields.map((input, index) => {
-        const row = [...input.labels].find(label => question.contains(label) && visible(label)) ||
-          input.closest('li, .answerList, .option, [role=radio], [role=checkbox]');
-        if (!row || !visible(row)) return null;
-        return {...choiceOption(row, String.fromCharCode(65 + index)), control: input};
-      });
-      const kind = knownKind || (fields[0].type === 'checkbox' ? 'multiple' :
-        fields.length === 2 ? 'boolean' : 'single');
-      return checkedChoices(options, kind, {
-        empty: () => fields.every(input => !input.checked),
-        selected: () => options.filter(option => option.control.checked).map(option => option.key),
-        apply(selected, replace = false) {
-          const selectedControls = new Set(selected.map(option => option.control));
-          const changes = replace && fields[0].type === 'checkbox' ? options : selected;
-          for (const option of changes) {
-            if (!question.isConnected || !question.contains(option.control) || option.control.matches(':disabled')) return false;
-            if (option.control.checked !== selectedControls.has(option.control)) option.control.click();
-          }
-          return fields.every(input => input.checked === selectedControls.has(input));
-        }
-      });
+      return nativeChoices(question, fields, knownKind);
     }
     if (!normalizedType) {
       const selects = ownedQuestionNodes(question, 'select').filter(select => select.form === form && visible(select));
@@ -1964,6 +1974,53 @@
     return field.maxLength >= 0 ? Math.min(field.maxLength, limit) : limit;
   }
 
+  function mathChecks(question, fields) {
+    const kind = fields[0].type === "checkbox" ? "multiple" : "single";
+    const choice = nativeChoices(question, fields, kind);
+    if (!choice) return null;
+    const {editor} = choice;
+    // AI fill only starts from an empty group. A radio cannot clear itself by click.
+    editor.previousIndex = () => -1;
+    editor.reset = index => {
+      if (index !== -1 || fields.some(input => !question.contains(input) || input.matches(":disabled"))) return false;
+      for (const input of fields.filter(input => input.checked)) {
+        input.checked = false;
+        for (const type of ["input", "change"]) {
+          input.dispatchEvent(new input.ownerDocument.defaultView.Event(type, {bubbles: true}));
+        }
+      }
+      return editor.empty();
+    };
+    return {choice, editor};
+  }
+
+  // WeBWorK prints the illustrated key in the paragraph following the select.
+  function mathPictures(control, options) {
+    const row = control.closest("p")?.nextElementSibling;
+    if (!row?.matches("p") || !options.every(option => /^[A-Z]$/.test(option.text))) return;
+    const pictures = new Map();
+    let label = "";
+    for (const node of row.childNodes) {
+      if (node.nodeType === 3) {
+        if (!node.data.trim()) continue;
+        const match = node.data.trim().match(/^([A-Z])[.．、:：)）]$/);
+        if (!match || label || pictures.has(match[1])) return;
+        label = match[1];
+      } else if (node.nodeType === 1 && !node.matches("br")) {
+        const image = node.matches("a") && !node.textContent.trim() ? node.querySelector(":scope > img:only-child") : node;
+        if (!label || !image?.matches("img") || !visible(image) || !figureElement(image)) return;
+        pictures.set(label, image);
+        label = "";
+      }
+    }
+    if (label || pictures.size !== options.length || new Set(options.map(o => o.text)).size !== options.length ||
+        options.some(option => !pictures.has(option.text))) return;
+    for (const option of options) {
+      option.row = row;
+      option.images = [pictures.get(option.text)];
+    }
+  }
+
   function mathControl(control) {
     return /AnSwEr\d{4}$/.test(control.name) && !/previous_AnSwEr/i.test(control.name);
   }
@@ -1976,7 +2033,8 @@
 
   function mathSelect(control, form) {
     if (!visible(control) || control.matches(':disabled, [multiple]') || control.form !== form) return null;
-    const placeholder = node => !node || node.value === '' || /^\s*[?？]\s*$/.test(node.textContent);
+    const placeholder = node => !node || node.value === '' ||
+      /^(?:[?？]|[-—请\s]*选择(?:一项)?[.…—-]*|please select)$/i.test(node.textContent.trim());
     const options = [...control.options].filter(node => !placeholder(node) && !node.matches(':disabled, [hidden]'))
       .map(node => ({node, text: node.textContent.replace(/\s+/g, ' ').trim(),
         key: JSON.stringify([node.value, node.textContent.replace(/\s+/g, ' ').trim()]), label: ''}));
@@ -2234,11 +2292,24 @@
     return {title: textOf(doc.querySelector('.pc-header-task-activity')).slice(0, 180)};
   }
 
+  function oralFigures(doc) {
+    const scope = worksheetBinding(doc, doc).worksheetInstance;
+    return [...doc.querySelectorAll('.question-abs-question img, .question-abs-question canvas, .question-abs-question svg')]
+      .filter(node => visible(node) && figureElement(node) && !node.closest(
+        'button, [role=button], .ucomp-recorder, .practice-recorder, .audio-replay, .audio-origin, .score_layout, .record-circle-click-long, .pure-record-fill-icon'))
+      .slice(0, 12).map((node, index) => {
+        const [width, height] = figureSize(node);
+        const id = fingerprint(node.currentSrc || node.getAttribute('src') || node.outerHTML.slice(0, 100000));
+        return {node, key: `oral:${scope}:${index}:${id}`,
+          ready: width > 0 && height > 0 && (node.tagName !== 'IMG' || node.complete)};
+      });
+  }
+
   function readWorksheetFlow(verify) {
     return worksheetFlow(flow, {
       site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
       editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, unipusBankScope, unipusHistoryGrade, visible, fingerprint, verify,
-      activeDocument, unipusOral
+      activeDocument, unipusOral, oralFigures
     });
   }
   if (operation === 'worksheetFlow' && !answers && typeof worksheetFlow === 'function') {
@@ -2936,7 +3007,7 @@
       ...(worksheet && choice ? {
         selection: currentSelection(row),
         initialOnly: editor.mode === 'bank' || editor.mode === 'sequence' && !editor.reorder,
-        sequence: editor.mode === 'sequence'
+        sequence: row.sequence === true || editor.mode === 'sequence'
       } : {}),
       ...(includeFilled || worksheet ? choice ? {choiceFilled: !editor.empty()} : {existing: editor.read()} : {})
     };
@@ -2962,12 +3033,37 @@
       const binding = worksheetBinding(doc, form);
       [...doc.querySelectorAll("#responseform .que")].forEach((question, index) => {
         const boxes = [...question.querySelectorAll(".local_testopaqueqe")];
-        const controls = [...question.querySelectorAll('input:not([type]), input[type=text], input[type=number], select[name]')]
-          .filter(input => (mathControl(input) || mathSelectName(input)) && input.form === form && input.closest('.que') === question)
-          .map(input => ({input, select: input.tagName === 'SELECT' ? mathSelect(input, form) : null}))
-          .filter(({input, select}) => input.tagName === 'SELECT' ? select : editorValue(input));
+        if (question.matches(".description") || !visible(question)) return;
+        const number = question.querySelector('.qno')?.textContent?.trim() || String(index + 1);
+        const issue = reason => recordSkipped(reason, {question, trail, index, number});
+        const inputs = [...question.querySelectorAll('input:not([type=hidden]), textarea, select')]
+          .filter(input => (mathControl(input) || mathSelectName(input)) && input.form === form && input.closest(".que") === question);
+        const controls = [];
+        const checks = inputs.filter(input => input.matches("input[type=radio], input[type=checkbox]"));
+        for (const input of inputs) {
+          if (checks.includes(input)) {
+            const group = checks.filter(item => item.name === input.name);
+            if (input !== group[0]) continue;
+            const select = mathChecks(question, group);
+            if (select) controls.push({input, select});
+          } else if (input.tagName === "SELECT") {
+            const select = mathSelect(input, form);
+            if (select) {
+              mathPictures(input, select.choice.options);
+              controls.push({input, select});
+            }
+          } else if (input.matches('textarea, input[type=text], input[type=number], input:not([type])') && editorValue(input)) {
+            controls.push({input});
+          }
+        }
         const fields = controls.map(({input}) => input);
-        if (!fields.length) return;
+        if (!fields.length) return issue('no-writable-control');
+        // Never renumber later blanks around an unsupported field.
+        const expected = inputs.filter(input => !checks.includes(input) || checks.find(c => c.name === input.name) === input);
+        if (fields.length !== expected.length || new Set(fields.map(field => field.name)).size !== fields.length) {
+          issue('作答控件缺失或重复');
+          return;
+        }
         const qtext = question.querySelector(".qtext");
         const label = question.querySelector(".qno")?.textContent?.trim() || `${index + 1}`;
         const group = `${trail}:${attempt}:${question.id || index}`;
@@ -2979,18 +3075,40 @@
           ...fields.map(input => input.closest('.formulation, .local_testopaqueqe') ??
             input.parentElement)]
           .filter((node, position, all) => node && all.indexOf(node) === position &&
-            !qtext?.contains(node) || node === qtext);
+            (!qtext?.contains(node) || node === qtext));
+        const optionRows = controls.flatMap(({select}) => select?.choice.options.filter(option => option.row) ?? []);
         const details = questionDetails(fields, materialNodes, group,
-          targets.map(target => target.clip), [], extra);
+          targets.map(target => target.clip), optionRows, extra);
+        const incompleteMath = materialNodes.concat(extra).some(node =>
+          [...node.querySelectorAll(".MathJax_Preview, mjx-container")].some(math => {
+            if (math.querySelector('annotation[encoding="application/x-tex"]')) return false;
+            let next = math.nextElementSibling;
+            while (next?.matches(".MathJax, .MathJax_Display, .MathJax_SVG, .mjx-chtml, mjx-container")) {
+              if (next.querySelector('annotation[encoding="application/x-tex"]')) return false;
+              next = next.nextElementSibling;
+            }
+            return !next?.matches('script[type^="math/tex"]') || !next.textContent.trim();
+          }));
+        if (incompleteMath || /\[math\]/i.test(details.prompt) || optionRows.some(o => /\[math\]/i.test(o.text))) {
+          issue('公式未就绪，请稍后刷新');
+          return;
+        }
+        if (!details.prompt) return issue('题干为空');
+        const sequence = fields.length > 1 && /一一(?:对应|配对|匹配)|每个选项只(?:能)?(?:用|使用)一次|each option (?:only )?once/i.test(details.prompt) &&
+          controls.every(({select}) => select?.choice.kind === "dropdown" && select.choice.options.length === fields.length &&
+            select.choice.options.every(o => controls[0].select.choice.options.some(first => first.key === o.key)));
         controls.forEach(({input, select}, fieldIndex) => {
           const editor = select?.editor ?? editorValue(input);
           if (!editor || !details.prompt) return;
           const field = {
             ...details, ...binding, id: `${group}:${input.name}`,
             label: `第 ${label} 题 · 第 ${fieldIndex + 1} 空`,
+            ...(sequence ? {sequence: true} : {}),
             number: fieldIndex + 1, total: fields.length, maxLength: select ? 0 : answerLimit(input), editor, targets,
-            ...(select ? {kind: 'dropdown', choice: select.choice,
-              options: select.choice.options.map(({key, text, label}) => ({key, text, label}))} : {})
+            ...(select ? {kind: select.choice.kind, choice: select.choice,
+              options: select.choice.options[0].row
+                ? choiceItems(select.choice.options, details.images, details.media)
+                : select.choice.options.map(({key, text, label}) => ({key, text, label}))} : {})
           };
           projected.push(field);
           if (operation !== "nativePreview" || select) return;
@@ -3287,6 +3405,7 @@
       const parsed = new Set(projected.map(field => field.group).filter(Boolean)).size;
       return {
         pageReady: document.readyState === 'complete',
+        waitingForEditor: globalSkipped.some(item => item.reason === '公式未就绪，请稍后刷新'),
         hasQuestions: questions.length > 0,
         review: document.location.pathname === '/mod/quiz/review.php',
         editable: projected.length,
@@ -3312,6 +3431,9 @@
         reorderableSequence: projected.some(field => field.editor.mode === 'sequence' && field.editor.reorder),
         oral: current.some(({doc}) => unipusStatus(doc)?.oral),
         optional: current.some(({doc}) => unipusStatus(doc)?.optional),
+        nativeActivity: projected.length === 0 && current.some(({doc}) =>
+          [...doc.querySelectorAll('.discussion-view .discussion-course-page-sdk, '+
+            '.question-abs-basic-scoop-content .scoop-select-wrapper .ant-dropdown-trigger.user-answer')].some(node => visible(node))),
         videoOnly: projected.length === 0 && current.some(({doc}) => unipusVideoTarget(doc)),
         mediaOnly: projected.length === 0 && current.some(({doc}) =>
           visible(doc.querySelector('video, audio, ' + unipusAudioBar))),
@@ -3389,6 +3511,14 @@
       .then(groups => groups.flat());
   }
   if (operation === "image") {
+    if (site === 'unipus' && imageKey?.startsWith('oral:')) {
+      for (const {doc} of documents) {
+        if (!activeDocument(doc)) continue;
+        const match = oralFigures(doc).find(item => item.key === imageKey && item.ready);
+        if (match) return readImage(match.node);
+      }
+      return null;
+    }
     for (const field of projected) {
       const index = field.media?.findIndex(image => image.key === imageKey && image.ready) ?? -1;
       if (index >= 0) {

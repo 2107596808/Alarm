@@ -1,7 +1,7 @@
 (request, {
   site, documents, visibleQuizDocuments, worksheetBinding, quizPage, readPublishedReview,
   editPath, reviewPath, retryControl, retryControls, unipusStatus, unipusParts, unipusBankScope, unipusHistoryGrade, visible, fingerprint, verify,
-  activeDocument, unipusOral
+  activeDocument, unipusOral, oralFigures = () => []
 }) => {
   function nodes(root, selector) {
     return [...(root?.querySelectorAll(selector) ?? [])].filter(visible);
@@ -442,11 +442,26 @@
         if (!name.startsWith('stop:')) delete actions[name];
       }
     }
+    // Question audio may be a sibling of every recorder, not a sample inside one.
+    const shared = nodes(doc, '.question-abs-question audio[controls], .question-abs-question .audio-origin, .question-abs-question .sample-audio, .question-abs-question .paragraphPlayerContainer')
+      .filter(node => !node.closest('.practice-recorder, .audio-replay, .audio-replay-wrapper, .ucomp-recorder'))
+      .flatMap(node => node.matches('audio, button, [role=button], .audio-control-box, .audio-play-wrapper')
+        ? [node] : nodes(node, 'button, [role=button], .audio-control-box, .audio-play-wrapper'))
+      .filter(node => available(node) && !Object.values(actions).includes(node));
+    if (!recordings.some(row => row.recording)) {
+      [...new Set(shared)].filter(node => !shared.some(other => other !== node && other.contains(node)))
+        .slice(0, 8).forEach((node, i) => { actions[`questionAudio:${i}`] = node; });
+    }
     const instructions = nodes(doc, '.abs-direction, .question-direction')
       .map(node => text(node, 1200)).filter(Boolean).join('\n').slice(0, 2400);
     const recordingNotice = nodes(doc, '.ant-message-error, .ant-message-warning')
       .map(node => text(node, 200)).filter(Boolean).join('\n');
-    return {...page, phase: 'editor', scope: doc, actions, recordings, instructions, recordingNotice};
+    const material = nodes(doc, '.question-abs-question :is(.question-stem, .question-material, .question-content-text, .abs-stem, .question-title)')
+      .map(node => text(node, 3000)).filter(value => value && !instructions.includes(value) &&
+        !recordings.some(row => row.prompt.includes(value)));
+    const oralText = [...new Set([instructions, ...material])].filter(Boolean).join('\n').slice(0, 6000);
+    const oralImages = oralFigures(doc).map(({key, ready}) => ({key, ready}));
+    return {...page, phase: 'editor', scope: doc, actions, recordings, instructions: oralText, oralImages, recordingNotice};
   }
 
   const candidates = (site === 'chaoxing' ? visibleQuizDocuments({all: !!request?.key}) : documents).flatMap(({doc}) => {
@@ -462,7 +477,7 @@
     const editorText = site === 'unipus' && page.phase === 'editor'
       ? nodes(doc, '.question-abs-question, .uls-sc__stem-card').map(node => text(node, 180)).join('|') : '';
     const oralState = page.recordings?.map(row => [row.word, row.phonetic, row.prompt, row.score, row.detail, row.recording]);
-    const version = `${source}:${fingerprint(JSON.stringify([page.phase, page.message ?? '', editorText, oralState]))}`;
+    const version = `${source}:${fingerprint(JSON.stringify([page.phase, page.message ?? '', editorText, oralState, page.oralImages]))}`;
     return [{...page, source, version, doc}];
   });
   if (candidates.length !== 1) return request?.action ? false : null;
@@ -485,7 +500,12 @@
       const toast = one(doc, '#dialogToast');
       doc.studyAlarmWorksheetToast = {node: toast, message: text(toast)};
     }
-    actions[request.action].click();
+    const target = actions[request.action];
+    if (site === 'unipus' && target.matches('audio[controls]') && request.action.startsWith('questionAudio:')) {
+      if (!target.paused) { target.pause(); return true; }
+      return target.play().then(() => true, () => false);
+    }
+    target.click();
     return true;
   }
   return {...page, tickets, rows: rows?.slice(0, 400), summary};

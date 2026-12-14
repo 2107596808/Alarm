@@ -1050,6 +1050,11 @@ Future<AnswerPreview> draftAnswers(
           answer = site == Site.classviva
               ? _formatClassvivaAnswer(value.trim())
               : value.trim();
+          if (site == Site.classviva &&
+              RegExp(r'[$`=]|\\[a-zA-Z]+|[\r\n]').hasMatch(answer)) {
+            skipped[field.blank] = '请核对数学表达式：应只填写纯文本结果。';
+            continue;
+          }
           if (corrections.containsKey(field.blank.id) &&
               answer == field.blank.existing.trim()) {
             skipped[field.blank] = 'AI 未给出不同的表达式。';
@@ -1389,7 +1394,9 @@ Future<List<dynamic>> _ask(
             '摘要没提到某件事、资料只介绍类似概念或无法确定原文要求的词语时，省略该项。'
             'currentExpression 和 previewError 是待修正的表达式及原站报错。对此只修正语法，保持原数学含义。'
             '${switch (site) {
-              Site.classviva => '数学答案使用 WeBWorK 的纯文本写法，如 sqrt(2)、e^(-2)、pi、x^2。自然指数写成 e^(...)，乘法用 *，避免 LaTeX。',
+              Site.classviva => '自然指数写成 e^(...)。数学答案使用 WeBWorK 纯文本，如 sqrt(2)、e^(-2)、pi、x^2。乘法用 *，不写 LaTeX 或等号左侧。'
+                  '分类题各空独立，可重复选择同一类；只有明确要求一一匹配时才排除已用选项。'
+                  '下拉框也使用 optionIds。按题意保留 INC、DEC、CU、CD、NONE、DNE 等指定写法。',
               Site.unipus => '若题目要求在空格内写大写选项字母，只返回对应的大写字母。注意每个空的长度限制。',
               _ => '',
             }}',

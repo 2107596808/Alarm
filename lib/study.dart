@@ -350,17 +350,32 @@ Uri? classroomActivityPage(Object? value) {
     return null;
   }
   final params = url.queryParameters;
-  if (params.length != 4 ||
+  const ids = ['courseid', 'clazzid', 'cpi', 'fid'];
+  if (params.length != ids.length + 1 ||
+      params.keys.any((key) => key != 'ut' && !ids.contains(key)) ||
       params['ut'] != 's' ||
-      [
-        'courseid',
-        'clazzid',
-        'cpi',
-      ].any((key) => !RegExp(r'^\d{1,20}$').hasMatch(params[key] ?? ''))) {
+      ids.any((key) => !RegExp(r'^\d{1,20}$').hasMatch(params[key] ?? ''))) {
     return null;
   }
   return url;
 }
+
+/// Builds the original 任务 page for one Chaoxing class.
+///
+/// The page validates `fid` together with the class ids and reports a missing
+/// parameter otherwise, leaving the loading placeholder on screen forever.
+Uri chaoxingActivityPage({
+  required String courseId,
+  required String clazzId,
+  required String cpi,
+  required String fid,
+}) => Uri.https('mobilelearn.chaoxing.com', '/page/active/stuActiveList', {
+  'courseid': courseId,
+  'clazzid': clazzId,
+  'cpi': cpi,
+  'ut': 's',
+  'fid': fid,
+});
 
 class Notice {
   const Notice(
@@ -1236,6 +1251,7 @@ class StudyStore {
       }
     }
   }
+
   String? _savedChapterLinks;
   String get _chapterLinksKey =>
       '${storageKeyPrefix}chaoxing.links.$_profileKey';

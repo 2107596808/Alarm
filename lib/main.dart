@@ -1472,6 +1472,18 @@ class _StudyHomeState extends State<StudyHome> with WidgetsBindingObserver {
         await openSite(Site.chaoxing, page: page);
         return;
       }
+      if (chosen.id.startsWith('classroom:')) {
+        // Notices saved before the activity page carried `fid` cannot be opened
+        // as-is: the original page only reports a missing parameter. Reuse the
+        // address found for the same class in the latest sync, and otherwise
+        // open the course list so the tap still lands on something usable.
+        final clazz = chosen.id.split(':').elementAtOrNull(1);
+        await openSite(
+          Site.chaoxing,
+          page: clazz == null ? null : _activityCourses.value[clazz]?.page,
+        );
+        return;
+      }
       final work = data.work[chosen.workKey];
       if (work != null && mounted) await openWork(work);
     }

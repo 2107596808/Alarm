@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'answer.dart' show QuestionImage;
 import 'chaoxing_review.dart';
 import 'study_ui.dart';
 
@@ -67,6 +68,7 @@ class WorksheetFlowPage {
     required this.recordings,
     required this.recordingTickets,
     required this.instructions,
+    required this.oralImages,
     required this.recordingNotice,
     required this.answerBankScope,
     required this.answerBankGrade,
@@ -83,6 +85,7 @@ class WorksheetFlowPage {
   final List<WorksheetRecording> recordings;
   final Map<String, String> recordingTickets;
   final String instructions, recordingNotice;
+  final List<QuestionImage> oralImages;
   final String answerBankScope;
   final WorksheetBankGrade answerBankGrade;
 
@@ -195,7 +198,12 @@ class WorksheetFlowPage {
               _recordingAction.hasMatch(entry.key as String))
             entry.key as String: entry.value as String,
       },
-      instructions: text(data, 'instructions', 2400),
+      instructions: text(data, 'instructions', 6000),
+      oralImages: [
+        if (data['oralImages'] case final List pictures)
+          for (final picture in pictures.whereType<Map>().take(12))
+            if (picture['key'] is String) QuestionImage.fromJson(picture),
+      ],
       recordingNotice: text(data, 'recordingNotice', 450),
       answerBankScope: text(data, 'answerBankScope', 4000),
       answerBankGrade: switch (data['answerBankGrade']) {
@@ -207,7 +215,7 @@ class WorksheetFlowPage {
   }
 
   static final _recordingAction = RegExp(
-    r'^(?:record|stop|prepare|replay|previousWord|nextWord|sample[0-7]):\d{1,2}$',
+    r'^(?:record|stop|prepare|replay|previousWord|nextWord|sample[0-7]|questionAudio):\d{1,2}$',
   );
 }
 
@@ -219,6 +227,7 @@ class WorksheetRecordingView extends StatelessWidget {
     required this.stale,
     required this.status,
     required this.onReload,
+    this.figures,
     required this.onRecordingAction,
     required this.onWorksheetAction,
   });
@@ -227,6 +236,7 @@ class WorksheetRecordingView extends StatelessWidget {
   final bool busy, stale;
   final String? status;
   final VoidCallback onReload;
+  final Widget? figures;
   final ValueChanged<String> onRecordingAction;
   final ValueChanged<WorksheetAction> onWorksheetAction;
 
@@ -272,6 +282,23 @@ class WorksheetRecordingView extends StatelessWidget {
                     padding: const EdgeInsets.only(bottom: 12),
                     child: SelectableText(page.instructions),
                   ),
+                ?figures,
+                for (var i = 0; i < 8; i++)
+                  if (page.recordingTickets.containsKey('questionAudio:$i'))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: OutlinedButton.icon(
+                        onPressed: canAct
+                            ? () => onRecordingAction('questionAudio:$i')
+                            : null,
+                        icon: const Icon(Icons.headphones_rounded),
+                        label: Text(
+                          page.recordingTickets.containsKey('questionAudio:1')
+                              ? '问题音频 ${i + 1}'
+                              : '问题音频',
+                        ),
+                      ),
+                    ),
                 for (final (index, row) in page.recordings.indexed)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),

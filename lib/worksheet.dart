@@ -323,8 +323,11 @@ class _WorksheetViewState extends State<WorksheetView> {
         final partner = _questions[_index]
             .where((other) => other.selection.contains(value))
             .firstOrNull;
-        if (partner == null || !partner.editable) return;
-        partner.selection = {...draft.selection};
+        if (partner == null && draft.blank.kind != 'dropdown') return;
+        if (partner != null) {
+          if (!partner.editable) return;
+          partner.selection = {...draft.selection};
+        }
       }
       draft.selection = {?value};
     });
@@ -616,7 +619,7 @@ class _WorksheetViewState extends State<WorksheetView> {
                     const SizedBox(height: StudySpace.md),
                     _prompt(question, drafts),
                     if (figureData != null)
-                      _WorksheetFigures(questionImages, figureData),
+                      WorksheetFigures(questionImages, figureData),
                     if (hasMaterials && widget.showMaterials) ...[
                       const SizedBox(height: StudySpace.lg),
                       _WorksheetMaterials(
@@ -855,7 +858,7 @@ class _WorksheetViewState extends State<WorksheetView> {
     if (imageData == null) return text;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: [text, _WorksheetFigures(option.images, imageData)],
+      children: [text, WorksheetFigures(option.images, imageData)],
     );
   }
 
@@ -1476,8 +1479,8 @@ $element { width: 100%; height: 100%; }
   }
 }
 
-class _WorksheetFigures extends StatelessWidget {
-  const _WorksheetFigures(this.images, this.data);
+class WorksheetFigures extends StatelessWidget {
+  const WorksheetFigures(this.images, this.data, {super.key});
 
   final List<QuestionImage> images;
   final Future<Map<String, Uint8List>> data;
